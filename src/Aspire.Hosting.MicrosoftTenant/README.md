@@ -77,3 +77,63 @@ token the Graph and ARM emulators expect.
 
 The identity header is generated per AppHost run. The client and object IDs are yours
 to choose, so an API can trust the identity by object ID across runs.
+
+## The sign-in page
+
+The authorize endpoint shows a page laid out like Entra's *Pick an account* screen: a
+white box on a light background, one row per seeded user (initials avatar, name, email,
+job title), and *Use another account* for an address the directory has never seen when
+`AllowUnknownUsers` is on. A user's directory roles are in the row's tooltip. There is no
+Microsoft logo or wordmark on the page.
+
+Three branding layers decide what surrounds it:
+
+| Layer | What it shows |
+|---|---|
+| Default | The Agentics mark at the top of the box and an Agentics footer under it (`Agentics · Entra ID Emulator · {primary domain}`). |
+| `.WithCompanyBranding(...)` | The tenant's own look: the logo replaces the mark in the box, and the accent colour, background colour or image and a sign-in line apply. The Agentics footer stays. |
+| `.WithoutAgenticsBranding()` | No Agentics mark or wording anywhere in the HTML. What is left is a neutral box, with the company logo if one is set. |
+
+```csharp
+builder.AddMicrosoftTenant("contoso.test", tenantId, o => o.HostPort = 18765)
+    .AddUser("anne@contoso.test", "Anne Holm", "Platform owner", ["Platform.Admin"])
+    .WithCompanyBranding(branding =>
+    {
+        branding.Logo = "branding/logo.svg";          // relative to the AppHost directory
+        branding.AccentColor = "#081632";             // button, links, avatar ring
+        branding.BackgroundColor = "#f1f5f9";
+        branding.BackgroundImage = "branding/bg.svg"; // optional, drawn to cover
+        branding.SignInText = "Use your Contoso account";
+    })
+    .WithoutAgenticsBranding();                       // optional
+```
+
+On a dark `BackgroundColor` the footer under the box turns to light text. A background
+image is expected to match its colour. An image over a light or unset colour gets the
+footer on a light pill instead.
+
+The logo and background are read when the AppHost model is built. A missing file fails
+at startup. The files are inlined as data URIs and sent to the container in
+`MICROSOFT_TENANT_BRANDING_JSON`, so the emulator needs no network access and no
+mounted files. Linux limits one environment variable to 128 KB, so the inlined branding
+is limited to 96 KB. An SVG logo is the comfortable choice. Colours must be hex values,
+names or `rgb()`/`hsl()` calls.
+
+The box always ends with **Emulated sign-in · no password** and, under it, *No MFA, no
+consent — local development only*. This line marks the page as an emulator, so it
+cannot be mistaken for, or passed off as, a real sign-in page. No setting removes it.
+
+The markup that e2e suites drive does not change between modes:
+
+- `data-testid="sign-in-as"` with `data-email` on each user row, and `sign-in-as-title`
+  for the job title
+- `sign-in-other`, `other-email`, `other-name`, `other-role` with `data-role`, and
+  `sign-in-other-submit`
+- `signin-error` for the error message
+
+The forms have no `action` attribute, so they post back to the page's own address with
+the query string included.
+
+*Use another account* is collapsed for a person and opens on click. A browser under
+automation (`navigator.webdriver`) gets it already open. That is how a suite can fill
+`other-email` without clicking the row first.

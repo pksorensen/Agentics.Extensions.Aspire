@@ -78,6 +78,10 @@ public static class MicrosoftTenantHostingExtensions
                         resource.ManagedIdentities.ToList(),
                         resource.AppRoleAssignments.ToList()));
 
+                if (resource.Branding != MicrosoftTenantBrandingSeed.Default)
+                    context.EnvironmentVariables["MICROSOFT_TENANT_BRANDING_JSON"] =
+                        JsonSerializer.Serialize(resource.Branding);
+
                 if (resource.PublicUrl is { } publicUrl)
                     context.EnvironmentVariables["MICROSOFT_TENANT_PUBLIC_URL"] = publicUrl;
 
@@ -200,6 +204,105 @@ public static class MicrosoftTenantHostingExtensions
         var index = tenant.Resource.Users.Count - 1;
         tenant.Resource.Users[index] = tenant.Resource.Users[index] with { JobTitle = jobTitle };
         return tenant;
+    }
+
+    /// <summary>
+    /// Gives the sign-in page the tenant's own look — logo, accent colour,
+    /// background and a line of text — the way Entra's "company branding" does.
+    ///
+    /// The company logo replaces the brand mark at the top of the sign-in box.
+    /// The Agentics footer under the box stays; remove it with
+    /// <see cref="WithoutAgenticsBranding"/>. Whatever is configured, the box
+    /// always ends with "Emulated sign-in · no password", so the page cannot be
+    /// mistaken for — or passed off as — a real sign-in page.
+    ///
+    /// Image paths are resolved against the AppHost directory and inlined as
+    /// data URIs now, so a missing file fails the AppHost at startup rather
+    /// than the page at sign-in.
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// tenant.WithCompanyBranding(b =>
+    /// {
+    ///     b.Logo = "branding/logo.svg";
+    ///     b.AccentColor = "#081632";
+    ///     b.BackgroundColor = "#f1f5f9";
+    /// });
+    /// </code>
+    /// </example>
+    public static IResourceBuilder<MicrosoftTenantResource> WithCompanyBranding(
+        this IResourceBuilder<MicrosoftTenantResource> tenant,
+        Action<MicrosoftTenantCompanyBranding> configure)
+    {
+        ArgumentNullException.ThrowIfNull(tenant);
+        ArgumentNullException.ThrowIfNull(configure);
+
+        var company = new MicrosoftTenantCompanyBranding();
+        configure(company);
+
+        foreach (var (name, value) in new[] { (nameof(company.AccentColor), company.AccentColor), (nameof(company.BackgroundColor), company.BackgroundColor) })
+            if (value is not null && !MicrosoftTenantBrandingSeed.IsSafeColor(value))
+                throw new ArgumentException(
+                    $"{name} '{value}' is not a CSS colour this page accepts — use a hex value, a name or an rgb()/hsl() call.",
+                    nameof(configure));
+
+        var baseDirectory = tenant.ApplicationBuilder.AppHostDirectory;
+        tenant.Resource.Branding = tenant.Resource.Branding with
+        {
+            LogoDataUri = InlineImage(company.Logo, baseDirectory, nameof(company.Logo)),
+            AccentColor = company.AccentColor?.Trim(),
+            BackgroundColor = company.BackgroundColor?.Trim(),
+            BackgroundImageDataUri = InlineImage(company.BackgroundImage, baseDirectory, nameof(company.BackgroundImage)),
+            SignInText = string.IsNullOrWhiteSpace(company.SignInText) ? null : company.SignInText.Trim(),
+        };
+
+        var size = JsonSerializer.Serialize(tenant.Resource.Branding).Length;
+        if (size > MaxBrandingBytes)
+            throw new ArgumentException(
+                $"The sign-in branding is {size / 1024} KB once its images are inlined; keep it under {MaxBrandingBytes / 1024} KB. "
+                + "It travels to the emulator in one environment variable, which Linux caps at 128 KB — use an SVG or a smaller image.",
+                nameof(configure));
+
+        return tenant;
+    }
+
+    /// <summary>
+    /// Removes every Agentics mark from the sign-in page — the brand mark in the
+    /// box and the footer under it. What remains is a neutral white box, with
+    /// the company logo if <see cref="WithCompanyBranding"/> set one. The
+    /// "Emulated sign-in · no password" line stays: it is not branding but the
+    /// page's safety marker, and cannot be turned off.
+    /// </summary>
+    public static IResourceBuilder<MicrosoftTenantResource> WithoutAgenticsBranding(
+        this IResourceBuilder<MicrosoftTenantResource> tenant)
+    {
+        ArgumentNullException.ThrowIfNull(tenant);
+        tenant.Resource.Branding = tenant.Resource.Branding with { ShowAgenticsBranding = false };
+        return tenant;
+    }
+
+    private const int MaxBrandingBytes = 96 * 1024;
+
+    private static string? InlineImage(string? path, string baseDirectory, string setting)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+
+        var full = Path.GetFullPath(Path.IsPathRooted(path) ? path : Path.Combine(baseDirectory, path));
+        if (!File.Exists(full))
+            throw new FileNotFoundException($"Sign-in branding {setting} '{full}' does not exist.", full);
+
+        var mediaType = Path.GetExtension(full).ToLowerInvariant() switch
+        {
+            ".svg" => "image/svg+xml",
+            ".png" => "image/png",
+            ".jpg" or ".jpeg" => "image/jpeg",
+            ".gif" => "image/gif",
+            ".webp" => "image/webp",
+            var other => throw new ArgumentException(
+                $"Sign-in branding {setting} '{full}' has extension '{other}'; use .svg, .png, .jpg, .gif or .webp."),
+        };
+
+        return $"data:{mediaType};base64,{Convert.ToBase64String(File.ReadAllBytes(full))}";
     }
 
     /// <summary>

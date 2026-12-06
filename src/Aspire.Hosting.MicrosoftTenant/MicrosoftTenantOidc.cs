@@ -489,114 +489,16 @@ public static class MicrosoftTenantOidc
         // address twice, once for real and once here.
         var destination = request.Query["post_logout_redirect_uri"].ToString();
         return string.IsNullOrWhiteSpace(destination)
-            ? Results.Content(Page("Signed out", "<p>You are signed out.</p>"), "text/html; charset=utf-8")
+            ? Results.Content(MicrosoftTenantSignInPage.SignedOut(tenant), "text/html; charset=utf-8")
             : Results.Redirect(destination);
     }
 
     // ------------------------------------------------------------------
-    // HTML
+    // HTML — the markup lives in MicrosoftTenantSignInPage
     // ------------------------------------------------------------------
 
-    private static string SignInPage(MicrosoftTenantState tenant, HttpRequest request, string? error = null)
-    {
-        // No `action` on the forms: a form without one posts to the document's own
-        // address, query included. Spelling it out from request.Path breaks as soon
-        // as a proxy in front strips a path prefix — the browser then posts to an
-        // address the proxy does not route.
-        var clientId = request.Query["client_id"].ToString();
-        var application = tenant.Applications.FirstOrDefault(a =>
-            string.Equals(a.ClientId, clientId, StringComparison.OrdinalIgnoreCase));
-
-        var body = new StringBuilder();
-        body.Append($"<p class=\"lede\">Sign in to <strong>{WebUtility.HtmlEncode(application?.DisplayName ?? clientId)}</strong>");
-        body.Append($" — {WebUtility.HtmlEncode(tenant.PrimaryDomain)}</p>");
-
-        if (error is not null)
-            body.Append($"<p class=\"error\" data-testid=\"signin-error\">{WebUtility.HtmlEncode(error)}</p>");
-
-        body.Append("<ul class=\"people\">");
-        foreach (var user in tenant.Users.OrderBy(u => u.DisplayName, StringComparer.OrdinalIgnoreCase))
-        {
-            body.Append($"<li><form method=\"post\">");
-            body.Append($"<input type=\"hidden\" name=\"subject\" value=\"{WebUtility.HtmlEncode(user.ObjectId)}\">");
-            body.Append($"<button type=\"submit\" data-testid=\"sign-in-as\" data-email=\"{WebUtility.HtmlEncode(user.Email)}\">");
-            body.Append($"<span class=\"name\">{WebUtility.HtmlEncode(user.DisplayName)}</span>");
-            if (!string.IsNullOrWhiteSpace(user.JobTitle))
-                body.Append($"<span class=\"title\" data-testid=\"sign-in-as-title\">{WebUtility.HtmlEncode(user.JobTitle)}</span>");
-            body.Append($"<span class=\"email\">{WebUtility.HtmlEncode(user.Email)}</span>");
-            body.Append(user.Roles.Count == 0
-                ? "<span class=\"roles none\">no directory roles</span>"
-                : $"<span class=\"roles\">{WebUtility.HtmlEncode(string.Join(" · ", user.Roles))}</span>");
-            body.Append("</button></form></li>");
-        }
-        body.Append("</ul>");
-
-        if (!tenant.AllowUnknownUsers) return Page("Sign in", body.ToString());
-
-        body.Append($"<form method=\"post\" class=\"other\" data-testid=\"sign-in-other\">");
-        body.Append("<h2>Somebody else</h2>");
-        body.Append("<p>An address that is not in the directory yet signs in as a new person with a stable object id, "
-                  + "so returning as the same address returns as the same identity.</p>");
-        body.Append("<label>Email <input type=\"email\" name=\"email\" data-testid=\"other-email\" required "
-                  + $"placeholder=\"someone@{WebUtility.HtmlEncode(tenant.PrimaryDomain)}\"></label>");
-        body.Append("<label>Name <input type=\"text\" name=\"displayName\" data-testid=\"other-name\" placeholder=\"optional\"></label>");
-
-        var roles = tenant.KnownRoles;
-        if (roles.Count > 0)
-        {
-            body.Append("<fieldset><legend>Directory roles</legend>");
-            foreach (var role in roles)
-                body.Append($"<label class=\"role\"><input type=\"checkbox\" name=\"roles\" value=\"{WebUtility.HtmlEncode(role)}\" "
-                          + $"data-testid=\"other-role\" data-role=\"{WebUtility.HtmlEncode(role)}\"> {WebUtility.HtmlEncode(role)}</label>");
-            body.Append("</fieldset>");
-        }
-
-        body.Append("<button type=\"submit\" data-testid=\"sign-in-other-submit\">Sign in</button>");
-        body.Append("</form>");
-
-        return Page("Sign in", body.ToString());
-    }
-
-    private static string Page(string title, string body) =>
-        $$"""
-        <!doctype html>
-        <html lang="en"><head><meta charset="utf-8">
-        <meta name="viewport" content="width=device-width,initial-scale=1">
-        <title>{{WebUtility.HtmlEncode(title)}} — Microsoft tenant emulator</title>
-        <style>
-          :root { color-scheme: light dark; --line: color-mix(in srgb, currentColor 15%, transparent); }
-          body { font: 15px/1.55 system-ui, sans-serif; margin: 0; padding: 3rem 1.25rem; display: flex; justify-content: center; }
-          main { width: 100%; max-width: 30rem; }
-          h1 { font-size: 1.4rem; margin: 0 0 .25rem; }
-          h2 { font-size: 1rem; margin: 0 0 .5rem; }
-          .lede, .other p { opacity: .7; margin: 0 0 1.5rem; }
-          .error { color: #b3261e; margin: 0 0 1rem; }
-          ul.people { list-style: none; margin: 0 0 2rem; padding: 0; display: grid; gap: .5rem; }
-          ul.people button { width: 100%; text-align: left; display: grid; gap: .1rem; padding: .8rem 1rem;
-            border: 1px solid var(--line); border-radius: .5rem; background: transparent; color: inherit;
-            font: inherit; cursor: pointer; }
-          ul.people button:hover { border-color: currentColor; }
-          .name { font-weight: 600; }
-          .title { font-size: .9em; }
-          .email, .roles { font-size: .85em; opacity: .7; }
-          .roles.none { font-style: italic; }
-          .other { border-top: 1px solid var(--line); padding-top: 1.5rem; display: grid; gap: .75rem; }
-          .other label { display: grid; gap: .25rem; font-size: .85em; }
-          .other input[type=email], .other input[type=text] { font: inherit; padding: .5rem .6rem;
-            border: 1px solid var(--line); border-radius: .4rem; background: transparent; color: inherit; }
-          fieldset { border: 1px solid var(--line); border-radius: .4rem; }
-          legend { font-size: .8em; opacity: .7; }
-          label.role { display: flex; flex-direction: row; align-items: center; gap: .4rem; }
-          .other > button { justify-self: start; font: inherit; padding: .55rem 1.2rem; border-radius: .4rem;
-            border: 1px solid currentColor; background: transparent; color: inherit; cursor: pointer; }
-          footer { margin-top: 2.5rem; font-size: .8em; opacity: .55; }
-        </style></head>
-        <body><main>
-        <h1>{{WebUtility.HtmlEncode(title)}}</h1>
-        {{body}}
-        <footer>Microsoft tenant emulator — no password, no MFA, no consent. Never reachable outside local development.</footer>
-        </main></body></html>
-        """;
+    private static string SignInPage(MicrosoftTenantState tenant, HttpRequest request, string? error = null) =>
+        MicrosoftTenantSignInPage.Render(tenant, request.Query["client_id"].ToString(), error);
 
     // ------------------------------------------------------------------
 

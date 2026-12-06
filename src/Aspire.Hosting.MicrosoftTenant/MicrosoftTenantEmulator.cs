@@ -27,6 +27,11 @@ public sealed class MicrosoftTenantState
             configuration?["MICROSOFT_TENANT_ALLOW_UNKNOWN_USERS"], "false", StringComparison.OrdinalIgnoreCase);
         AlwaysEmitTenantIdClaim = string.Equals(
             configuration?["MICROSOFT_TENANT_ALWAYS_EMIT_TID"], "true", StringComparison.OrdinalIgnoreCase);
+        var branding = configuration?["MICROSOFT_TENANT_BRANDING_JSON"];
+        Branding = string.IsNullOrWhiteSpace(branding)
+            ? MicrosoftTenantBrandingSeed.Default
+            : JsonSerializer.Deserialize<MicrosoftTenantBrandingSeed>(branding)
+                ?? throw new InvalidOperationException("MICROSOFT_TENANT_BRANDING_JSON is invalid.");
         foreach (var app in seed.Applications) _applications[app.ClientId] = app;
         foreach (var user in seed.Users ?? []) _users[user.ObjectId] = user;
         Workloads = new WorkloadIdentities(seed);
@@ -45,6 +50,9 @@ public sealed class MicrosoftTenantState
 
     /// <summary>Whether an address the directory has never seen may sign in.</summary>
     public bool AllowUnknownUsers { get; }
+
+    /// <summary>How the sign-in page looks — see MicrosoftTenantCompanyBranding.</summary>
+    public MicrosoftTenantBrandingSeed Branding { get; }
 
     /// <summary>Emit <c>tid</c> even over plain http — see MicrosoftTenantOptions.</summary>
     public bool AlwaysEmitTenantIdClaim { get; }

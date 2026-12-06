@@ -21,6 +21,10 @@ public sealed class MicrosoftTenantResource : ContainerResource
     /// <see cref="MicrosoftTenantOptions.HostPort"/>.</summary>
     public string? PublicUrl { get; init; }
 
+    /// <summary>How the sign-in page looks: Agentics branding by default, changed
+    /// with <c>WithCompanyBranding</c> and <c>WithoutAgenticsBranding</c>.</summary>
+    public MicrosoftTenantBrandingSeed Branding { get; internal set; } = MicrosoftTenantBrandingSeed.Default;
+
     public IList<MicrosoftTenantAppRegistration> Applications { get; } = [];
     public IList<MicrosoftTenantUser> Users { get; } = [];
     public IList<MicrosoftTenantApiRegistration> Apis { get; } = [];
