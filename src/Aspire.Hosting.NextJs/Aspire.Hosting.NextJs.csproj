@@ -7,6 +7,6 @@
     <NoWarn>$(NoWarn);ASPIREINTERACTION001</NoWarn>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Aspire.Hosting.JavaScript" Version="13.5.2" />
+    <PackageReference Include="Aspire.Hosting.JavaScript" Version="17.0.1" />
   </ItemGroup>
 </Project>

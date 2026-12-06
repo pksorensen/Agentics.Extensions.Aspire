@@ -263,7 +263,7 @@ public static class NextJsDevelopmentExtensions
             {
                 try
                 {
-                    var commands = context.ServiceProvider.GetRequiredService<ResourceCommandService>();
+                    var commands = context.Services.GetRequiredService<ResourceCommandService>();
                     await commands.ExecuteCommandAsync(
                         context.ResourceName,
                         KnownResourceCommands.StopCommand,

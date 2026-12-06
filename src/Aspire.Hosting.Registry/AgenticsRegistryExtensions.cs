@@ -111,7 +111,7 @@ public static class AgenticsRegistryExtensions
                         : $"Could not check {image}: {result.Detail}");
                 }
 
-                var commands = context.ServiceProvider.GetRequiredService<ResourceCommandService>();
+                var commands = context.Services.GetRequiredService<ResourceCommandService>();
                 await commands.ExecuteCommandAsync(
                     context.ResourceName,
                     KnownResourceCommands.StartCommand,

@@ -19,6 +19,7 @@ public static class QrCodeExtensions
     /// URL has <c>localhost</c>/<c>127.0.0.1</c> rewritten to the machine's LAN
     /// IP so a phone on the same network can actually reach it.
     /// </summary>
+    /// <param name="builder">The resource whose endpoint is encoded.</param>
     /// <param name="endpointName">Endpoint to encode (default <c>http</c>).</param>
     /// <param name="displayText">Dashboard link text (default "📱 QR code").</param>
     public static IResourceBuilder<T> WithEndpointQRCode<T>(
