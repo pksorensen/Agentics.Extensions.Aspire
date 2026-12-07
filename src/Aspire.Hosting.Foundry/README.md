@@ -21,7 +21,11 @@ lands on account `aif-demo`, deployment `gpt-5.1`.
 
 ```bash
 dotnet add package Agentics.Extensions.Aspire.Foundry
+dotnet add package Aspire.Hosting.Dotnet      # for AddDotnetProject below (Aspire 17)
 ```
+
+The package targets Aspire 17 (`Aspire.Hosting` 17.0.1), so the AppHost and the `aspire` CLI
+must be 17.x.
 
 ```csharp
 // AppHost.cs
@@ -227,7 +231,7 @@ projects*:
 | --- | --- |
 | `label` | The project's name as the portal shows it, e.g. `"Web / Storefront"`. A key without one is not a project. |
 | `gitRemote` | The repository the agent pushes to (credentials in the URL are fine; they are never shown). |
-| `pipelineUrl` | Optional JSON the portal serves for this project's release state, `{"prod":{"commit","message","approvedBy","approvedOn","domain"}}`. |
+| `pipelineUrl` | Optional JSON the portal serves for this project's release state: `{"prod":{"commit","message","approvedBy","approvedOn"},"domain"}`. `approvedOn` is an ISO date-time, `approvedBy` defaults to `IT`, and `domain` (top level) becomes the PROD link `https://{domain}/`. Without it, or when it cannot be read, PROD shows as waiting. |
 
 A caller's projects are the labelled keys held by the same `userPrincipal`, their own key
 first, three at most (what `request_user_input` takes).
@@ -246,9 +250,12 @@ host that does not render apps:
 
 ```toml
 # $CODEX_HOME/config.toml
+[features]
+enable_mcp_apps = true                # render the tools' apps; without it Codex gets the text
+
 [mcp_servers.home]
 url = "http://localhost:5181/aif-demo-swc/mcp"
-env_http_headers = { "api-key" = "FOUNDRY_LOCAL_KEY" }
+env_http_headers = { "api-key" = "FOUNDRY_LOCAL_KEY" }   # or Ocp-Apim-Subscription-Key for a gateway key
 ```
 
 The UI text of both apps is Danish today.
