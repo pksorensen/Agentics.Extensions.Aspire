@@ -154,8 +154,8 @@ public sealed class EmulatorTests(EmulatorFixture fixture)
         async Task<string> Mint(string label, string remote) => (await (await _client.PostAsJsonAsync("/_emulator/keys",
             new { customer = "sol-" + label.Length, userPrincipal = "vibe@example.test", context = new { label, gitRemote = remote } },
             TestContext.Current.CancellationToken)).Content.ReadFromJsonAsync<JsonNode>(TestContext.Current.CancellationToken))!["primaryKey"]!.GetValue<string>();
-        var key = await Mint("Cockpit / Web", "http://git/cockpit.git");
-        await Mint("Cockpit 2 / Web", "http://git/cockpit-2.git");
+        var key = await Mint("Storefront / Web", "http://git/storefront.git");
+        await Mint("Storefront 2 / Web", "http://git/storefront-2.git");
 
         async Task<JsonArray> Send(object[] input)
         {
@@ -171,11 +171,11 @@ public sealed class EmulatorTests(EmulatorFixture fixture)
         var ask = await Send([UserText("nyt projekt")]);
         var call = ask.First(o => o!["type"]!.GetValue<string>() == "function_call")!;
         var options = JsonNode.Parse(call["arguments"]!.GetValue<string>())!["questions"]![0]!["options"]!.AsArray().Select(o => o!["label"]!.GetValue<string>()).ToList();
-        Assert.Equal(["Cockpit / Web", "Cockpit 2 / Web"], options);
+        Assert.Equal(["Storefront / Web", "Storefront 2 / Web"], options);
 
         var wired = await Send([UserText("nyt projekt"), .. ask.Select(o => JsonNode.Parse(o!.ToJsonString())!),
-            new { type = "function_call_output", call_id = call["call_id"]!.GetValue<string>(), output = "{\"answers\":{\"project\":{\"answers\":[\"Cockpit 2 / Web\"]}}}" }]);
-        Assert.Contains("git remote add origin http://git/cockpit-2.git", wired.ToJsonString());
+            new { type = "function_call_output", call_id = call["call_id"]!.GetValue<string>(), output = "{\"answers\":{\"project\":{\"answers\":[\"Storefront 2 / Web\"]}}}" }]);
+        Assert.Contains("git remote add origin http://git/storefront-2.git", wired.ToJsonString());
     }
 
     [Fact]
