@@ -246,7 +246,7 @@ scopes. The tenant emulator currently grants them. Three ways forward, **not dec
 3. List an `AppBackend` item in the workspace and frame a locally running app from the portal,
    leaving the data path to 1 or 2.
 
-**Question for Poul:** does "vibecode one of the new Fabric apps" mean a Rayfin app (`dataapp`
+**Open question:** does "vibecode one of the new Fabric apps" mean a Rayfin app (`dataapp`
 template) that reads this emulator's model under `rayfin-local serve`, or an ordinary app (like
 the KPI sample) that calls the Power BI REST API? The first needs 1 or 2; the second works now.
 
