@@ -36,6 +36,10 @@ steps:
             - **Usage**: this month's tokens by project, app, platform model and person;
             - **Start a project**: creates a project, registers its first app and asks for a dev grant, all
               through the protocol.
+            - **The assistant**: a chat in the bottom-right corner of every page. The browser posts the
+              conversation to `/assistant`; the dev server adds the portal's key and streams the answer from
+              role `chat`. Each question goes up as `[<AI_APP>] <question>` with the earlier turns folded into
+              the system message, so the recorded `ask-home-*` scenarios answer it (see `../apphost/README.md`).
 
             It is an ordinary consumer app on the platform. It only uses the protocol's own endpoints
             (`/.well-known/ai-platform`, the issuer's OpenID metadata, `/api/v1/*`), and its own AI calls go
@@ -4033,7 +4037,7 @@ steps:
               'README.md': 'A short README: what the portal shows, how it signs in, and the one file that re-themes it.',
               'tsconfig.json': 'TypeScript settings for the browser code.',
               'index.html': 'The page shell. The body carries the marker the checks look for.',
-              'vite.config.ts': 'The dev server. It serves /config.json from the environment the AppHost injects, and proxies /ai to the platform with the portal\'s own key, server side, so the browser never holds a key.',
+              'vite.config.ts': 'The dev server. It serves /config.json from the environment the AppHost injects, and proxies /ai to the platform with the portal\'s own key, server side, so the browser never holds a key. /assistant is the chat behind the assistant: it adds the key and streams the answer from role chat.',
               'theme.default.json': 'The neutral default theme. A twin replaces it with one file, named in HOME_PORTAL_THEME_FILE.',
               'src/main.tsx': 'The entry point.',
               'src/config.ts': 'Boot: read /config.json, apply the theme, fetch the platform\'s discovery document and check it the way the protocol asks.',
@@ -4042,9 +4046,10 @@ steps:
               'src/slug.ts': 'The slug rule that turns a project name into its id, the same rule the CLI uses.',
               'src/format.ts': 'Number and date formatting. Tokens and requests only.',
               'src/router.ts': 'A small hash router, no library.',
+              'src/assistant.tsx': 'The assistant: a chat in the bottom-right corner. It streams the answer from /assistant, keeps focus inside while open, and Esc closes it.',
               'src/ui.tsx': 'Shared pieces: cards, tags, stats, loading and error states.',
               'src/App.tsx': 'The shell: sidebar, top bar with the person\'s name, and the pages.',
-              'src/pages/Overview.tsx': 'The front page: who I am, my projects and this month\'s tokens at a glance, plus the portal\'s own Ask box.',
+              'src/pages/Overview.tsx': 'The front page: who I am, my projects and this month\'s tokens at a glance.',
               'src/pages/Access.tsx': 'My access: scopes, project memberships and the platform\'s model catalogue.',
               'src/pages/Projects.tsx': 'My projects, with each app\'s grant: roles, the platform model each resolves to, where it runs, and the limits.',
               'src/pages/Usage.tsx': 'Usage this month, by project, by app and model, and my own share.',
@@ -4053,6 +4058,7 @@ steps:
               'src/styles/tokens.css': 'Design tokens. Every colour, the font stack and the radius are variables, so a theme file can change them.',
               'src/styles/base.css': 'Base styles and the shell layout.',
               'src/styles/signin.css': 'Styles for the front page. Its colours are hero variables the theme sets.',
+              'src/styles/assistant.css': 'Styles for the assistant: the round button, the panel, the bubbles. On a phone the panel fills the screen.',
               'src/styles/components.css': 'Component styles: cards, tables, tags, forms.',
               'scripts/home-dev.sh': 'The start script the AppHost runs. It waits for package.json, installs once and starts Vite on the injected port.',
               'scripts/portal-check.mjs': 'A headless check: sign in through the picker, find the Home project, start a second one and wait for its grant.',
@@ -4428,6 +4434,7 @@ steps:
             import { UsagePage } from './pages/Usage';
             import { NewProject } from './pages/NewProject';
             import { SignIn } from './pages/SignIn';
+            import { Assistant } from './assistant';
 
             type State =
               | { s: 'loading' }
@@ -4632,6 +4639,7 @@ steps:
                       <span>Usage is shown in tokens only.</span>
                     </footer>
                   </div>
+                  <Assistant name={`${product} assistant`} platform={platform.name} />
                 </div>
               );
             }
@@ -4882,6 +4890,393 @@ steps:
                     return { project, rows: [], error: e instanceof Error ? e.message : String(e) };
                   }
                 }),
+              );
+            }
+    usage:
+      inputTokens: 300
+      outputTokens: 200
+      cachedTokens: 0
+  - text: "The assistant: a chat in the bottom-right corner. It streams the answer from /assistant, keeps focus inside while open, and Esc closes it."
+    calls:
+      - writeFile:
+          path: src/assistant.tsx
+          content: |
+            import { Fragment, useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+
+            // The assistant: a chat in the bottom-right corner, through the portal's own registration (role
+            // chat). The browser talks to /assistant on the portal's own server, which adds the key; see
+            // vite.config.ts. Answers stream in as they come. The conversation lives in this tab only.
+
+            type Message = { role: 'user' | 'assistant'; content: string };
+            type Info = { role: string; geography: string[] };
+
+            const SUGGESTIONS = ['What can I build on this platform?', 'Which models can my project use?', 'How is my token usage counted?'];
+
+            // Country codes the platform names in ai-platform-geography, summed up the way people say it.
+            const EU = new Set('AT BE BG CY CZ DE DK EE ES FI FR GR HR HU IE IT LT LU LV MT NL PL PT RO SE SI SK'.split(' '));
+            export function boundaryOf(geography: string[]): string | null {
+              if (geography.length === 0) return null;
+              if (geography.every((g) => EU.has(g.toUpperCase()) || g.toUpperCase() === 'EU')) return 'EU';
+              return geography.join(', ');
+            }
+
+            export function Assistant({ name, platform }: { name: string; platform: string }) {
+              const [open, setOpen] = useState(false);
+              const [messages, setMessages] = useState<Message[]>([]);
+              const [draft, setDraft] = useState('');
+              const [busy, setBusy] = useState(false);
+              const [waiting, setWaiting] = useState(false);
+              const [error, setError] = useState<string | null>(null);
+              const [info, setInfo] = useState<Info | null>(null);
+              const panel = useRef<HTMLDivElement>(null);
+              const opener = useRef<HTMLButtonElement>(null);
+              const input = useRef<HTMLTextAreaElement>(null);
+              const log = useRef<HTMLDivElement>(null);
+              const abort = useRef<AbortController | null>(null);
+              const titleId = useId();
+              const panelId = useId();
+
+              useEffect(() => {
+                if (!open || info) return;
+                fetch('/assistant')
+                  .then((r) => (r.ok ? r.json() : null))
+                  .then((b: Info | null) => b && setInfo({ role: b.role || 'chat', geography: Array.isArray(b.geography) ? b.geography : [] }))
+                  .catch(() => undefined);
+              }, [open, info]);
+
+              // Opening puts focus in the box; closing gives it back to the button, once the button is shown.
+              const wasOpen = useRef(false);
+              useEffect(() => {
+                if (open) input.current?.focus();
+                else if (wasOpen.current) opener.current?.focus();
+                wasOpen.current = open;
+              }, [open]);
+
+              useEffect(() => {
+                if (!busy && open) input.current?.focus();
+              }, [busy, open]);
+
+              useEffect(() => {
+                log.current?.scrollTo({ top: log.current.scrollHeight });
+              }, [messages, waiting, error]);
+
+              useEffect(() => () => abort.current?.abort(), []);
+
+              const close = useCallback(() => setOpen(false), []);
+
+              const ask = useCallback(
+                async (history: Message[]) => {
+                  setBusy(true);
+                  setWaiting(true);
+                  setError(null);
+                  setMessages(history);
+                  const controller = new AbortController();
+                  abort.current = controller;
+                  let answer = '';
+                  const show = (text: string) => setMessages([...history, { role: 'assistant', content: text }]);
+                  try {
+                    const res = await fetch('/assistant', {
+                      method: 'POST',
+                      headers: { 'content-type': 'application/json' },
+                      body: JSON.stringify({ messages: history }),
+                      signal: controller.signal,
+                    });
+                    const type = res.headers.get('content-type') ?? '';
+                    if (!res.ok || !res.body) {
+                      const body = type.includes('json') ? await res.json().catch(() => null) : null;
+                      throw new Error(body?.error?.message ?? `The assistant answered HTTP ${res.status}.`);
+                    }
+                    if (type.includes('text/event-stream')) {
+                      const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+                      let buffer = '';
+                      for (;;) {
+                        const { value, done } = await reader.read();
+                        if (done) break;
+                        buffer += value;
+                        const events = buffer.split('\n\n');
+                        buffer = events.pop() ?? '';
+                        for (const event of events) {
+                          for (const line of event.split('\n')) {
+                            if (!line.startsWith('data:')) continue;
+                            const data = line.slice(5).trim();
+                            if (data === '[DONE]') continue;
+                            const chunk = JSON.parse(data);
+                            if (chunk.error) throw new Error(chunk.error.message ?? 'The platform stopped answering.');
+                            const delta = chunk.choices?.[0]?.delta?.content;
+                            if (typeof delta === 'string' && delta) {
+                              answer += delta;
+                              setWaiting(false);
+                              show(answer);
+                            }
+                          }
+                        }
+                      }
+                    } else {
+                      const body = await res.json();
+                      answer = body.choices?.[0]?.message?.content ?? '';
+                      show(answer);
+                    }
+                    if (!answer.trim()) throw new Error('The assistant sent an empty answer.');
+                  } catch (e) {
+                    if (controller.signal.aborted) return;
+                    setMessages(history);
+                    setError(e instanceof Error ? e.message : String(e));
+                  } finally {
+                    if (abort.current === controller) abort.current = null;
+                    setBusy(false);
+                    setWaiting(false);
+                  }
+                },
+                [],
+              );
+
+              const send = (text: string) => {
+                const q = text.trim();
+                if (!q || busy) return;
+                setDraft('');
+                void ask([...messages, { role: 'user', content: q }]);
+              };
+
+              const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  send(draft);
+                }
+              };
+
+              // Focus stays in the panel while it is open: Tab from the last control goes to the first.
+              const onPanelKey = (e: KeyboardEvent<HTMLDivElement>) => {
+                if (e.key === 'Escape') {
+                  e.stopPropagation();
+                  close();
+                  return;
+                }
+                if (e.key !== 'Tab' || !panel.current) return;
+                const items = Array.from(
+                  panel.current.querySelectorAll<HTMLElement>('button:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'),
+                );
+                if (items.length === 0) return;
+                const first = items[0];
+                const last = items[items.length - 1];
+                if (e.shiftKey && document.activeElement === first) {
+                  e.preventDefault();
+                  last.focus();
+                } else if (!e.shiftKey && document.activeElement === last) {
+                  e.preventDefault();
+                  first.focus();
+                }
+              };
+
+              const boundary = info ? boundaryOf(info.geography) : null;
+              const footnote = ['Via role ' + (info?.role ?? 'chat'), boundary, 'the key stays on the server'].filter(Boolean).join(' · ');
+              const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+
+              return (
+                <>
+                  <button
+                    ref={opener}
+                    type="button"
+                    className="assistant-fab"
+                    aria-label={open ? `Close the ${name}` : `Open the ${name}`}
+                    aria-expanded={open}
+                    aria-controls={panelId}
+                    hidden={open}
+                    onClick={() => setOpen(true)}
+                    data-assistant="open"
+                  >
+                    <ChatIcon />
+                  </button>
+                  {open && (
+                    <div
+                      ref={panel}
+                      id={panelId}
+                      className="assistant-panel"
+                      role="dialog"
+                      aria-modal="true"
+                      aria-labelledby={titleId}
+                      onKeyDown={onPanelKey}
+                      data-assistant="panel"
+                    >
+                      <header className="assistant-head">
+                        <span className="assistant-avatar" aria-hidden="true">
+                          <ChatIcon />
+                        </span>
+                        <h2 id={titleId}>{name}</h2>
+                        {messages.length > 0 && (
+                          <button
+                            type="button"
+                            className="assistant-text-button"
+                            onClick={() => {
+                              abort.current?.abort();
+                              setMessages([]);
+                              setError(null);
+                              input.current?.focus();
+                            }}
+                          >
+                            New chat
+                          </button>
+                        )}
+                        <button type="button" className="assistant-icon-button" aria-label={`Close the ${name}`} onClick={close} data-assistant="close">
+                          <CloseIcon />
+                        </button>
+                      </header>
+
+                      <div className="assistant-log" ref={log} role="log" aria-live="polite" aria-relevant="additions text" aria-busy={busy}>
+                        {messages.length === 0 && !error ? (
+                          <div className="assistant-empty">
+                            <div className="assistant-intro">
+                              <span className="assistant-intro-mark" aria-hidden="true">
+                                <ChatIcon />
+                              </span>
+                              <p className="assistant-intro-title">Hi, I'm the {name}</p>
+                              <p className="assistant-hello">I answer questions about {platform}: what you can build, its models and your token usage.</p>
+                            </div>
+                            <p className="assistant-try">Try one of these</p>
+                            <ul className="assistant-suggestions">
+                              {SUGGESTIONS.map((s) => (
+                                <li key={s}>
+                                  <button type="button" onClick={() => send(s)} data-assistant="suggestion">
+                                    {s}
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        ) : (
+                          messages.map((m, i) => (
+                            <div key={i} className={`assistant-msg ${m.role}`} data-role={m.role}>
+                              <span className="visually-hidden">{m.role === 'user' ? 'You:' : `${name}:`}</span>
+                              {m.role === 'assistant' ? <Markdown text={m.content} /> : <p>{m.content}</p>}
+                            </div>
+                          ))
+                        )}
+                        {waiting && (
+                          <div className="assistant-msg assistant typing" aria-label={`${name} is writing`}>
+                            <span />
+                            <span />
+                            <span />
+                          </div>
+                        )}
+                        {error && (
+                          <div className="assistant-error" role="alert" data-assistant="error">
+                            <p>The assistant did not answer. {error}</p>
+                            {lastUser && (
+                              <button type="button" className="assistant-text-button" onClick={() => void ask(messages)}>
+                                Try again
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      <form
+                        className="assistant-compose"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          send(draft);
+                        }}
+                      >
+                        <textarea
+                          ref={input}
+                          rows={1}
+                          value={draft}
+                          disabled={busy}
+                          onChange={(e) => setDraft(e.target.value)}
+                          onKeyDown={onKey}
+                          placeholder={busy ? 'Answering…' : 'Ask a question'}
+                          aria-label={`Message the ${name}`}
+                          data-assistant="input"
+                        />
+                        <button type="submit" className="assistant-send" disabled={busy || !draft.trim()} aria-label="Send" data-assistant="send">
+                          <SendIcon />
+                        </button>
+                      </form>
+                      <p className="assistant-foot" data-assistant="footnote">
+                        {footnote}
+                      </p>
+                    </div>
+                  )}
+                </>
+              );
+            }
+
+            // ---- light Markdown, rendered as elements (never as HTML) -----------------------------------------
+            // Paragraphs, "- " bullets, **bold** and `code`. Anything else is shown as typed.
+
+            function inline(text: string): ReactNode[] {
+              const out: ReactNode[] = [];
+              const re = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+              let at = 0;
+              for (const m of text.matchAll(re)) {
+                if (m.index! > at) out.push(text.slice(at, m.index));
+                const t = m[0];
+                out.push(t.startsWith('**') ? <strong key={m.index}>{t.slice(2, -2)}</strong> : <code key={m.index}>{t.slice(1, -1)}</code>);
+                at = m.index! + t.length;
+              }
+              if (at < text.length) out.push(text.slice(at));
+              return out;
+            }
+
+            export function Markdown({ text }: { text: string }) {
+              const blocks = text.replace(/\r\n/g, '\n').split(/\n{2,}/);
+              return (
+                <>
+                  {blocks.map((block, i) => {
+                    const lines = block.split('\n').filter((l) => l.trim());
+                    if (lines.length > 0 && lines.every((l) => /^\s*[-*] /.test(l))) {
+                      return (
+                        <ul key={i}>
+                          {lines.map((l, j) => (
+                            <li key={j}>{inline(l.replace(/^\s*[-*] /, ''))}</li>
+                          ))}
+                        </ul>
+                      );
+                    }
+                    return (
+                      <p key={i}>
+                        {lines.map((l, j) => (
+                          <Fragment key={j}>
+                            {j > 0 && <br />}
+                            {inline(l)}
+                          </Fragment>
+                        ))}
+                      </p>
+                    );
+                  })}
+                </>
+              );
+            }
+
+            // ---- icons, drawn here -----------------------------------------------------------------------------
+
+            function ChatIcon() {
+              return (
+                <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false">
+                  <path
+                    d="M4.5 5.5h15a1.5 1.5 0 0 1 1.5 1.5v8.5a1.5 1.5 0 0 1-1.5 1.5H10l-4.2 3.3a.5.5 0 0 1-.8-.4V17h-.5A1.5 1.5 0 0 1 3 15.5V7a1.5 1.5 0 0 1 1.5-1.5Z"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinejoin="round"
+                  />
+                  <path d="M8 10h8M8 13h5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                </svg>
+              );
+            }
+
+            function CloseIcon() {
+              return (
+                <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+                  <path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+                </svg>
+              );
+            }
+
+            function SendIcon() {
+              return (
+                <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+                  <path d="M12 19V5M6 11l6-6 6 6" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
               );
             }
     usage:
@@ -5217,6 +5612,7 @@ steps:
             import './styles/base.css';
             import './styles/components.css';
             import './styles/signin.css';
+            import './styles/assistant.css';
 
             createRoot(document.getElementById('root')!).render(
               <StrictMode>
@@ -5559,12 +5955,11 @@ steps:
       inputTokens: 300
       outputTokens: 200
       cachedTokens: 0
-  - text: "The front page: who I am, my projects and this month's tokens at a glance, plus the portal's own Ask box."
+  - text: "The front page: who I am, my projects and this month's tokens at a glance."
     calls:
       - writeFile:
           path: src/pages/Overview.tsx
           content: |
-            import { useState } from 'react';
             import { api, loadUsage, useLoad, type Me } from '../api';
             import type { Boot } from '../config';
             import { compact, firstName, greeting, monthName, n, tokens } from '../format';
@@ -5613,91 +6008,32 @@ steps:
                     </Loaded>
                   </div>
 
-                  <div className="grid-2">
-                    <Card title="My projects" meta={<a href="#/projects">All projects</a>}>
-                      <Loaded load={projects}>
-                        {(p) =>
-                          p.projects.length === 0 ? (
-                            <Empty title="No projects yet">
-                              <a href="#/projects/new">Start your first project</a>, or run <code>pks ai project create "Home"</code>.
-                            </Empty>
-                          ) : (
-                            <ul className="list">
-                              {p.projects.map((x) => (
-                                <li key={x.id} data-project-id={x.id}>
-                                  <a href={`#/projects/${encodeURIComponent(x.id)}`}>
-                                    <strong>{x.displayName}</strong>
-                                  </a>
-                                  <span className="muted">
-                                    <code>{x.id}</code> · tier {x.tier}
-                                  </span>
-                                  <Tag>{me.projects.find((m) => m.id === x.id)?.membership ?? 'member'}</Tag>
-                                </li>
-                              ))}
-                            </ul>
-                          )
-                        }
-                      </Loaded>
-                    </Card>
-                    <Ask />
-                  </div>
+                  <Card title="My projects" meta={<a href="#/projects">All projects</a>}>
+                    <Loaded load={projects}>
+                      {(p) =>
+                        p.projects.length === 0 ? (
+                          <Empty title="No projects yet">
+                            <a href="#/projects/new">Start your first project</a>, or run <code>pks ai project create "Home"</code>.
+                          </Empty>
+                        ) : (
+                          <ul className="list">
+                            {p.projects.map((x) => (
+                              <li key={x.id} data-project-id={x.id}>
+                                <a href={`#/projects/${encodeURIComponent(x.id)}`}>
+                                  <strong>{x.displayName}</strong>
+                                </a>
+                                <span className="muted">
+                                  <code>{x.id}</code> · tier {x.tier}
+                                </span>
+                                <Tag>{me.projects.find((m) => m.id === x.id)?.membership ?? 'member'}</Tag>
+                              </li>
+                            ))}
+                          </ul>
+                        )
+                      }
+                    </Loaded>
+                  </Card>
                 </>
-              );
-            }
-
-            const SUGGESTED = 'What can I build on this platform?';
-
-            /** The portal's own AI: its registration's key stays on the portal's server, behind /ai. An empty box
-             * asks the suggested question shown as its placeholder. */
-            function Ask() {
-              const [question, setQuestion] = useState('');
-              const [answer, setAnswer] = useState<{ text: string; model?: string } | null>(null);
-              const [busy, setBusy] = useState(false);
-              const [error, setError] = useState<string | null>(null);
-
-              const ask = async () => {
-                const q = question.trim() || SUGGESTED;
-                setBusy(true);
-                setError(null);
-                setAnswer(null);
-                try {
-                  const res = await fetch('/ai/chat/completions', {
-                    method: 'POST',
-                    headers: { 'content-type': 'application/json' },
-                    body: JSON.stringify({ model: 'chat', messages: [{ role: 'user', content: q }] }),
-                  });
-                  const body = await res.json();
-                  if (!res.ok) throw new Error(body?.error?.message ?? `HTTP ${res.status}`);
-                  setAnswer({ text: body.choices?.[0]?.message?.content ?? '', model: body.model });
-                } catch (e) {
-                  setError(e instanceof Error ? e.message : String(e));
-                } finally {
-                  setBusy(false);
-                }
-              };
-
-              return (
-                <Card title="Ask" meta={<span className="muted">Home's own registration, role chat</span>}>
-                  <form
-                    className="ask"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      void ask();
-                    }}
-                  >
-                    <input value={question} onChange={(e) => setQuestion(e.target.value)} placeholder={SUGGESTED} aria-label="Question" />
-                    <button type="submit" className="button" disabled={busy}>
-                      {busy ? 'Asking…' : 'Ask'}
-                    </button>
-                  </form>
-                  {error && <p className="problem">{error}</p>}
-                  {answer && (
-                    <div className="answer">
-                      <p>{answer.text}</p>
-                      <span className="muted">{answer.model && answer.model !== 'chat' ? `Answered through role chat → ${answer.model}` : 'Answered through role chat'}</span>
-                    </div>
-                  )}
-                </Card>
               );
             }
     usage:
@@ -6296,6 +6632,446 @@ steps:
       inputTokens: 300
       outputTokens: 200
       cachedTokens: 0
+  - text: "Styles for the assistant: the round button, the panel, the bubbles. On a phone the panel fills the screen."
+    calls:
+      - writeFile:
+          path: src/styles/assistant.css
+          content: |
+            /* The assistant in the bottom-right corner. Every colour is a theme token (tokens.css). */
+
+            .assistant-fab {
+              position: fixed;
+              right: 24px;
+              bottom: 24px;
+              z-index: 40;
+              width: 56px;
+              height: 56px;
+              border: 0;
+              border-radius: 50%;
+              display: grid;
+              place-items: center;
+              background: var(--color-primary);
+              color: var(--color-on-primary);
+              box-shadow: 0 6px 18px rgb(0 0 0 / 0.18), 0 1px 3px rgb(0 0 0 / 0.12);
+              cursor: pointer;
+              transition: background 0.15s ease, transform 0.15s ease;
+            }
+
+            .assistant-fab:hover {
+              background: var(--color-primary-dark);
+              transform: translateY(-1px);
+            }
+
+            .assistant-fab:focus-visible {
+              outline: 3px solid var(--color-primary-dark);
+              outline-offset: 3px;
+            }
+
+            .assistant-fab[hidden] {
+              display: none;
+            }
+
+            .assistant-panel {
+              position: fixed;
+              right: 24px;
+              bottom: 24px;
+              z-index: 41;
+              width: 380px;
+              height: min(560px, calc(100vh - 48px));
+              display: flex;
+              flex-direction: column;
+              background: var(--color-surface);
+              color: var(--color-text);
+              border: 1px solid var(--color-border);
+              border-radius: calc(var(--radius) + 4px);
+              box-shadow: 0 18px 48px rgb(0 0 0 / 0.18), 0 2px 6px rgb(0 0 0 / 0.08);
+              overflow: hidden;
+              font-family: var(--font-ui);
+              animation: assistant-in 0.16s ease-out;
+            }
+
+            @keyframes assistant-in {
+              from {
+                opacity: 0;
+                transform: translateY(8px);
+              }
+            }
+
+            @media (prefers-reduced-motion: reduce) {
+              .assistant-panel,
+              .assistant-fab {
+                animation: none;
+                transition: none;
+              }
+              .assistant-msg.typing span {
+                animation: none;
+              }
+            }
+
+            .assistant-head {
+              display: flex;
+              align-items: center;
+              gap: 0.6rem;
+              padding: 0.7rem 0.6rem 0.7rem 0.9rem;
+              border-bottom: 1px solid var(--color-border);
+              background: var(--color-surface);
+            }
+
+            .assistant-head h2 {
+              margin: 0;
+              flex: 1;
+              font-size: 0.98rem;
+              font-weight: 650;
+              letter-spacing: -0.005em;
+            }
+
+            .assistant-avatar {
+              width: 30px;
+              height: 30px;
+              border-radius: 50%;
+              display: grid;
+              place-items: center;
+              background: var(--color-primary);
+              color: var(--color-on-primary);
+              flex: none;
+            }
+
+            .assistant-avatar svg {
+              width: 17px;
+              height: 17px;
+            }
+
+            .assistant-icon-button,
+            .assistant-text-button {
+              font: inherit;
+              border: 0;
+              background: transparent;
+              color: var(--color-text-muted);
+              border-radius: calc(var(--radius) - 2px);
+              cursor: pointer;
+            }
+
+            .assistant-icon-button {
+              width: 36px;
+              height: 36px;
+              display: grid;
+              place-items: center;
+            }
+
+            .assistant-text-button {
+              padding: 0.35rem 0.55rem;
+              font-size: 0.85rem;
+              font-weight: 600;
+              color: var(--color-primary-dark);
+            }
+
+            .assistant-icon-button:hover,
+            .assistant-text-button:hover {
+              background: var(--color-surface-sunken);
+              color: var(--color-text);
+            }
+
+            .assistant-log {
+              flex: 1;
+              overflow-y: auto;
+              padding: 1rem 0.9rem;
+              display: flex;
+              flex-direction: column;
+              gap: 0.7rem;
+              background: var(--color-surface-warm);
+              overscroll-behavior: contain;
+            }
+
+            .assistant-empty {
+              flex: 1;
+              display: flex;
+              flex-direction: column;
+              gap: 0.5rem;
+            }
+
+            .assistant-intro {
+              margin: auto 0;
+              padding: 0.5rem 0.75rem 1rem;
+              text-align: center;
+              display: flex;
+              flex-direction: column;
+              align-items: center;
+              gap: 0.35rem;
+            }
+
+            .assistant-intro-mark {
+              width: 44px;
+              height: 44px;
+              border-radius: 50%;
+              display: grid;
+              place-items: center;
+              background: var(--color-surface);
+              border: 1px solid var(--color-border);
+              color: var(--color-primary);
+              margin-bottom: 0.25rem;
+            }
+
+            .assistant-intro-title {
+              margin: 0;
+              font-size: 1.02rem;
+              font-weight: 650;
+            }
+
+            .assistant-hello {
+              margin: 0;
+              max-width: 30ch;
+              color: var(--color-text-muted);
+              font-size: 0.88rem;
+              line-height: 1.45;
+            }
+
+            .assistant-try {
+              margin: 0;
+              color: var(--color-text-muted);
+              font-size: 0.75rem;
+              font-weight: 600;
+              letter-spacing: 0.06em;
+              text-transform: uppercase;
+            }
+
+            .assistant-suggestions {
+              list-style: none;
+              margin: 0;
+              padding: 0;
+              display: flex;
+              flex-direction: column;
+              gap: 0.45rem;
+            }
+
+            .assistant-suggestions button {
+              width: 100%;
+              text-align: left;
+              font: inherit;
+              font-size: 0.92rem;
+              line-height: 1.35;
+              padding: 0.6rem 0.8rem;
+              border: 1px solid var(--color-border);
+              border-radius: var(--radius);
+              background: var(--color-surface);
+              color: var(--color-text);
+              cursor: pointer;
+            }
+
+            .assistant-suggestions button:hover {
+              border-color: var(--color-primary);
+              color: var(--color-primary-dark);
+            }
+
+            .assistant-msg {
+              max-width: 88%;
+              padding: 0.6rem 0.8rem;
+              border-radius: 14px;
+              font-size: 0.92rem;
+              line-height: 1.45;
+              overflow-wrap: anywhere;
+            }
+
+            .assistant-msg p,
+            .assistant-msg ul {
+              margin: 0;
+            }
+
+            .assistant-msg p + p,
+            .assistant-msg p + ul,
+            .assistant-msg ul + p,
+            .assistant-msg ul + ul {
+              margin-top: 0.55rem;
+            }
+
+            .assistant-msg ul {
+              padding-left: 1.1rem;
+            }
+
+            .assistant-msg li + li {
+              margin-top: 0.3rem;
+            }
+
+            .assistant-msg code {
+              font-family: var(--font-code);
+              font-size: 0.86em;
+              padding: 0.05rem 0.3rem;
+              border-radius: 4px;
+              background: var(--color-surface-sunken);
+            }
+
+            .assistant-msg.user {
+              align-self: flex-end;
+              background: var(--color-primary);
+              color: var(--color-on-primary);
+              border-bottom-right-radius: 4px;
+              white-space: pre-wrap;
+            }
+
+            .assistant-msg.assistant {
+              align-self: flex-start;
+              background: var(--color-surface);
+              border: 1px solid var(--color-border);
+              border-bottom-left-radius: 4px;
+            }
+
+            .assistant-msg.typing {
+              display: flex;
+              gap: 5px;
+              padding: 0.75rem 0.85rem;
+            }
+
+            .assistant-msg.typing span {
+              width: 7px;
+              height: 7px;
+              border-radius: 50%;
+              background: var(--color-text-muted);
+              animation: assistant-dot 1.1s infinite ease-in-out;
+            }
+
+            .assistant-msg.typing span:nth-child(2) {
+              animation-delay: 0.15s;
+            }
+
+            .assistant-msg.typing span:nth-child(3) {
+              animation-delay: 0.3s;
+            }
+
+            @keyframes assistant-dot {
+              0%,
+              80%,
+              100% {
+                opacity: 0.3;
+              }
+              40% {
+                opacity: 1;
+              }
+            }
+
+            .assistant-error {
+              align-self: stretch;
+              display: flex;
+              align-items: center;
+              gap: 0.5rem;
+              padding: 0.55rem 0.7rem;
+              border: 1px solid var(--color-alert);
+              border-radius: var(--radius);
+              background: var(--color-surface);
+              color: var(--color-alert);
+              font-size: 0.88rem;
+            }
+
+            .assistant-error p {
+              margin: 0;
+              flex: 1;
+            }
+
+            .assistant-compose {
+              display: flex;
+              align-items: flex-end;
+              gap: 0.5rem;
+              padding: 0.7rem 0.75rem 0.35rem;
+              border-top: 1px solid var(--color-border);
+              background: var(--color-surface);
+            }
+
+            .assistant-compose textarea {
+              flex: 1;
+              resize: none;
+              font: inherit;
+              font-size: 0.93rem;
+              line-height: 1.4;
+              min-height: 42px;
+              max-height: 120px;
+              field-sizing: content;
+              padding: 0.6rem 0.75rem;
+              border: 1px solid var(--color-border);
+              border-radius: var(--radius);
+              background: var(--color-surface);
+              color: var(--color-text);
+            }
+
+            .assistant-compose textarea::placeholder {
+              color: var(--color-text-muted);
+            }
+
+            .assistant-compose textarea:focus-visible {
+              outline: none;
+              border-color: var(--color-primary);
+              box-shadow: 0 0 0 1px var(--color-primary);
+            }
+
+            .assistant-compose textarea:disabled {
+              background: var(--color-surface-warm);
+            }
+
+            .assistant-send {
+              flex: none;
+              width: 42px;
+              height: 42px;
+              border: 0;
+              border-radius: var(--radius);
+              display: grid;
+              place-items: center;
+              background: var(--color-primary);
+              color: var(--color-on-primary);
+              cursor: pointer;
+            }
+
+            .assistant-send:hover:not(:disabled) {
+              background: var(--color-primary-dark);
+            }
+
+            .assistant-send:disabled {
+              background: var(--color-surface-sunken);
+              color: var(--color-text-muted);
+              cursor: default;
+            }
+
+            .assistant-foot {
+              margin: 0;
+              padding: 0 0.9rem 0.6rem;
+              background: var(--color-surface);
+              color: var(--color-text-muted);
+              font-size: 0.76rem;
+            }
+
+            .visually-hidden {
+              position: absolute;
+              width: 1px;
+              height: 1px;
+              overflow: hidden;
+              clip: rect(0 0 0 0);
+              white-space: nowrap;
+            }
+
+            /* Narrow screens: the panel becomes a full-screen sheet. */
+            @media (max-width: 560px) {
+              .assistant-fab {
+                right: 16px;
+                bottom: 16px;
+              }
+              .assistant-panel {
+                inset: 0;
+                width: auto;
+                height: auto;
+                border-radius: 0;
+                border: 0;
+              }
+              .assistant-msg {
+                max-width: 92%;
+              }
+            }
+
+            /* Room at the end of the page for the button, so it never covers the footer's last words. */
+            @media (min-width: 561px) {
+              .main > .footer {
+                padding-right: 104px;
+              }
+            }
+    usage:
+      inputTokens: 300
+      outputTokens: 200
+      cachedTokens: 0
   - text: Base styles and the shell layout.
     calls:
       - writeFile:
@@ -6882,8 +7658,7 @@ steps:
             }
 
             .form input[type='text'],
-            .form input:not([type]),
-            .ask input {
+            .form input:not([type]) {
               font: inherit;
               padding: 0.55rem 0.7rem;
               border: 1px solid var(--color-border);
@@ -6907,22 +7682,6 @@ steps:
             .form .check {
               flex-direction: row;
               align-items: center;
-            }
-
-            .ask {
-              display: flex;
-              gap: 0.5rem;
-            }
-
-            .ask input {
-              flex: 1;
-            }
-
-            .answer {
-              background: var(--color-surface-warm);
-              border-radius: calc(var(--radius) - 2px);
-              padding: 0.75rem 0.9rem;
-              white-space: pre-wrap;
             }
 
             .steps {
@@ -7599,7 +8358,7 @@ steps:
       inputTokens: 300
       outputTokens: 200
       cachedTokens: 0
-  - text: The dev server. It serves /config.json from the environment the AppHost injects, and proxies /ai to the platform with the portal's own key, server side, so the browser never holds a key.
+  - text: "The dev server. It serves /config.json from the environment the AppHost injects, and proxies /ai to the platform with the portal's own key, server side, so the browser never holds a key. /assistant is the chat behind the assistant: it adds the key and streams the answer from role chat."
     calls:
       - writeFile:
           path: vite.config.ts
@@ -7722,20 +8481,129 @@ steps:
                 void req;
               };
 
+              const mount = (m: Connect.Server) => {
+                m.use('/config.json', config);
+                m.use('/issuer-metadata.json', issuerMetadata);
+                m.use('/assistant', assistant);
+                m.use('/ai', noKey);
+              };
               return {
                 name: 'home-portal-runtime',
-                configureServer(server) {
-                  server.middlewares.use('/config.json', config);
-                  server.middlewares.use('/issuer-metadata.json', issuerMetadata);
-                  server.middlewares.use('/ai', noKey);
-                },
-                configurePreviewServer(server) {
-                  server.middlewares.use('/config.json', config);
-                  server.middlewares.use('/issuer-metadata.json', issuerMetadata);
-                  server.middlewares.use('/ai', noKey);
-                },
+                configureServer: (server) => mount(server.middlewares),
+                configurePreviewServer: (server) => mount(server.middlewares),
               };
             }
+
+            // ---- The assistant (the chat in the corner) ------------------------------------------------------
+            // GET  /assistant  what the footnote says: the role, and where the platform serves it (from /models)
+            // POST /assistant  { messages: [{ role: 'user' | 'assistant', content }] }, the conversation so far,
+            //                  ending on the person's question. Streams the answer back (text/event-stream).
+            // The key is added here, as for /ai. The question travels as the one user message, tagged with the
+            // app's id; earlier turns go in the system message. The platform's recorded demo answers are picked
+            // by that question (the Foundry emulator matches a scenario on the user message), so every turn,
+            // not only the first, gets the answer recorded for it.
+            const ASSISTANT_ROLE = 'chat';
+            const MAX_TURNS = 24;
+            const MAX_CHARS = 2000;
+
+            function assistantSystem(): string {
+              const t = theme() as { product?: string; wordmark?: string };
+              const product = t.product || 'Home';
+              return [
+                `You are the ${product} assistant in ${t.wordmark || 'the'} ${product} portal on an AI platform that speaks ai-platform/1.`,
+                'You answer questions about the platform: what a person can build on it, which models a project can use, how to start a project, and how token usage is counted.',
+                'Answer in at most three short paragraphs or bullets. Light Markdown only (bold, bullets, inline code). Usage is in tokens, never money.',
+                'For anything else, say briefly what you can help with.',
+              ].join(' ');
+            }
+
+            async function readJson(req: Connect.IncomingMessage): Promise<unknown> {
+              const chunks: Buffer[] = [];
+              let size = 0;
+              for await (const c of req) {
+                size += (c as Buffer).length;
+                if (size > 64 * 1024) throw new Error('The conversation is too long.');
+                chunks.push(c as Buffer);
+              }
+              return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+            }
+
+            type Turn = { role: 'user' | 'assistant'; content: string };
+
+            function turnsOf(body: unknown): Turn[] | string {
+              const list = (body as { messages?: unknown })?.messages;
+              if (!Array.isArray(list) || list.length === 0) return 'Send the conversation as messages.';
+              const turns = list.slice(-MAX_TURNS).map((m) => m as Turn);
+              for (const t of turns) {
+                if ((t.role !== 'user' && t.role !== 'assistant') || typeof t.content !== 'string') return 'Each message needs a role (user or assistant) and text.';
+              }
+              const last = turns[turns.length - 1];
+              if (last.role !== 'user' || !last.content.trim()) return 'The conversation must end on a question.';
+              if (last.content.length > MAX_CHARS) return `Keep the question under ${MAX_CHARS} characters.`;
+              return turns.map((t) => ({ role: t.role, content: t.content.slice(0, MAX_CHARS) }));
+            }
+
+            const assistant: Connect.NextHandleFunction = async (req, res) => {
+              if (!env.AI_KEY) return send(res, 503, { error: { message: 'The assistant has no key for its registration yet (AI_KEY is not set).' } });
+              const headers = { authorization: `Bearer ${env.AI_KEY}`, 'content-type': 'application/json' };
+
+              if (req.method === 'GET') {
+                try {
+                  const r = await fetch(`${aiUri}/models`, { headers });
+                  const geography = (r.headers.get('ai-platform-geography') ?? '').split(',').map((g) => g.trim()).filter(Boolean);
+                  return send(res, r.ok ? 200 : r.status, { role: ASSISTANT_ROLE, app: env.AI_APP || 'home', geography });
+                } catch (error) {
+                  return send(res, 502, { error: { message: `The platform did not answer: ${(error as Error).message}` } });
+                }
+              }
+              if (req.method !== 'POST') return send(res, 405, { error: { message: 'Use GET or POST.' } });
+
+              let turns: Turn[] | string;
+              try {
+                turns = turnsOf(await readJson(req));
+              } catch (error) {
+                return send(res, 400, { error: { message: (error as Error).message } });
+              }
+              if (typeof turns === 'string') return send(res, 400, { error: { message: turns } });
+
+              const earlier = turns.slice(0, -1);
+              const question = turns[turns.length - 1].content.trim();
+              const system = assistantSystem() + (earlier.length
+                ? '\n\nThe conversation so far:\n' + earlier.map((t) => `${t.role === 'user' ? 'Person' : 'Assistant'}: ${t.content}`).join('\n')
+                : '');
+              const abort = new AbortController();
+              res.on('close', () => abort.abort());
+              let upstream: Response;
+              try {
+                upstream = await fetch(`${aiUri}/chat/completions`, {
+                  method: 'POST',
+                  headers,
+                  signal: abort.signal,
+                  body: JSON.stringify({
+                    model: ASSISTANT_ROLE,
+                    stream: true,
+                    messages: [
+                      { role: 'system', content: system },
+                      { role: 'user', content: `[${env.AI_APP || 'home'}] ${question}` },
+                    ],
+                  }),
+                });
+              } catch (error) {
+                return send(res, 502, { error: { message: `The platform did not answer: ${(error as Error).message}` } });
+              }
+              res.statusCode = upstream.status;
+              res.setHeader('content-type', upstream.headers.get('content-type') ?? 'application/json');
+              res.setHeader('cache-control', 'no-store');
+              const geography = upstream.headers.get('ai-platform-geography');
+              if (geography) res.setHeader('ai-platform-geography', geography);
+              res.flushHeaders();
+              try {
+                if (upstream.body) for await (const chunk of upstream.body as unknown as AsyncIterable<Uint8Array>) res.write(chunk);
+              } catch {
+                /* the person closed the panel, or the platform went away mid-answer */
+              }
+              res.end();
+            };
 
             const aiProxy = {
               '/ai': {
