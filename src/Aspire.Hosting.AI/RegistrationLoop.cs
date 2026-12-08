@@ -25,6 +25,7 @@ internal sealed class RegistrationLoop(
     private RegistrationStatus? _lastStatus;
     private ILogger _logger = Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
     private Task? _loop;
+    private CancellationToken _stopping;
 
     /// <summary>Overridable for tests.</summary>
     internal AIPlatformRegistrar Registrar { get; init; } = new(SharedHttp, new AIPlatformTokenCache());
@@ -32,6 +33,7 @@ internal sealed class RegistrationLoop(
     public void Start(IServiceProvider services, ILogger logger, CancellationToken ct)
     {
         _logger = logger;
+        _stopping = ct;
         // Never block InitializeResource: the wait and the polling run in the background.
         _loop = Task.Run(() => RunAsync(services, ct), ct);
     }
@@ -51,7 +53,9 @@ internal sealed class RegistrationLoop(
             while (!ct.IsCancellationRequested)
             {
                 var outcome = await AttemptAsync(services, platformUrl, ct).ConfigureAwait(false);
-                if (outcome.Status == RegistrationStatus.Active) return;
+                // Denied ends the loop: the app has failed with it, so only retry-login (attempt, then
+                // start the app) can bring it back.
+                if (outcome.Status is RegistrationStatus.Active or RegistrationStatus.Denied) return;
                 // Wake on the poll interval, a change to the cache file, or the retry command.
                 await _wake.WaitAsync(PollInterval, ct).ConfigureAwait(false);
                 while (_wake.CurrentCount > 0) await _wake.WaitAsync(0, ct).ConfigureAwait(false);
@@ -105,7 +109,13 @@ internal sealed class RegistrationLoop(
         try { platformUrl = await hostPlatformUrl(ct).ConfigureAwait(false); }
         catch (Exception error) { return CommandResults.Failure(error.Message); }
         var outcome = await AttemptAsync(services, platformUrl, ct).ConfigureAwait(false);
-        if (outcome.Status != RegistrationStatus.Active) return CommandResults.Failure(outcome.Message);
+        if (outcome.Status != RegistrationStatus.Active)
+        {
+            // Not denied any more but not ready either (say, signed out meanwhile): keep trying.
+            if (outcome.Status != RegistrationStatus.Denied && _loop is { IsCompleted: true })
+                _loop = Task.Run(() => RunAsync(services, _stopping), _stopping);
+            return CommandResults.Failure(outcome.Message);
+        }
 
         var commands = services.GetRequiredService<ResourceCommandService>();
         var restart = await commands.ExecuteCommandAsync(registration.App, KnownResourceCommands.RestartCommand, ct).ConfigureAwait(false);

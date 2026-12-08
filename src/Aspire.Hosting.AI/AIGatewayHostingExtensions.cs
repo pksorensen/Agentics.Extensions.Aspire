@@ -107,14 +107,7 @@ public static class AIGatewayHostingExtensions
         gateway.Resource.Emulator = runner.Resource;
         foreach (var dependency in gateway.Resource.Dependencies) AddWait(runner.Resource, app, dependency);
 
-        gateway.WithUrls(ctx =>
-        {
-            if (gateway.Resource.FixedPlatformUrl is { } url)
-            {
-                ctx.Urls.Add(new ResourceUrlAnnotation { Url = url, DisplayText = $"{options.Name} (ai-platform/1)" });
-                ctx.Urls.Add(new ResourceUrlAnnotation { Url = $"{url}/.well-known/ai-platform", DisplayText = "Discovery" });
-            }
-        });
+        // A custom resource's URLs come from its snapshot, not from WithUrls: see MirrorEmulatorStateAsync.
         return gateway;
     }
 
@@ -486,11 +479,20 @@ public static class AIGatewayHostingExtensions
                         : new ResourceStateSnapshot("Starting", KnownResourceStateStyles.Info);
                 if (mirrored.Text == last) continue;
                 last = mirrored.Text;
+                var urls = ImmutableArray<UrlSnapshot>.Empty;
+                if (mirrored.Text == KnownResourceStates.Running)
+                {
+                    var url = gateway.FixedPlatformUrl
+                        ?? AIPlatformTokenCache.Canonicalize((await gateway.Endpoint.GetValueAsync(ct).ConfigureAwait(false))!);
+                    urls = [new UrlSnapshot($"{gateway.Options?.Name ?? "AI platform"} (ai-platform/1)", url, IsInternal: false),
+                            new UrlSnapshot("Discovery", $"{url}/.well-known/ai-platform", IsInternal: false)];
+                }
                 await notifications.PublishUpdateAsync(gateway, s => s with
                 {
                     State = mirrored,
                     StartTimeStamp = mirrored.Text == KnownResourceStates.Running ? DateTime.UtcNow : s.StartTimeStamp,
                     Properties = [.. s.Properties.Where(p => p.Name != "ai.emulator"), new("ai.emulator", emulator.Name)],
+                    Urls = urls,
                 }).ConfigureAwait(false);
             }
         }

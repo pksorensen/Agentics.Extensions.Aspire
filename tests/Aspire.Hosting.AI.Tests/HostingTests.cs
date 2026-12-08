@@ -114,7 +114,6 @@ public sealed class HostingTests
         var env = await RunEnvironmentAsync(ai.Resource.Emulator!);
         Assert.Equal("false", env["DOTNET_hostBuilder__reloadConfigOnChange"]);
         var json = await ResolveAsync(env[AIGatewayHostingExtensions.EnvConfig]);
-        File.WriteAllText(Path.Combine(AppContext.BaseDirectory, ".local", "emulator.json"), json);
         var config = JsonNode.Parse(json!)!.AsObject();
 
         Assert.Equal("http://localhost:7300", config["publicUrl"]!.GetValue<string>());
