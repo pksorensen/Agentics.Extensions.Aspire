@@ -8,6 +8,7 @@ A local Azure AI Foundry / Azure OpenAI for Aspire AppHosts. One container answe
 | Inference (dated) | `POST /openai/deployments/{deployment}/chat/completions?api-version=…`, `POST /openai/responses?api-version=…` |
 | ARM | `/arm/subscriptions/…/providers/Microsoft.CognitiveServices/accounts[/{a}[/deployments[/{d}]\|/listKeys\|/usages\|/models\|/projects]]`, `…/locations/{loc}/usages`, and `…/accounts/{a}/providers/Microsoft.Insights/metrics` |
 | Emulator API | `/_emulator/usage`, `/_emulator/usage/records`, `/_emulator/usage/appmetrics`, `/_emulator/keys`, `/_emulator/scenarios`, `/_emulator/accounts`, `/healthz` |
+| Web view (read-only HTML) | `GET /` (overview), `GET /portal/{deployments\|models\|usage\|keys\|scenarios}`, `GET /portal/deployments/{name}`; `?account=` picks an account. Keys are shown masked, never in full |
 | MCP | `POST /mcp`, `POST /{account}/mcp` — `choose_project` and `show_pipeline` as MCP apps |
 
 Every inference route also works under `/{account}/…` and `/{account}/api/projects/{project}/…`,

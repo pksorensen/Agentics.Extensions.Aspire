@@ -246,7 +246,7 @@ public sealed class FoundryScenarioStore
         }
     }
 
-    private static IEnumerable<FoundryScenario> BuiltIns()
+    internal static IEnumerable<FoundryScenario> BuiltIns()
     {
         yield return new FoundryScenario
         {

@@ -75,6 +75,8 @@ public static class FoundryEmulatorExtensions
         FoundryMcp.Map(endpoints);
         endpoints.MapAzureResourceManagerEmulator();
         MapControlPlane(endpoints.MapGroup("/_emulator"));
+        // Read-only HTML on GET / and GET /portal/*; no API route answers there.
+        FoundryPortal.Map(endpoints);
         return endpoints;
     }
 
