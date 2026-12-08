@@ -157,4 +157,46 @@ public sealed class GitHostingTests
         Assert.Empty(git.Annotations.OfType<ContainerMountAnnotation>());
         Assert.Throws<InvalidOperationException>(() => ai.WithGit(o => o.Image = "x"));
     }
+
+    [Fact]
+    public async Task WithPipeline_hands_the_emulator_browser_addresses_and_source_mode_gets_no_hook()
+    {
+        var (builder, ai) = Platform(gitFirst: true);
+        var home = builder.AddExecutable("home", "true", ".").WithHttpEndpoint(port: 7373, name: "http");
+        ai.WithPipeline("service-answers", p => p.Demo(home.GetEndpoint("http")).Prod("http://localhost:7374/"))
+            .WithPipeline("parts-lookup", p => p.Demo("http://localhost:7375"));
+        Assert.Throws<ArgumentException>(() => ai.WithPipeline("Not An Id", p => p.Demo("http://x")));
+        Allocate(ai.Resource.Emulator!, 7300);
+        Allocate(builder.Resources.Single(r => r.Name == "ai-git"), 7391);
+        var env = await RunEnvironmentAsync(ai.Resource.Emulator!);
+        var map = JsonNode.Parse((await ResolveAsync(env["AIPLATFORM_PIPELINE_JSON"]))!)!;
+        Assert.Equal("http://localhost:7373", map["service-answers"]!["demo"]!.GetValue<string>());
+        Assert.Equal("http://localhost:7374", map["service-answers"]!["prod"]!.GetValue<string>());
+        Assert.Equal("http://localhost:7375", map["parts-lookup"]!["demo"]!.GetValue<string>());
+        Assert.Null(map["parts-lookup"]!["prod"]);
+        // A host process is not on the git container's network: the poll is its only path.
+        Assert.DoesNotContain(env.Keys, k => k.StartsWith("AIPLATFORM_GIT_HOOK", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_platform_container_gets_the_push_webhook_address_and_secret()
+    {
+        var builder = DistributedApplication.CreateBuilder(new DistributedApplicationOptions { DisableDashboard = true });
+        var ai = builder.AddAIGateway("ai")
+            .RunAsEmulator(o =>
+            {
+                o.HostPort = 7300;
+                o.Image = "registry.example.test/aip-emulator";
+                o.DataDir = Path.Combine(AppContext.BaseDirectory, ".local", "git-ai-data-container");
+            })
+            .WithGit(o => { o.Image = "registry.example.test/agent-git"; o.HostPort = 7391; });
+        Allocate(ai.Resource.Emulator!, 7300);
+        Allocate(builder.Resources.Single(r => r.Name == "ai-git"), 7391);
+        var env = await RunEnvironmentAsync(ai.Resource.Emulator!);
+        Assert.Equal("http://ai-emulator:8080/x/agentics/hooks/git", await ResolveAsync(env["AIPLATFORM_GIT_HOOK_URL"]));
+        var secret = await ResolveAsync(env["AIPLATFORM_GIT_HOOK_SECRET"]);
+        Assert.True(secret!.Length >= 32);
+        Assert.NotEqual(secret, await ResolveAsync(env["AIPLATFORM_GIT_ADMIN_TOKEN"]));
+        Assert.False(env.ContainsKey("AIPLATFORM_PIPELINE_JSON"));
+    }
 }

@@ -190,7 +190,7 @@ internal static class GitEndpoints
 
     /// <summary>Who is asking. Bearer, HTTP Basic (any user name, the credential as password, O-02),
     /// or the §9.2 key headers.</summary>
-    private static string? Presented(HttpRequest request)
+    internal static string? Presented(HttpRequest request)
     {
         var auth = request.Headers.Authorization.ToString();
         if (auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) && auth[7..].Trim() is { Length: > 0 } bearer) return bearer;
@@ -210,11 +210,11 @@ internal static class GitEndpoints
         return null;
     }
 
-    private enum Kind { None, Key, Reader, Person }
+    internal enum Kind { None, Key, Reader, Person }
 
-    private sealed record Who(Kind Kind, string? KeyProject = null, Caller? Caller = null);
+    internal sealed record Who(Kind Kind, string? KeyProject = null, Caller? Caller = null);
 
-    private static Who Identify(HttpContext context, string? presented)
+    internal static Who Identify(HttpContext context, string? presented)
     {
         if (presented is null) return new Who(Kind.None);
         var config = context.RequestServices.GetRequiredService<EmulatorConfig>();

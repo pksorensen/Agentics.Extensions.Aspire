@@ -432,7 +432,7 @@ public static class AIGatewayHostingExtensions
         };
         var json = JsonSerializer.Serialize(config, AIPlatformEmulatorConfig.JsonOptions);
         ctx.EnvironmentVariables[EnvConfig] = tokens.Count == 0 ? json : Splice(json, tokens);
-        AIGatewayGitExtensions.AddEmulatorEnvironment(gateway, ctx);
+        await AIGatewayGitExtensions.AddEmulatorEnvironmentAsync(gateway, ctx, container).ConfigureAwait(false);
     }
 
     /// <summary>The platform's pages wear the sign-in tenant's company branding, read here (at start) so it
@@ -483,11 +483,14 @@ public static class AIGatewayHostingExtensions
         static string Escape(string literal) => literal.Replace("{", "{{").Replace("}", "}}");
     }
 
-    private static async Task<string> PortalOriginAsync(IResourceWithEndpoints resource, string endpointName, CancellationToken ct)
+    private static Task<string> PortalOriginAsync(IResourceWithEndpoints resource, string endpointName, CancellationToken ct) =>
+        HostOriginAsync(resource, endpointName, ct);
+
+    internal static async Task<string> HostOriginAsync(IResourceWithEndpoints resource, string endpointName, CancellationToken ct)
     {
         // A browser origin is always the host-side address, never a container-network one.
         var annotation = resource.Annotations.OfType<EndpointAnnotation>().FirstOrDefault(a => a.Name == endpointName)
-            ?? throw new DistributedApplicationException($"Portal '{resource.Name}' has no endpoint named '{endpointName}'.");
+            ?? throw new DistributedApplicationException($"'{resource.Name}' has no endpoint named '{endpointName}'.");
         if (annotation.Port is { } port) return $"{annotation.UriScheme}://localhost:{port}";
         var url = await new EndpointReference(resource, endpointName).GetValueAsync(ct).ConfigureAwait(false);
         return AIPlatformTokenCache.Canonicalize(url!);

@@ -32,6 +32,8 @@ builder.Services.AddHttpClient(UpstreamMirror.ClientName, c => c.Timeout = Timeo
 
 builder.Services.AddSingleton<GitHost>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<GitHost>());
+builder.Services.AddSingleton<Pipelines>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<Pipelines>());
 // Git smart HTTP streams packs both ways: no timeout, no decompression, never follow a redirect.
 builder.Services.AddHttpClient(GitHost.ClientName, c => c.Timeout = Timeout.InfiniteTimeSpan)
     .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler

@@ -26,6 +26,20 @@ public sealed class FakeGitHost : IAsyncDisposable
     public ConcurrentDictionary<string, string> Tokens { get; } = new();
     public ConcurrentQueue<(string Method, string Path, Dictionary<string, string> Headers, byte[] Body)> Seen { get; } = new();
     public volatile bool Down;
+    /// <summary>owner/project → commits on main, newest first (what <c>/log</c> answers).</summary>
+    public ConcurrentDictionary<string, List<(string Sha, string Message, string Author, DateTimeOffset When)>> Commits { get; } = new();
+    /// <summary>owner/project → the push webhook the platform registered.</summary>
+    public ConcurrentDictionary<string, (string Url, string Secret)> Webhooks { get; } = new();
+    public int LogCalls;
+
+    /// <summary>Adds a commit on top of main and returns its sha.</summary>
+    public string Push(string ownerProject, string message, string author = "Mikkel Lund", DateTimeOffset? when = null)
+    {
+        var sha = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(20)).ToLowerInvariant();
+        Commits.AddOrUpdate(ownerProject, _ => [(sha, message, author, when ?? DateTimeOffset.UtcNow)],
+            (_, list) => [(sha, message, author, when ?? DateTimeOffset.UtcNow), .. list]);
+        return sha;
+    }
 
     public FakeGitHost()
     {
@@ -52,6 +66,27 @@ public sealed class FakeGitHost : IAsyncDisposable
         _app.MapGet("/_mgmt/repos/{owner}/{project}/repo/token", (HttpContext ctx, string owner, string project) =>
             ctx.Request.Headers.Authorization != $"Bearer {AdminToken}" ? Results.Unauthorized()
             : Tokens.TryGetValue($"{owner}/{project}", out var t) ? Results.Json(new { token = t }) : Results.NotFound());
+        _app.MapGet("/_mgmt/repos/{owner}/{project}/repo/log", (HttpContext ctx, string owner, string project) =>
+        {
+            Interlocked.Increment(ref LogCalls);
+            if (ctx.Request.Headers.Authorization != $"Bearer {AdminToken}") return Results.Unauthorized();
+            if (ctx.Request.Query["ref"] != "refs/heads/main") return Results.BadRequest();
+            if (!Tokens.ContainsKey($"{owner}/{project}")) return Results.NotFound();
+            if (!Commits.TryGetValue($"{owner}/{project}", out var list) || list.Count == 0) return Results.NotFound(); // no main yet
+            var limit = int.TryParse(ctx.Request.Query["limit"], out var l) && l > 0 ? l : 100;
+            return Results.Json(list.Take(limit).Select(c => new
+            {
+                hash = c.Sha, authorName = c.Author, authorEmail = "dev@tangkraft.test", authorWhen = c.When,
+                committerName = c.Author, committerEmail = "dev@tangkraft.test", committerWhen = c.When, message = c.Message + "\n\nbody line\n",
+            }));
+        });
+        _app.MapPut("/_mgmt/repos/{owner}/{project}/repo/webhooks/{id}", async (HttpContext ctx, string owner, string project, string id) =>
+        {
+            if (ctx.Request.Headers.Authorization != $"Bearer {AdminToken}") return Results.Unauthorized();
+            var body = (await JsonNode.ParseAsync(ctx.Request.Body))!;
+            Webhooks[$"{owner}/{project}"] = (body["url"]!.GetValue<string>(), body["secret"]!.GetValue<string>());
+            return Results.Ok(new { id });
+        });
         _app.Map("/{owner}/{repo}/{**path}", async (HttpContext ctx, string owner, string repo, string path) =>
         {
             using var ms = new MemoryStream();

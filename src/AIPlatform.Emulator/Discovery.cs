@@ -33,7 +33,13 @@ internal static class Discovery
         var extensionEndpoints = new JsonArray();
         if (c.DemoApproval) { extensionEndpoints.Add("demo/device/approve"); extensionEndpoints.Add("demo/users"); }
         extensionEndpoints.Add("portal/summary");
-        if (c.Git.Enabled) { extensionEndpoints.Add("projects/{p}/git"); extensionEndpoints.Add("git/{p}.git"); }
+        if (c.Git.Enabled)
+        {
+            foreach (var e in new[] { "projects/{p}/git", "git/{p}.git", "projects/{p}/pipeline", "projects/{p}/pipeline/approve",
+                         "projects/{p}/pipeline/environments/{env}/deployed", "projects/{p}/pipeline.json" })
+                extensionEndpoints.Add(e);
+            if (c.Git.HookEnabled) extensionEndpoints.Add("hooks/git");
+        }
 
         var agentics = new JsonObject
         {
@@ -41,7 +47,13 @@ internal static class Discovery
             ["endpoints"] = extensionEndpoints,
             ["demo"] = c.DemoApproval,
         };
-        if (c.Git.Enabled) agentics["git"] = new JsonObject { ["branch"] = c.Git.Branch };
+        if (c.Git.Enabled)
+            agentics["git"] = new JsonObject
+            {
+                ["branch"] = c.Git.Branch,
+                ["environments"] = new JsonArray("demo", "prod"),
+                ["approval"] = new JsonObject { ["prod"] = "required" },
+            };
 
         return new JsonObject
         {

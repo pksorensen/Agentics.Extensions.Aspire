@@ -23,6 +23,11 @@ internal static class Problem
         ["invalid_request"] = "Invalid request",
         ["holder_mismatch"] = "Holder mismatch",
         ["deployer_subject_not_exact"] = "Deployer subject not exact",
+        ["nothing_to_approve"] = "Nothing to approve",
+        ["commit_not_on_demo"] = "Commit is not on DEMO",
+        ["commit_not_approved"] = "Commit not approved",
+        ["git_unavailable"] = "Git host unavailable",
+        ["forbidden"] = "Forbidden",
     };
 
     public static IResult Of(HttpContext context, int status, string code, string? detail = null,

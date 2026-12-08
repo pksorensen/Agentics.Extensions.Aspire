@@ -16,6 +16,45 @@ public sealed class ProjectRecord
     public DateTimeOffset CreatedAt { get; set; }
     /// <summary>The project's repo on the git host; null when the project has none.</summary>
     public RepoRecord? Repo { get; set; }
+    /// <summary>DEMO → PROD bookkeeping (port contract P§4.3); null until something happened.</summary>
+    public PipelineRecord? Pipeline { get; set; }
+}
+
+/// <summary>What the platform remembers about a project's pipeline. DEMO itself is always the newest
+/// commit on the branch, read from the git host; only reports and the PROD approval are stored.</summary>
+public sealed class PipelineRecord
+{
+    public ProdApproval? Prod { get; set; }
+    /// <summary>The sha a deployer last reported running on DEMO, and when.</summary>
+    public string? DemoReported { get; set; }
+    public DateTimeOffset? DemoReportedAt { get; set; }
+    public string? ProdReported { get; set; }
+    public DateTimeOffset? ProdReportedAt { get; set; }
+    /// <summary>The newest commit already announced as <c>pipeline.commit</c>, so a restart, a webhook and
+    /// the poll never announce it twice.</summary>
+    public string? LastHead { get; set; }
+}
+
+public sealed class ProdApproval
+{
+    public string Commit { get; set; } = "";
+    public string Message { get; set; } = "";
+    public string ApprovedBy { get; set; } = "";
+    public string ApprovedByUsername { get; set; } = "";
+    public DateTimeOffset ApprovedOn { get; set; }
+    public string? Reason { get; set; }
+}
+
+/// <summary>One line of <c>activity.jsonl</c> (port contract P§4.9): append-only, newest last.</summary>
+public sealed class ActivityRecord
+{
+    public string Id { get; set; } = "";
+    public DateTimeOffset At { get; set; }
+    public string Actor { get; set; } = "";
+    public string Kind { get; set; } = "";
+    public string? Project { get; set; }
+    public string Text { get; set; } = "";
+    public string? Link { get; set; }
 }
 
 /// <summary>A project's repo. <see cref="Token"/> is the git host's per-repo token: platform state only.</summary>
@@ -174,6 +213,7 @@ public sealed class PlatformStore
 
     private string StatePath => Path.Combine(_dir, "state.json");
     private string UsagePath => Path.Combine(_dir, "usage.jsonl");
+    private string ActivityPath => Path.Combine(_dir, "activity.jsonl");
 
     private StateDocument LoadState()
     {
@@ -258,6 +298,35 @@ public sealed class PlatformStore
         {
             _usage.Add(record);
             File.AppendAllText(UsagePath, line, Encoding.UTF8);
+        }
+    }
+
+    // ---- activity ----
+
+    /// <summary>Appends one activity line. The reader (<c>GET /x/agentics/activity</c>) is V4.</summary>
+    public void AppendActivity(ActivityRecord record)
+    {
+        if (string.IsNullOrEmpty(record.Id)) record.Id = "act_" + Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant();
+        var line = JsonSerializer.Serialize(record, LineJson) + "\n";
+        lock (_gate) File.AppendAllText(ActivityPath, line, Encoding.UTF8);
+    }
+
+    public List<ActivityRecord> ActivitySnapshot()
+    {
+        lock (_gate)
+        {
+            if (!File.Exists(ActivityPath)) return [];
+            var list = new List<ActivityRecord>();
+            foreach (var line in File.ReadLines(ActivityPath))
+            {
+                if (string.IsNullOrWhiteSpace(line)) continue;
+                try
+                {
+                    if (JsonSerializer.Deserialize<ActivityRecord>(line, FileJson) is { } r) list.Add(r);
+                }
+                catch (JsonException) { /* a torn last line after a crash */ }
+            }
+            return list;
         }
     }
 

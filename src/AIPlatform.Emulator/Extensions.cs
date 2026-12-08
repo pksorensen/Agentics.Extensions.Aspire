@@ -24,6 +24,7 @@ internal static class AgenticsExtensions
             : Results.NotFound());
         x.MapGet("/portal/summary", Summary);
         GitEndpoints.Map(x);
+        PipelineEndpoints.Map(x);
     }
 
     /// <summary>Headless stand-in for the person approving a device code: the same effect as the picker form.</summary>

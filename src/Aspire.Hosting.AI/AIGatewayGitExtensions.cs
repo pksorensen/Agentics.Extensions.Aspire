@@ -56,6 +56,8 @@ public static class AIGatewayGitExtensions
             new GenerateParameterDefault { MinLength = 32, Special = false });
         var reader = ParameterResourceBuilderExtensions.CreateGeneratedParameter(app, $"{name}-git-reader", secret: true,
             new GenerateParameterDefault { MinLength = 32, Special = false, Upper = true, Lower = true, Numeric = true });
+        var hookSecret = ParameterResourceBuilderExtensions.CreateGeneratedParameter(app, $"{name}-git-hook", secret: true,
+            new GenerateParameterDefault { MinLength = 32, Special = false });
 
         var publicUrl = options.HostPort is { } port ? $"http://localhost:{port}" : null;
         container
@@ -72,7 +74,7 @@ public static class AIGatewayGitExtensions
 
         gateway.Resource.Git = new AIGatewayResource.GitHost(container.Resource,
             string.IsNullOrWhiteSpace(options.Owner) ? AIPlatformIds.Slug(name) ?? name : options.Owner!,
-            adminToken, reader);
+            adminToken, reader, hookSecret);
         gateway.Resource.Dependencies.Add(container.Resource);
         if (gateway.Resource.Emulator is { } emulator)
             emulator.Annotations.Add(new WaitAnnotation(container.Resource, WaitType.WaitUntilHealthy));
@@ -105,15 +107,71 @@ public static class AIGatewayGitExtensions
         return resource;
     }
 
+    /// <summary>
+    /// DEMO → PROD for one project (port contract P§4.3, P§7.1): where DEMO and PROD answer, shown by
+    /// <c>GET /x/agentics/projects/{project}/pipeline</c>. The pipeline itself needs <see cref="WithGit"/>;
+    /// a project without <c>WithPipeline</c> still has one, with null addresses.
+    /// <code>ai.WithPipeline("home", p => p.Demo(home.GetEndpoint("http")).Prod(home.GetEndpoint("http")));</code>
+    /// </summary>
+    public static IResourceBuilder<AIGatewayResource> WithPipeline(this IResourceBuilder<AIGatewayResource> gateway,
+        string project, Action<AIPipelineBuilder> configure)
+    {
+        ArgumentNullException.ThrowIfNull(gateway);
+        ArgumentNullException.ThrowIfNull(configure);
+        if (project is null || !AIPlatformIds.IsValidId(project))
+            throw new ArgumentException($"'{project}' is not a project id (lowercase letters, digits and dashes).", nameof(project));
+        var builder = gateway.Resource.Pipelines.TryGetValue(project, out var existing) ? existing : new AIPipelineBuilder();
+        configure(builder);
+        gateway.Resource.Pipelines[project] = builder;
+        return gateway;
+    }
+
     /// <summary>The emulator's half: where the git host is and the secrets it shares with it.</summary>
-    internal static void AddEmulatorEnvironment(AIGatewayResource gateway, EnvironmentCallbackContext ctx)
+    internal static async Task AddEmulatorEnvironmentAsync(AIGatewayResource gateway, EnvironmentCallbackContext ctx, bool container)
     {
         if (gateway.Git is not { } git) return;
         ctx.EnvironmentVariables["AIPLATFORM_GIT_URL"] = new EndpointReference(git.Container, AIGatewayResource.HttpEndpointName);
         ctx.EnvironmentVariables["AIPLATFORM_GIT_ADMIN_TOKEN"] = git.AdminToken;
         ctx.EnvironmentVariables["AIPLATFORM_GIT_OWNER"] = git.Owner;
         ctx.EnvironmentVariables["AIPLATFORM_GIT_READER"] = git.ReaderValue;
+        // Only a platform container shares the git host's network; a host process is reached by the poll alone.
+        if (container && gateway.Emulator is { } emulator)
+        {
+            ctx.EnvironmentVariables["AIPLATFORM_GIT_HOOK_URL"] = $"http://{emulator.Name}:8080/x/agentics/hooks/git";
+            ctx.EnvironmentVariables["AIPLATFORM_GIT_HOOK_SECRET"] = git.HookSecret;
+        }
+        if (gateway.Pipelines.Count > 0)
+        {
+            var map = new Dictionary<string, Dictionary<string, string?>>(StringComparer.Ordinal);
+            foreach (var (project, p) in gateway.Pipelines)
+                map[project] = new Dictionary<string, string?>
+                {
+                    ["demo"] = await p.ResolveAsync(p.DemoTarget, ctx.CancellationToken).ConfigureAwait(false),
+                    ["prod"] = await p.ResolveAsync(p.ProdTarget, ctx.CancellationToken).ConfigureAwait(false),
+                };
+            ctx.EnvironmentVariables["AIPLATFORM_PIPELINE_JSON"] = System.Text.Json.JsonSerializer.Serialize(map);
+        }
     }
+}
+
+/// <summary>Where a project's DEMO and PROD answer (<see cref="AIGatewayGitExtensions.WithPipeline"/>).
+/// Addresses are browser-facing: an endpoint resolves to its host-side URL, never a container one.</summary>
+public sealed class AIPipelineBuilder
+{
+    internal object? DemoTarget { get; private set; }
+    internal object? ProdTarget { get; private set; }
+
+    public AIPipelineBuilder Demo(EndpointReference endpoint) { DemoTarget = endpoint; return this; }
+    public AIPipelineBuilder Demo(string url) { DemoTarget = url; return this; }
+    public AIPipelineBuilder Prod(EndpointReference endpoint) { ProdTarget = endpoint; return this; }
+    public AIPipelineBuilder Prod(string url) { ProdTarget = url; return this; }
+
+    internal async Task<string?> ResolveAsync(object? target, CancellationToken ct) => target switch
+    {
+        string url => url.TrimEnd('/'),
+        EndpointReference e => await AIGatewayHostingExtensions.HostOriginAsync(e.Resource, e.EndpointName, ct).ConfigureAwait(false),
+        _ => null,
+    };
 }
 
 /// <summary>Options for <see cref="AIGatewayGitExtensions.WithGit"/>.</summary>

@@ -59,8 +59,12 @@ public sealed class AIGatewayResource : Resource
 
     internal GitHost? Git { get; set; }
 
+    /// <summary>project → DEMO/PROD addresses from <c>WithPipeline</c>.</summary>
+    internal Dictionary<string, AIPipelineBuilder> Pipelines { get; } = new(StringComparer.Ordinal);
+
     /// <summary>The git host added by <c>WithGit</c>, and the two secrets the platform shares with it and its readers.</summary>
-    internal sealed record GitHost(ContainerResource Container, string Owner, ParameterResource AdminToken, ParameterResource Reader)
+    internal sealed record GitHost(ContainerResource Container, string Owner, ParameterResource AdminToken, ParameterResource Reader,
+        ParameterResource HookSecret)
     {
         /// <summary>R: <c>aipgr_</c> + the generated reader secret (port contract P§2).</summary>
         public ReferenceExpression ReaderValue => ReferenceExpression.Create($"aipgr_{Reader}");

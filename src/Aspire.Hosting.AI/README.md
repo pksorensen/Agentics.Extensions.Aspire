@@ -161,6 +161,38 @@ Clients only see the platform:
 (R) for read-only clones of any project. The git admin token, R and the repo tokens are generated
 and stay inside the AppHost and the platform's state.
 
+### DEMO → PROD: `WithPipeline`
+
+```csharp
+ai.WithPipeline("service-answers", p => p.Demo(app.GetEndpoint("http")).Prod(app.GetEndpoint("http")));
+```
+
+With `WithGit`, every project with a repo has a pipeline. `WithPipeline` only adds the addresses
+shown for DEMO and PROD (host-side URLs, never container ones).
+
+- `GET /x/agentics/projects/{p}/pipeline` (member sign-in) → the last 10 commits on `main`, and
+  `environments.demo` (the newest commit: `deploying`, then `live`) and `environments.prod` (the
+  approved commit), plus `pendingChanges`.
+- `POST …/pipeline/approve {"commit": "<full sha>", "reason"?}` needs `ai.admin` and approves exactly
+  the commit DEMO runs: `409 commit_not_on_demo` otherwise, `409 nothing_to_approve` before the first
+  push. A portal gets the admin token by a second sign-in with the admin scope and keeps it in memory.
+- `POST …/pipeline/environments/{demo|prod}/deployed {"commit"}` (R or the project's key): a deployer
+  reports the commit it runs. Once one reports, DEMO stays `deploying` until it reports the newest
+  commit; without one, DEMO is `live` 20 s after the commit time. `prod` accepts only the approved sha.
+- `GET …/pipeline.json` is anonymous and carries only `{prod: {commit, message, approvedBy, approvedOn} | null}`,
+  for the Foundry emulator's `show_pipeline`.
+- New commits are announced as `pipeline.commit` and approvals as `pipeline.approved` in
+  `activity.jsonl` in the data directory. The platform polls every 10 s; a platform container also
+  registers a signed push webhook at `/x/agentics/hooks/git` on each repo.
+
+A deployer that serves the pushed app clones with R and reports back:
+
+```sh
+git -c "http.extraHeader=Authorization: Bearer $AIPLATFORM_GIT_READER" clone "$AIPLATFORM_GIT_URL_BASE/service-answers.git" app
+curl -fsS -X POST -H "Authorization: Bearer $AIPLATFORM_GIT_READER" -H 'content-type: application/json' \
+  -d "{\"commit\":\"$(git -C app rev-parse HEAD)\"}" "${AIPLATFORM_GIT_URL_BASE%/git}/projects/service-answers/pipeline/environments/demo/deployed"
+```
+
 ## Emulator modes
 
 - `o.SourceProject = ".../AIPlatform.Emulator.csproj"` runs it from source as a .NET project, on a

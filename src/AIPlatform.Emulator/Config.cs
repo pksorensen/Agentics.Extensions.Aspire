@@ -214,6 +214,9 @@ public sealed class GitConfig
     public const string AdminTokenKey = "AIPLATFORM_GIT_ADMIN_TOKEN";
     public const string OwnerKey = "AIPLATFORM_GIT_OWNER";
     public const string ReaderKey = "AIPLATFORM_GIT_READER";
+    public const string HookUrlKey = "AIPLATFORM_GIT_HOOK_URL";
+    public const string HookSecretKey = "AIPLATFORM_GIT_HOOK_SECRET";
+    public const string PipelineKey = "AIPLATFORM_PIPELINE_JSON";
 
     /// <summary>Where the platform reaches the git host, e.g. <c>http://localhost:5991</c>.</summary>
     public string? Url { get; set; }
@@ -226,6 +229,17 @@ public sealed class GitConfig
     public string Branch { get; set; } = "main";
     /// <summary>How often projects whose repo could not be created are retried.</summary>
     public int ReconcileSeconds { get; set; } = 10;
+    /// <summary>Where the git host can reach this platform's <c>/x/agentics/hooks/git</c>. Set by hosting
+    /// only when the platform runs as a container on the same network; otherwise the poll is the only path.</summary>
+    public string? HookUrl { get; set; }
+    /// <summary>The HMAC secret the git host signs push webhooks with.</summary>
+    public string? HookSecret { get; set; }
+    /// <summary>Seconds DEMO shows <c>deploying</c> after a commit when no deployer reports (P§4.3).</summary>
+    public int DeploySeconds { get; set; } = 20;
+    /// <summary>project → the DEMO and PROD addresses (P§7.1 <c>WithPipeline</c>), from <c>AIPLATFORM_PIPELINE_JSON</c>.</summary>
+    public Dictionary<string, PipelineUrls> Pipelines { get; set; } = new(StringComparer.Ordinal);
+
+    public bool HookEnabled => Enabled && !string.IsNullOrWhiteSpace(HookSecret);
 
     public bool Enabled => !string.IsNullOrWhiteSpace(Url);
 
@@ -235,12 +249,27 @@ public sealed class GitConfig
         if (configuration[AdminTokenKey] is { Length: > 0 } admin) AdminToken = admin;
         if (configuration[OwnerKey] is { Length: > 0 } owner) Owner = owner;
         if (configuration[ReaderKey] is { Length: > 0 } reader) Reader = reader;
+        if (configuration[HookUrlKey] is { Length: > 0 } hookUrl) HookUrl = hookUrl;
+        if (configuration[HookSecretKey] is { Length: > 0 } hookSecret) HookSecret = hookSecret;
+        if (configuration[PipelineKey] is { Length: > 0 } pipelines)
+            Pipelines = new Dictionary<string, PipelineUrls>(
+                JsonSerializer.Deserialize<Dictionary<string, PipelineUrls>>(pipelines, EmulatorConfig.ReadOptions) ?? [], StringComparer.Ordinal);
+        if (DeploySeconds < 0) DeploySeconds = 20;
+        HookSecret = string.IsNullOrWhiteSpace(HookSecret) ? null : HookSecret.Trim();
+        HookUrl = string.IsNullOrWhiteSpace(HookUrl) ? null : HookUrl.Trim();
         Url = string.IsNullOrWhiteSpace(Url) ? null : Url.Trim().TrimEnd('/');
         Reader = string.IsNullOrWhiteSpace(Reader) ? null : Reader.Trim();
         if (string.IsNullOrWhiteSpace(Owner)) Owner = Ids.Slug(platformName) ?? "ai-platform";
         if (string.IsNullOrWhiteSpace(Branch)) Branch = "main";
         if (ReconcileSeconds <= 0) ReconcileSeconds = 10;
     }
+}
+
+/// <summary>Where a project's DEMO and PROD answer. Either may be null.</summary>
+public sealed class PipelineUrls
+{
+    public string? Demo { get; set; }
+    public string? Prod { get; set; }
 }
 
 public sealed class PlatformInfo
