@@ -37,7 +37,7 @@ internal static class Discovery
         {
             foreach (var e in new[] { "projects/{p}/git", "git/{p}.git", "projects/{p}/pipeline", "projects/{p}/pipeline/approve",
                          "projects/{p}/pipeline/environments/{env}/deployed", "projects/{p}/pipeline.json" })
-                extensionEndpoints.Add(e);
+                if (c.Git.Proxied || e != "git/{p}.git") extensionEndpoints.Add(e);
             if (c.Git.HookEnabled) extensionEndpoints.Add("hooks/git");
         }
         if (McpProxy.Describe(c) is not null) extensionEndpoints.Add("mcp");
@@ -60,6 +60,7 @@ internal static class Discovery
             agentics["git"] = new JsonObject
             {
                 ["branch"] = c.Git.Branch,
+                ["provider"] = c.Git.Provider,
                 ["environments"] = new JsonArray("demo", "prod"),
                 ["approval"] = new JsonObject { ["prod"] = "required" },
             };

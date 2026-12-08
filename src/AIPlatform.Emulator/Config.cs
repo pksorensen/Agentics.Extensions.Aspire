@@ -237,6 +237,37 @@ public sealed class GitConfig
     public const string HookUrlKey = "AIPLATFORM_GIT_HOOK_URL";
     public const string HookSecretKey = "AIPLATFORM_GIT_HOOK_SECRET";
     public const string PipelineKey = "AIPLATFORM_PIPELINE_JSON";
+    public const string ProviderKey = "AIPLATFORM_GIT_PROVIDER";
+    public const string TokenKey = "AIPLATFORM_GIT_TOKEN";
+    public const string GitHubApiKey = "AIPLATFORM_GIT_GITHUB_API";
+    public const string GitHubWebKey = "AIPLATFORM_GIT_GITHUB_WEB";
+    public const string GitHubAppIdKey = "AIPLATFORM_GIT_GITHUB_APP_ID";
+    public const string GitHubInstallationIdKey = "AIPLATFORM_GIT_GITHUB_INSTALLATION_ID";
+    public const string GitHubPrivateKeyKey = "AIPLATFORM_GIT_GITHUB_PRIVATE_KEY";
+    public const string GitHubUserAccountKey = "AIPLATFORM_GIT_GITHUB_USER_ACCOUNT";
+    public const string GitHubPrivateReposKey = "AIPLATFORM_GIT_GITHUB_PRIVATE";
+    public const string AdoUrlKey = "AIPLATFORM_GIT_ADO_URL";
+    public const string AdoOrganizationKey = "AIPLATFORM_GIT_ADO_ORGANIZATION";
+
+    public const string AgentGit = "agent-git";
+    public const string GitHub = "github";
+    public const string AzureDevOps = "azure-devops";
+
+    /// <summary>Which git host: <c>agent-git</c> (pks-agent-git behind the platform's proxy, the default),
+    /// <c>github</c> or <c>azure-devops</c> (the real host: repos created through its API, no proxy).</summary>
+    public string Provider { get; set; } = AgentGit;
+    /// <summary>The real provider's credential: a GitHub token or an Azure DevOps PAT. Never in a response.</summary>
+    public string? Token { get; set; }
+    public string GitHubApi { get; set; } = "https://api.github.com";
+    public string GitHubWeb { get; set; } = "https://github.com";
+    public string? GitHubAppId { get; set; }
+    public string? GitHubInstallationId { get; set; }
+    public string? GitHubPrivateKey { get; set; }
+    public bool GitHubUserAccount { get; set; }
+    public bool GitHubPrivateRepos { get; set; } = true;
+    public string AdoUrl { get; set; } = "https://dev.azure.com";
+    public string? AdoOrganization { get; set; }
+    private bool _ownerGiven;
 
     /// <summary>Where the platform reaches the git host, e.g. <c>http://localhost:5991</c>.</summary>
     public string? Url { get; set; }
@@ -259,9 +290,32 @@ public sealed class GitConfig
     /// <summary>project → the DEMO and PROD addresses (P§7.1 <c>WithPipeline</c>), from <c>AIPLATFORM_PIPELINE_JSON</c>.</summary>
     public Dictionary<string, PipelineUrls> Pipelines { get; set; } = new(StringComparer.Ordinal);
 
-    public bool HookEnabled => Enabled && !string.IsNullOrWhiteSpace(HookSecret);
+    public bool HookEnabled => Proxied && !string.IsNullOrWhiteSpace(HookSecret);
 
-    public bool Enabled => !string.IsNullOrWhiteSpace(Url);
+    public bool GitHubApp => GitHubAppId is not null && GitHubInstallationId is not null && GitHubPrivateKey is not null;
+
+    /// <summary>Git is wired: every project gets a repo on the provider.</summary>
+    public bool Enabled => Provider switch
+    {
+        GitHub => _ownerGiven && (Token is not null || GitHubApp),
+        AzureDevOps => _ownerGiven && AdoOrganization is not null && Token is not null,
+        _ => !string.IsNullOrWhiteSpace(Url),
+    };
+
+    /// <summary>Clients reach the repos through this platform's <c>/x/agentics/git</c> proxy (agent-git only).</summary>
+    public bool Proxied => Enabled && Provider == AgentGit;
+
+    /// <summary>How often the reconcile and pipeline loops run: the configured interval for the local
+    /// server, at least a minute against a real provider's rate limit.</summary>
+    public int PollSeconds => Provider == AgentGit ? ReconcileSeconds : Math.Max(ReconcileSeconds, 60);
+
+    /// <summary>The remote a client clones and pushes: the platform's proxy, or the real host's address.</summary>
+    public string RemoteFor(string? publicUrl, string project) => Provider switch
+    {
+        GitHub => $"{GitHubWeb}/{Owner}/{project}.git",
+        AzureDevOps => $"{AdoUrl}/{Uri.EscapeDataString(AdoOrganization!)}/{Uri.EscapeDataString(Owner!)}/_git/{project}",
+        _ => $"{publicUrl}/x/agentics/git/{project}.git",
+    };
 
     internal void Normalise(IConfiguration configuration, string platformName)
     {
@@ -271,6 +325,33 @@ public sealed class GitConfig
         if (configuration[ReaderKey] is { Length: > 0 } reader) Reader = reader;
         if (configuration[HookUrlKey] is { Length: > 0 } hookUrl) HookUrl = hookUrl;
         if (configuration[HookSecretKey] is { Length: > 0 } hookSecret) HookSecret = hookSecret;
+        if (configuration[ProviderKey] is { Length: > 0 } provider) Provider = provider;
+        if (configuration[TokenKey] is { Length: > 0 } token) Token = token;
+        if (configuration[GitHubApiKey] is { Length: > 0 } api) GitHubApi = api;
+        if (configuration[GitHubWebKey] is { Length: > 0 } web) GitHubWeb = web;
+        if (configuration[GitHubAppIdKey] is { Length: > 0 } appId) GitHubAppId = appId;
+        if (configuration[GitHubInstallationIdKey] is { Length: > 0 } installation) GitHubInstallationId = installation;
+        if (configuration[GitHubPrivateKeyKey] is { Length: > 0 } key) GitHubPrivateKey = key;
+        if (configuration[GitHubUserAccountKey] is { Length: > 0 } user) GitHubUserAccount = bool.TryParse(user, out var u) && u;
+        if (configuration[GitHubPrivateReposKey] is { Length: > 0 } priv) GitHubPrivateRepos = !bool.TryParse(priv, out var pr) || pr;
+        if (configuration[AdoUrlKey] is { Length: > 0 } adoUrl) AdoUrl = adoUrl;
+        if (configuration[AdoOrganizationKey] is { Length: > 0 } org) AdoOrganization = org;
+        Provider = Provider?.Trim().ToLowerInvariant() switch
+        {
+            GitHub => GitHub,
+            AzureDevOps or "ado" or "azuredevops" => AzureDevOps,
+            _ => AgentGit,
+        };
+        Token = string.IsNullOrWhiteSpace(Token) ? null : Token.Trim();
+        GitHubApi = GitHubApi.Trim().TrimEnd('/');
+        GitHubWeb = GitHubWeb.Trim().TrimEnd('/');
+        AdoUrl = AdoUrl.Trim().TrimEnd('/');
+        GitHubAppId = string.IsNullOrWhiteSpace(GitHubAppId) ? null : GitHubAppId.Trim();
+        GitHubInstallationId = string.IsNullOrWhiteSpace(GitHubInstallationId) ? null : GitHubInstallationId.Trim();
+        // A PEM in an environment variable often arrives with literal \n.
+        GitHubPrivateKey = string.IsNullOrWhiteSpace(GitHubPrivateKey) ? null : GitHubPrivateKey.Replace("\\n", "\n").Trim();
+        AdoOrganization = string.IsNullOrWhiteSpace(AdoOrganization) ? null : AdoOrganization.Trim();
+        _ownerGiven = !string.IsNullOrWhiteSpace(Owner);
         if (configuration[PipelineKey] is { Length: > 0 } pipelines)
             Pipelines = new Dictionary<string, PipelineUrls>(
                 JsonSerializer.Deserialize<Dictionary<string, PipelineUrls>>(pipelines, EmulatorConfig.ReadOptions) ?? [], StringComparer.Ordinal);

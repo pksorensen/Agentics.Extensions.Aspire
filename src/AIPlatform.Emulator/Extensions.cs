@@ -128,7 +128,7 @@ internal static class AgenticsExtensions
                 {
                     item["attributes"] = Domain.ProjectMember(config, p, full: true);
                     item["repo"] = config.Git.Enabled && p.Repo is not null
-                        ? new JsonObject { ["remote"] = $"{config.PublicUrl}/x/agentics/git/{p.Id}.git" } : null;
+                        ? new JsonObject { ["remote"] = config.Git.RemoteFor(config.PublicUrl, p.Id) } : null;
                     JsonObject? pipeline = null;
                     if (commitsById.TryGetValue(p.Id, out var read))
                     {

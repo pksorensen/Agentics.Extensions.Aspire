@@ -57,7 +57,7 @@ public sealed class UpstreamMirror(EmulatorConfig config, PlatformStore store, I
             context = new Dictionary<string, string>
             {
                 ["label"] = label,
-                ["gitRemote"] = git ? $"{config.PublicUrl}/x/agentics/git/{credential.Project}.git" : "",
+                ["gitRemote"] = git ? config.Git.RemoteFor(config.PublicUrl, credential.Project) : "",
                 ["pipelineUrl"] = git ? $"{platform}/x/agentics/projects/{credential.Project}/pipeline.json" : "",
             },
         };

@@ -20,7 +20,7 @@ public sealed record PipelineCommit(string Sha, string Message, string Author, D
 /// approval are stored (in <c>state.json</c>). A 10 s poll, and in container mode the git host's push
 /// webhook, announce new commits as <c>pipeline.commit</c> activity.
 /// </summary>
-public sealed class Pipelines(EmulatorConfig config, PlatformStore store, IHttpClientFactory http, ILogger<Pipelines> log)
+public sealed class Pipelines(EmulatorConfig config, PlatformStore store, IHttpClientFactory http, IGitProvider provider, ILogger<Pipelines> log)
     : BackgroundService
 {
     public const int CommitLimit = 10;
@@ -32,50 +32,15 @@ public sealed class Pipelines(EmulatorConfig config, PlatformStore store, IHttpC
     private string RepoPath(string project) =>
         $"{Git.Url}/_mgmt/repos/{Uri.EscapeDataString(Git.Owner!)}/{Uri.EscapeDataString(project)}/repo";
 
-    /// <summary>The newest commits on the branch. <c>Ok</c> is false when the git host could not be asked;
-    /// a repo nobody pushed to yet is ok with no commits.</summary>
+    /// <summary>The newest commits on the branch, from the provider. <c>Ok</c> is false when the git host could
+    /// not be asked; a repo nobody pushed to yet is ok with no commits.</summary>
     public async Task<(bool Ok, List<PipelineCommit> Commits)> CommitsAsync(string project, int limit, CancellationToken ct)
     {
         if (!Git.Enabled) return (false, []);
         lock (store.Gate)
             if (store.Project(project)?.Repo is not { State: "ready" }) return (false, []);
-        try
-        {
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(LogTimeout);
-            using var request = new HttpRequestMessage(HttpMethod.Get,
-                $"{RepoPath(project)}/log?ref={Uri.EscapeDataString("refs/heads/" + Git.Branch)}&limit={limit}");
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Git.AdminToken ?? "");
-            using var response = await http.CreateClient(GitHost.ClientName).SendAsync(request, cts.Token);
-            if (response.StatusCode == HttpStatusCode.NotFound) return (true, []); // nothing pushed to the branch yet
-            if (!response.IsSuccessStatusCode)
-            {
-                log.LogWarning("Git host answered {Status} for the log of {Project}", (int)response.StatusCode, project);
-                return (false, []);
-            }
-            if (JsonNode.Parse(await response.Content.ReadAsStringAsync(cts.Token)) is not JsonArray array) return (true, []);
-            var commits = new List<PipelineCommit>();
-            foreach (var c in array.OfType<JsonObject>())
-            {
-                var sha = c["hash"]?.GetValue<string>() ?? "";
-                if (sha.Length == 0) continue;
-                var message = (c["message"]?.GetValue<string>() ?? "").Trim().Split('\n')[0].Trim();
-                var when = Date(c["committerWhen"]) ?? Date(c["authorWhen"]) ?? DateTimeOffset.UtcNow;
-                commits.Add(new PipelineCommit(sha, message, c["authorName"]?.GetValue<string>() ?? "", when.ToUniversalTime()));
-            }
-            return (true, commits);
-        }
-        catch (Exception e) when (e is HttpRequestException or OperationCanceledException or JsonException or InvalidOperationException or FormatException)
-        {
-            if (ct.IsCancellationRequested) throw;
-            log.LogWarning("Git host not reachable for the log of {Project}: {Message}", project, e.Message);
-            return (false, []);
-        }
+        return await provider.CommitsAsync(project, Git.Branch, limit, ct);
     }
-
-    private static DateTimeOffset? Date(JsonNode? node) =>
-        node is JsonValue v && v.TryGetValue<string>(out var s) && DateTimeOffset.TryParse(s, System.Globalization.CultureInfo.InvariantCulture,
-            System.Globalization.DateTimeStyles.AssumeUniversal, out var d) && d.Year > 1 ? d : null;
 
     /// <summary>Announces a new head once (activity <c>pipeline.commit</c>).</summary>
     public void ObserveHead(string project, PipelineCommit? head)
@@ -148,7 +113,7 @@ public sealed class Pipelines(EmulatorConfig config, PlatformStore store, IHttpC
         return new JsonObject
         {
             ["project"] = project.Id,
-            ["remote"] = $"{config.PublicUrl}/x/agentics/git/{project.Id}.git",
+            ["remote"] = Git.RemoteFor(config.PublicUrl, project.Id),
             ["commits"] = new JsonArray(commits.Select(c => (JsonNode)new JsonObject
             {
                 ["sha"] = c.Sha, ["shortSha"] = c.ShortSha, ["message"] = c.Message, ["author"] = c.Author, ["whenUtc"] = Time.Iso(c.WhenUtc),
@@ -203,7 +168,7 @@ public sealed class Pipelines(EmulatorConfig config, PlatformStore store, IHttpC
         {
             try { await PollAsync(stoppingToken); }
             catch (Exception e) when (e is not OperationCanceledException) { log.LogWarning("Pipeline poll failed: {Message}", e.Message); }
-            try { await Task.Delay(TimeSpan.FromSeconds(Git.ReconcileSeconds), stoppingToken); }
+            try { await Task.Delay(TimeSpan.FromSeconds(Git.PollSeconds), stoppingToken); }
             catch (OperationCanceledException) { }
         }
     }

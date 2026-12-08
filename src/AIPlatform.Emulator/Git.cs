@@ -10,34 +10,25 @@ using Microsoft.AspNetCore.Http.Features;
 namespace AIPlatform.Emulator;
 
 /// <summary>
-/// One repo per project on a git host with the pks-agent-git <c>/_mgmt</c> API (port contract P§4.2).
-/// Creation is best effort: a project whose repo could not be made is <c>pending</c>, and the reconcile
-/// loop retries it. The first pass after start re-reads every repo's token, so a platform whose state
-/// or git volume was reset finds its repos again (409 → token).
+/// One repo per project on the git host (port contract P§4.2), through <see cref="IGitProvider"/>: the local
+/// pks-agent-git server, or a real host (GitHub). Creation is best effort: a project whose repo could not be
+/// made is <c>pending</c>, and the reconcile loop retries it. The first pass after start asks again for every
+/// repo, so a platform whose state or git volume was reset finds its repos again (409/422 → found).
 /// </summary>
-public sealed class GitHost(EmulatorConfig config, PlatformStore store, IHttpClientFactory http, ILogger<GitHost> log)
+public sealed class GitHost(EmulatorConfig config, PlatformStore store, IGitProvider provider, ILogger<GitHost> log)
     : BackgroundService
 {
     public const string ClientName = "git";
-    private static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(10);
 
     private readonly SemaphoreSlim _lock = new(1, 1);
     private bool _firstPassDone;
 
     private GitConfig Git => config.Git;
 
-    public string RemoteFor(string project) => $"{config.PublicUrl}/x/agentics/git/{project}.git";
+    public string RemoteFor(string project) => Git.RemoteFor(config.PublicUrl, project);
 
-    private HttpRequestMessage Admin(HttpMethod method, string path, object? body = null)
-    {
-        var request = new HttpRequestMessage(method, Git.Url + path);
-        if (body is not null) request.Content = JsonContent.Create(body);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Git.AdminToken ?? "");
-        return request;
-    }
-
-    /// <summary>Creates (or finds) the project's repo and stores its token. False when the git host is
-    /// down or refused; the record then stays <c>pending</c>.</summary>
+    /// <summary>Creates (or finds) the project's repo and stores its token, if the provider has one. False
+    /// when the git host is down or refused; the record then stays <c>pending</c>.</summary>
     public async Task<bool> ProvisionAsync(string projectId, CancellationToken ct)
     {
         if (!Git.Enabled) return false;
@@ -48,38 +39,13 @@ public sealed class GitHost(EmulatorConfig config, PlatformStore store, IHttpCli
             if (project?.Repo is null) return false;
             description = project.DisplayName;
         }
-        string? token = null;
-        try
-        {
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(CallTimeout);
-            var client = http.CreateClient(ClientName);
-            using var create = Admin(HttpMethod.Post, "/_mgmt/repos",
-                new { owner = Git.Owner, project = projectId, repoId = "repo", description });
-            using var response = await client.SendAsync(create, cts.Token);
-            if (response.IsSuccessStatusCode)
-                token = TokenOf(await response.Content.ReadAsStringAsync(cts.Token));
-            else if (response.StatusCode == HttpStatusCode.Conflict)
-            {
-                using var get = Admin(HttpMethod.Get,
-                    $"/_mgmt/repos/{Uri.EscapeDataString(Git.Owner!)}/{Uri.EscapeDataString(projectId)}/repo/token");
-                using var existing = await client.SendAsync(get, cts.Token);
-                if (existing.IsSuccessStatusCode) token = TokenOf(await existing.Content.ReadAsStringAsync(cts.Token));
-                else log.LogWarning("Git host answered {Status} for the token of {Project}'s repo", (int)existing.StatusCode, projectId);
-            }
-            else log.LogWarning("Git host refused to create the repo for {Project}: HTTP {Status}", projectId, (int)response.StatusCode);
-        }
-        catch (Exception e) when (e is HttpRequestException or OperationCanceledException or JsonException)
-        {
-            if (ct.IsCancellationRequested) throw;
-            log.LogWarning("Git host not reachable while creating the repo for {Project}: {Message}", projectId, e.Message);
-        }
+        var result = await provider.ProvisionAsync(projectId, description, ct);
 
         lock (store.Gate)
         {
             var project = store.Project(projectId);
             if (project?.Repo is null) return false;
-            if (token is null)
+            if (!result.Ok)
             {
                 // Keep a token that worked before; the proxy marks it pending itself if it stops working.
                 if (project.Repo.Token is null && project.Repo.State != "pending")
@@ -89,19 +55,16 @@ public sealed class GitHost(EmulatorConfig config, PlatformStore store, IHttpCli
                 }
                 return false;
             }
-            if (project.Repo.State != "ready" || project.Repo.Token != token)
+            if (project.Repo.State != "ready" || project.Repo.Token != result.Token)
             {
                 project.Repo.State = "ready";
-                project.Repo.Token = token;
+                project.Repo.Token = result.Token;
                 project.Repo.UpdatedAt = DateTimeOffset.UtcNow;
                 store.Save();
             }
             return true;
         }
     }
-
-    private static string? TokenOf(string json) =>
-        JsonNode.Parse(json)?["token"]?.GetValue<string>() is { Length: > 0 } t ? t : null;
 
     /// <summary>The git host no longer accepts the stored token (its volume was reset): fetch it again.</summary>
     public void Invalidate(string projectId)
@@ -136,21 +99,7 @@ public sealed class GitHost(EmulatorConfig config, PlatformStore store, IHttpCli
         }
     }
 
-    public async Task<bool> HealthyAsync(CancellationToken ct)
-    {
-        if (!Git.Enabled) return false;
-        try
-        {
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(TimeSpan.FromSeconds(2));
-            using var r = await http.CreateClient(ClientName).GetAsync(Git.Url + "/_mgmt/health", cts.Token);
-            return r.IsSuccessStatusCode;
-        }
-        catch (Exception e) when (e is HttpRequestException or OperationCanceledException)
-        {
-            return false;
-        }
-    }
+    public Task<bool> HealthyAsync(CancellationToken ct) => Git.Enabled ? provider.HealthyAsync(ct) : Task.FromResult(false);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -159,7 +108,7 @@ public sealed class GitHost(EmulatorConfig config, PlatformStore store, IHttpCli
         {
             try { await ReconcileAsync(stoppingToken); }
             catch (Exception e) when (e is not OperationCanceledException) { log.LogWarning("Git reconcile failed: {Message}", e.Message); }
-            try { await Task.Delay(TimeSpan.FromSeconds(Git.ReconcileSeconds), stoppingToken); }
+            try { await Task.Delay(TimeSpan.FromSeconds(Git.PollSeconds), stoppingToken); }
             catch (OperationCanceledException) { }
         }
     }
@@ -167,7 +116,7 @@ public sealed class GitHost(EmulatorConfig config, PlatformStore store, IHttpCli
 
 /// <summary>
 /// <c>/x/agentics/projects/{p}/git</c> (P§4.1) and git smart HTTP at <c>/x/agentics/git/{p}.git</c>
-/// (P§4.2). Push needs the project's own key; fetch also takes a member's sign-in or the reader secret.
+/// (P§4.2; agent-git only, a real provider is reached directly). Push needs the project's own key; fetch also takes a member's sign-in or the reader secret.
 /// Every refusal is a <c>403 text/plain</c> without <c>WWW-Authenticate</c>, so no credential manager
 /// ever opens a login dialog.
 /// </summary>
@@ -263,11 +212,12 @@ internal static class GitEndpoints
                 ["remote"] = git.RemoteFor(project.Id),
                 ["branch"] = config.Git.Branch,
                 ["state"] = project.Repo is null ? "none" : project.Repo.State,
-                ["auth"] = new JsonObject
-                {
-                    ["header"] = "Authorization", ["scheme"] = "Bearer", ["credential"] = "project key (aip_)",
-                },
+                // A real provider is reached directly, with the client's own access to it; the platform holds no key for it.
+                ["auth"] = config.Git.Proxied
+                    ? new JsonObject { ["header"] = "Authorization", ["scheme"] = "Bearer", ["credential"] = "project key (aip_)" }
+                    : new JsonObject { ["provider"] = config.Git.Provider, ["credential"] = "your own access to the git host" },
             };
+            if (!config.Git.Proxied) body["provider"] = config.Git.Provider;
             return Results.Content(body.ToJsonString(Wire.Options), "application/json");
         }
     }
@@ -276,7 +226,7 @@ internal static class GitEndpoints
     internal static JsonNode? RepoMember(EmulatorConfig config, ProjectRecord project) =>
         project.Repo is null
             ? null
-            : new JsonObject { ["remote"] = $"{config.PublicUrl}/x/agentics/git/{project.Id}.git", ["state"] = project.Repo.State };
+            : new JsonObject { ["remote"] = config.Git.RemoteFor(config.PublicUrl, project.Id), ["state"] = project.Repo.State };
 
     // ---- P§4.2 smart HTTP ----
 
@@ -292,6 +242,15 @@ internal static class GitEndpoints
         var config = context.RequestServices.GetRequiredService<EmulatorConfig>();
         var request = context.Request;
         path ??= "";
+        if (config.Git.Enabled && !config.Git.Proxied)
+        {
+            // A real provider: this platform proxies nothing. Say where the repo is instead.
+            var name = repo.EndsWith(".git", StringComparison.Ordinal) ? repo[..^4] : repo;
+            await Refuse(context, 404, Ids.IsId(name)
+                ? $"Git for {name} is not served here: use {config.Git.RemoteFor(config.PublicUrl, name)}."
+                : "Not found.");
+            return;
+        }
         if (!config.Git.Enabled || !repo.EndsWith(".git", StringComparison.Ordinal))
         {
             await Refuse(context, 404, "Not found.");

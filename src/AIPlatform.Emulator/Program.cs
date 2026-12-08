@@ -30,6 +30,7 @@ builder.Services.AddHttpClient(UpstreamMirror.ClientName, c => c.Timeout = Timeo
         AutomaticDecompression = System.Net.DecompressionMethods.None,
     });
 
+builder.Services.AddSingleton<IGitProvider>(GitProviders.Create);
 builder.Services.AddSingleton<GitHost>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<GitHost>());
 builder.Services.AddSingleton<Pipelines>();

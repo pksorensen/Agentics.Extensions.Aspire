@@ -161,6 +161,36 @@ Clients only see the platform:
 (R) for read-only clones of any project. The git admin token, R and the repo tokens are generated
 and stay inside the AppHost and the platform's state.
 
+### Local now, GitHub when deployed: `WithGit(git)`
+
+`WithGit(o => …)` above is a shorthand for a local git host only. To have the same AppHost use a
+real git host, model the host with [`Agentics.Extensions.Aspire.Git`](../Aspire.Hosting.Git/) and bind
+the platform to it:
+
+```csharp
+var git = builder.AddGitHost("git")
+    .GitHub("tangkraft")                                   // token: parameter git-github-token, or o.AppId/InstallationId/PrivateKey
+    .RunAsEmulator(o => o.DockerfileContext = "../../pks-agent-git");   // aspire start only
+var ai = builder.AddAIGateway("ai").RunAsEmulator(o => o.HostPort = 7300).WithGit(git);
+```
+
+| | Emulated host (`RunAsEmulator`) | GitHub |
+| --- | --- | --- |
+| Repo per project | on the local pks-agent-git | `POST /orgs/{owner}/repos` (private), through the provider's API |
+| `GET /x/agentics/projects/{p}/git` → `remote` | `{platform}/x/agentics/git/{p}.git` | `https://github.com/{owner}/{p}.git`, plus `provider: "github"` |
+| Git smart HTTP at `/x/agentics/git` | served, with the project key | **not served** (404 naming the real remote): clients push to GitHub with their own access |
+| Pipeline commits | the server's `/_mgmt` log, push webhook | GitHub's commits API, polled every 60 s |
+| `WithGitReader` | proxy base + R | `AIPLATFORM_GIT_URL_BASE=https://github.com/{owner}`, no R |
+| Foundry `show_pipeline` git read | `GIT_CONFIG_*` with R | none: the upstream needs its own read access |
+
+Without `RunAsEmulator` the platform emulator provisions on the real GitHub even under `aspire start`.
+Azure DevOps (`.AzureDevOps(organization, project)`) is modelled on the hosting side, but the platform
+emulator does not create Azure DevOps repos yet: projects stay `pending` and the log says so.
+
+With a real provider, DEMO → PROD deploys are the job of the git host's own CI. The spec's deployer
+bindings (ai-platform/1 §8.11: a CI OIDC issuer and subject allowed to report deployments) are the
+path for that; this kit does not wire CI yet.
+
 ### DEMO → PROD: `WithPipeline`
 
 ```csharp
