@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The Teams emulator sample (Tangkraft, fictional): a tenant emulator to sign in with, the Teams
+    emulator, and a small Node bot. samples/ has no Directory.Build.props, so this project states
+    its own framework.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <UserSecretsId>3c9e5a10-teams-bot-sample-tangkraft</UserSecretsId>
+    <NoWarn>$(NoWarn);ASPIREAZURE001;ASPIREAZURE002;ASPIREAZURE003</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Aspire.Hosting.AppHost" Version="17.0.1" />
+    <PackageReference Include="Aspire.Hosting.Dotnet" Version="17.0.1" />
+  </ItemGroup>
+  <!--
+    Inside the Agentics.Extensions.Aspire checkout the kit is taken from source and the emulators
+    run from it. Copied anywhere else, the same AppHost takes the released NuGet packages.
+  -->
+  <PropertyGroup>
+    <AgenticsKitSource Condition="'$(AgenticsKitSource)' == '' and Exists('$(MSBuildThisFileDirectory)../../../src/Aspire.Hosting.TeamsBot/Aspire.Hosting.TeamsBot.csproj')">$(MSBuildThisFileDirectory)../../../</AgenticsKitSource>
+    <AgenticsKitVersion Condition="'$(AgenticsKitVersion)' == ''">0.3.0</AgenticsKitVersion><!-- x-release-please-version -->
+  </PropertyGroup>
+  <ItemGroup Condition="'$(AgenticsKitSource)' != ''">
+    <ProjectReference Include="$(AgenticsKitSource)src/Aspire.Hosting.TeamsBot/Aspire.Hosting.TeamsBot.csproj" IsAspireProjectResource="false" />
+    <ProjectReference Include="$(AgenticsKitSource)src/Aspire.Hosting.MicrosoftTenant/Aspire.Hosting.MicrosoftTenant.csproj" IsAspireProjectResource="false" />
+    <AssemblyMetadata Include="AgenticsKitSource" Value="$([System.IO.Path]::GetFullPath('$(AgenticsKitSource)'))" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(AgenticsKitSource)' == ''">
+    <PackageReference Include="Agentics.Extensions.Aspire.TeamsBot" Version="$(AgenticsKitVersion)" />
+    <PackageReference Include="Agentics.Extensions.Aspire.MicrosoftTenant" Version="$(AgenticsKitVersion)" />
+  </ItemGroup>
+</Project>
