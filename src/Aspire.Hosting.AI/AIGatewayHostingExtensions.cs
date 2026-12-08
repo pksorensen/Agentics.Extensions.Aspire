@@ -177,6 +177,15 @@ public static class AIGatewayHostingExtensions
         return gateway;
     }
 
+    /// <summary>A fictional person with a directory profile (P§4.7, P§7.2). With <c>WithSignIn</c>, use
+    /// <see cref="AIGatewayDomainExtensions.WithUserProfile"/> instead: the people then come from the tenant.</summary>
+    public static IResourceBuilder<AIGatewayResource> WithUser(this IResourceBuilder<AIGatewayResource> gateway,
+        string username, string displayName, bool admin, string? department, string? jobTitle = null, string? site = null)
+    {
+        WithUser(gateway, username, displayName, admin);
+        return gateway.WithUserProfile(username, department, jobTitle, site);
+    }
+
     /// <summary>Adds or replaces a tier. <c>experiment</c> and <c>standard</c> exist by default.</summary>
     public static IResourceBuilder<AIGatewayResource> WithTier(this IResourceBuilder<AIGatewayResource> gateway,
         string name, long tokensPerMinute, long tokensPerMonth)
@@ -239,7 +248,11 @@ public static class AIGatewayHostingExtensions
         gateway.Resource.SeedProjects.Add(new AIPlatformSeedProject(id, displayName,
             seed.TierName ?? gateway.Resource.Options?.DefaultTier ?? "experiment", owner, seed.Members.ToList(),
             seed.RoleMappings.Count == 0 ? null : new Dictionary<string, string>(seed.RoleMappings),
-            seed.Apps.Count == 0 ? null : seed.Apps.ToList(), seed.WantsRepo));
+            seed.Apps.Count == 0 ? null : seed.Apps.ToList(), seed.WantsRepo,
+            seed.Attributes.Count == 0 ? null : (System.Text.Json.Nodes.JsonObject)seed.Attributes.DeepClone(),
+            seed.DataProductIds.Count == 0 ? null : seed.DataProductIds.ToList(),
+            seed.DisplayValue,
+            seed.Usage.Count == 0 ? null : seed.Usage.ToList()));
         return gateway;
     }
 
@@ -396,7 +409,8 @@ public static class AIGatewayHostingExtensions
             portals.Add(await PortalOriginAsync(resource, endpointName, ctx.CancellationToken).ConfigureAwait(false));
         var origins = portals.Concat(gateway.AllowedOrigins).Distinct(StringComparer.Ordinal).ToList();
 
-        var users = gateway.SignIn is { } signIn ? signIn.Users() : gateway.Users.Count > 0 ? gateway.Users.ToList() : DefaultUsers;
+        var users = AIGatewayDomainExtensions.WithProfiles(gateway,
+            gateway.SignIn is { } signIn ? signIn.Users() : gateway.Users.Count > 0 ? gateway.Users.ToList() : DefaultUsers);
         var tokens = new List<(string Token, EndpointReference Endpoint)>();
         var upstreams = gateway.Upstreams.Select((u, i) =>
         {
@@ -433,6 +447,9 @@ public static class AIGatewayHostingExtensions
                 : gateway.SignIn?.ToConfig(),
             Branding = PageBranding(gateway, options),
             Mcp = gateway.CardTheme is { } theme ? new AIPlatformMcp(theme) : null,
+            Departments = gateway.Departments.Count == 0 ? null : gateway.Departments.ToList(),
+            Catalogue = AIGatewayDomainExtensions.Catalogue(gateway, dataDir),
+            SeedActivity = gateway.SeedActivity.Count == 0 ? null : gateway.SeedActivity.ToList(),
         };
         var json = JsonSerializer.Serialize(config, AIPlatformEmulatorConfig.JsonOptions);
         ctx.EnvironmentVariables[EnvConfig] = tokens.Count == 0 ? json : Splice(json, tokens);

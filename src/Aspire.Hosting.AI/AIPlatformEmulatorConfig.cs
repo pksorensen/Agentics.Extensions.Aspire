@@ -36,6 +36,15 @@ public sealed record AIPlatformEmulatorConfig
     /// <summary>The portal MCP server behind <c>/x/agentics/mcp</c> (port contract P§8.2); null leaves the defaults.</summary>
     public AIPlatformMcp? Mcp { get; init; }
 
+    /// <summary>Departments (P§8.2); null when none were declared.</summary>
+    public IReadOnlyList<AIPlatformDepartment>? Departments { get; init; }
+
+    /// <summary>Blueprints, initiatives, data products and rules (P§8.2); null: no catalogue endpoints.</summary>
+    public AIPlatformCatalogue? Catalogue { get; init; }
+
+    /// <summary>Activity lines written once into a fresh state (P§4.9); null when none.</summary>
+    public IReadOnlyList<AIPlatformSeedActivity>? SeedActivity { get; init; }
+
     public static JsonSerializerOptions JsonOptions { get; } = new(JsonSerializerDefaults.Web)
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -48,7 +57,67 @@ public sealed record AIPlatformInfo(string Name, string Operator, string Instanc
 /// Images are <c>data:</c> URIs.</summary>
 public sealed record AIPlatformPageBranding(string? AccentColor, string? BackgroundColor, string? BackgroundImage, string? Logo, string? Note);
 
-public sealed record AIPlatformUser(string Username, string Name, bool Admin);
+/// <summary>A person. <paramref name="Department"/>, <paramref name="JobTitle"/> and <paramref name="Site"/>
+/// are the directory profile (P§4.7) and are left out of the JSON when null.</summary>
+public sealed record AIPlatformUser(string Username, string Name, bool Admin, string? Department = null, string? JobTitle = null, string? Site = null);
+
+public sealed record AIPlatformDepartment(string Key, string Name);
+
+public sealed record AIPlatformBlueprint(string Id, string Name, string? Description, JsonNode? YouGet, string? SuggestedPrompt);
+
+public sealed record AIPlatformInitiative(
+    string Id,
+    string Name,
+    string? Description,
+    string? Department,
+    IReadOnlyList<string>? Departments,
+    bool CompanyWide,
+    string? Origin,
+    string? BlueprintId,
+    string? ProjectId,
+    IReadOnlyList<string>? Projects,
+    bool Builtin,
+    string? Href);
+
+/// <summary>A data product. <c>Snapshot</c> is relative to the emulator's data directory (<c>snapshots/&lt;id&gt;.json</c>).</summary>
+public sealed record AIPlatformDataProduct(
+    string Id,
+    string Name,
+    string? Kind,
+    string? Owner,
+    string? Department,
+    string? Description,
+    string? Sensitivity,
+    string Access,
+    IReadOnlyList<string> Tags,
+    IReadOnlyList<string> OwnerUsernames,
+    string? Snapshot,
+    string? JsGlobal);
+
+public sealed record AIPlatformRule(string Id, string Title, string Text);
+
+public sealed record AIPlatformCatalogue(
+    IReadOnlyList<AIPlatformBlueprint> Blueprints,
+    IReadOnlyList<AIPlatformInitiative> Initiatives,
+    IReadOnlyList<AIPlatformDataProduct> DataProducts,
+    IReadOnlyList<AIPlatformRule> Rules,
+    IReadOnlyDictionary<string, string>? StageByStatus);
+
+public sealed record AIPlatformSeedActivity(string Text, string? Link, string? Project, double HoursAgo);
+
+public sealed record AIPlatformSeedDisplay(long? LiveTokensPerMinute, double? LastActiveHoursAgo);
+
+public sealed record AIPlatformSeedUsage(
+    string App,
+    string Stage,
+    string? Developer,
+    string PlatformModel,
+    int Days,
+    long DailyInputTokens,
+    long DailyOutputTokens,
+    long DailyRequests,
+    double CachedRatio,
+    int RandomSeed);
 
 /// <summary>The identity provider the platform brokers to (spec §7.2).</summary>
 public sealed record AIPlatformSignInConfig(string Issuer, string ClientId, string PortalClientId, string? Audience, string AdminRole, string? DisplayName, string? Backchannel = null);
@@ -95,7 +164,11 @@ public sealed record AIPlatformSeedProject(
     IReadOnlyList<string> Members,
     IReadOnlyDictionary<string, string>? RoleMapping = null,
     IReadOnlyList<AIPlatformSeedApp>? Apps = null,
-    bool Repo = false);
+    bool Repo = false,
+    JsonObject? Attributes = null,
+    IReadOnlyList<string>? DataProducts = null,
+    AIPlatformSeedDisplay? Display = null,
+    IReadOnlyList<AIPlatformSeedUsage>? SeedUsage = null);
 
 /// <summary>A seeded registration. <see cref="Request"/> is the spec §8.7 request body.</summary>
 public sealed record AIPlatformSeedApp(string Id, string DisplayName, string Stage, JsonObject Request);

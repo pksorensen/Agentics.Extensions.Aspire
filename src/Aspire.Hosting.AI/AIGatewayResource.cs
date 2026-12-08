@@ -62,6 +62,18 @@ public sealed class AIGatewayResource : Resource
     /// <summary>The MCP card theme from <c>WithMcp</c>.</summary>
     internal AIMcpCardTheme? CardTheme { get; set; }
 
+    /// <summary>Directory and catalogue (P§7.2), serialised at start.</summary>
+    internal List<AIPlatformDepartment> Departments { get; } = [];
+    internal Dictionary<string, (string? Department, string? JobTitle, string? Site)> Profiles { get; } = new(StringComparer.OrdinalIgnoreCase);
+    internal List<AIPlatformBlueprint> Blueprints { get; } = [];
+    internal List<AIPlatformInitiative> Initiatives { get; } = [];
+    /// <summary>Data products, each with the AppHost-side file its snapshot is copied from at start.</summary>
+    internal List<(AIPlatformDataProduct Product, string? SourceFile)> DataProducts { get; } = [];
+    internal List<AIPlatformRule> Rules { get; } = [];
+    internal Dictionary<string, string> StageByStatus { get; } = new(StringComparer.OrdinalIgnoreCase);
+    internal List<AIPlatformSeedActivity> SeedActivity { get; } = [];
+    internal bool HasCatalogue { get; set; }
+
     /// <summary>project → DEMO/PROD addresses from <c>WithPipeline</c>.</summary>
     internal Dictionary<string, AIPipelineBuilder> Pipelines { get; } = new(StringComparer.Ordinal);
 

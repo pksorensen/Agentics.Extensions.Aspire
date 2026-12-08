@@ -165,6 +165,62 @@ public sealed class AISeedProjectBuilder
     internal List<AIPlatformSeedApp> Apps { get; } = [];
     internal bool WantsRepo { get; private set; }
 
+    internal System.Text.Json.Nodes.JsonObject Attributes { get; } = [];
+    internal List<string> DataProductIds { get; } = [];
+    internal AIPlatformSeedDisplay? DisplayValue { get; private set; }
+    internal List<AIPlatformSeedUsage> Usage { get; } = [];
+
+    /// <summary>Any member of <c>extensions["agentics.project"]</c> (P§4.6). The verbs below are shortcuts.</summary>
+    public AISeedProjectBuilder Attribute(string name, JsonNode? value)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        if (name is "members" or "owner" or "repo")
+            throw new ArgumentException($"'{name}' is owned by the platform; use Owner/Member/Repo.", nameof(name));
+        Attributes[name] = value?.DeepClone();
+        return this;
+    }
+
+    public AISeedProjectBuilder Department(string key) => Attribute("department", key);
+    public AISeedProjectBuilder Purpose(string purpose) => Attribute("purpose", purpose);
+    /// <summary>The risk level, a free string (P§4.6 <c>riskLevel</c>).</summary>
+    public AISeedProjectBuilder Risk(string riskLevel) => Attribute("riskLevel", riskLevel);
+    public AISeedProjectBuilder HumanApproval(bool required = true) => Attribute("humanApproval", required);
+    /// <summary>The status, a free string; <c>WithInitiativeStage</c> maps it to an initiative stage.</summary>
+    public AISeedProjectBuilder Status(string status) => Attribute("status", status);
+    public AISeedProjectBuilder Blueprint(string blueprintId) => Attribute("blueprintId", blueprintId);
+    public AISeedProjectBuilder Initiative(string initiativeId) => Attribute("initiativeId", initiativeId);
+    public AISeedProjectBuilder SuggestedPrompt(string prompt) => Attribute("suggestedPrompt", prompt);
+
+    /// <summary>Grant the project a data product from the start (P§8.2).</summary>
+    public AISeedProjectBuilder DataProduct(string id)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        if (!DataProductIds.Contains(id)) DataProductIds.Add(id);
+        return this;
+    }
+
+    /// <summary>Display-only load (O-10): shown in limits and the portal summary, never enforced.</summary>
+    public AISeedProjectBuilder DisplayLoad(long liveTokensPerMinute, double lastActiveHoursAgo)
+    {
+        DisplayValue = new AIPlatformSeedDisplay(liveTokensPerMinute, lastActiveHoursAgo);
+        return this;
+    }
+
+    /// <summary>
+    /// History generated deterministically when usage is read, one row per day ending yesterday (P§8.2).
+    /// It is never written to the platform's ledger and never counts against a limit.
+    /// </summary>
+    public AISeedProjectBuilder SeededUsage(string app, string platformModel, string? developer, int days,
+        long dailyInputTokens, long dailyOutputTokens, long dailyRequests, double cachedRatio = 0, int randomSeed = 1, string stage = "dev")
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(app);
+        ArgumentException.ThrowIfNullOrWhiteSpace(platformModel);
+        ArgumentOutOfRangeException.ThrowIfLessThan(days, 1);
+        Usage.Add(new AIPlatformSeedUsage(app, stage, developer, platformModel, days, dailyInputTokens, dailyOutputTokens,
+            dailyRequests, cachedRatio, randomSeed));
+        return this;
+    }
+
     /// <summary>Give the seeded project a git repo too (needs <c>WithGit</c>). Seeded projects have none by default.</summary>
     public AISeedProjectBuilder Repo(bool repo = true) { WantsRepo = repo; return this; }
 

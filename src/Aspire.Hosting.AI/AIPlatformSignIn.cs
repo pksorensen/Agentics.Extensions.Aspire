@@ -107,7 +107,7 @@ namespace Aspire.Hosting.AI
         /// <summary>The people the platform knows, from the tenant's directory. Admin = holds the admin role.
         /// Used for names and the demo user list; who is admin on L2 is decided by the token's <c>roles</c>.</summary>
         public List<AIPlatformUser> Users() =>
-            Tenant.Users.Select(u => new AIPlatformUser(u.Email, u.DisplayName, u.Roles.Contains(AdminRole, StringComparer.Ordinal))).ToList();
+            Tenant.Users.Select(u => new AIPlatformUser(u.Email, u.DisplayName, u.Roles.Contains(AdminRole, StringComparer.Ordinal), JobTitle: u.JobTitle)).ToList();
 
         public AIPlatformSignInConfig ToConfig() => new(Issuer, CliClientId, PortalClientId, Audience, AdminRole, DisplayName);
     }
