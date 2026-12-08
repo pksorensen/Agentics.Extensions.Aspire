@@ -53,6 +53,35 @@ public sealed class Dataset : IModelData
 
     public IReadOnlyList<object?[]> RowsOf(TableDefinition table) => _rows.TryGetValue(table.Name, out var r) ? r : [];
 
+    private Dictionary<(string, string), string> _columnErrors = [];
+
+    public string? ColumnError(TableDefinition table, ColumnDefinition column) => _columnErrors.GetValueOrDefault((table.Name, column.Name));
+
+    public IReadOnlyDictionary<(string Table, string Column), string> ColumnErrors => _columnErrors;
+
+    /// <summary>Computes every calculated column, as a refresh does. A failing expression leaves the column blank and recorded.</summary>
+    private void ComputeColumns()
+    {
+        var errors = new Dictionary<(string, string), string>();
+        foreach (var table in Model.Tables.Where(t => !t.IsCalculated))
+            foreach (var column in table.Columns.Where(c => c.Expression is not null))
+            {
+                var index = table.Columns.IndexOf(column);
+                var rows = RowsOf(table);
+                try
+                {
+                    var values = new DaxEngine(this).ComputeColumn(table, column);
+                    for (var i = 0; i < rows.Count; i++) rows[i][index] = DataTypes.Coerce(values[i], column.DataType);
+                }
+                catch (Exception e) when (e is DaxException or InvalidDataException)
+                {
+                    errors[(table.Name, column.Name)] = e.Message;
+                    foreach (var row in rows) row[index] = null;
+                }
+            }
+        _columnErrors = errors;
+    }
+
     public IReadOnlyDictionary<string, List<object?[]>> AllRows => _rows;
 
     public void SetRows(IReadOnlyDictionary<string, List<object?[]>> rows)
@@ -60,12 +89,14 @@ public sealed class Dataset : IModelData
         var next = new Dictionary<string, List<object?[]>>(_rows, StringComparer.OrdinalIgnoreCase);
         foreach (var (k, v) in rows) next[k] = v;
         _rows = next;
+        ComputeColumns();
         Version++;
     }
 
     public void ReplaceAll(Dictionary<string, List<object?[]>> rows)
     {
         _rows = new Dictionary<string, List<object?[]>>(rows, StringComparer.OrdinalIgnoreCase);
+        ComputeColumns();
         Version++;
     }
 

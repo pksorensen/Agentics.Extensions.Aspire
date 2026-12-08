@@ -171,6 +171,8 @@ public static class FabricApi
                     return (JsonNode)o;
                 })]);
             if (t.IsHidden) table["isHidden"] = true;
+            if (t.CalculatedExpression is { } calc)
+                table["partitions"] = new JsonArray(new JsonObject { ["name"] = t.Name, ["source"] = new JsonObject { ["type"] = "calculated", ["expression"] = calc } });
             tables.Add(table);
         }
         var relationships = new JsonArray([.. model.Relationships.Select(r =>
@@ -178,6 +180,8 @@ public static class FabricApi
             var o = new JsonObject { ["name"] = r.Name, ["fromTable"] = r.FromTable, ["fromColumn"] = r.FromColumn, ["toTable"] = r.ToTable, ["toColumn"] = r.ToColumn };
             if (!r.IsActive) o["isActive"] = false;
             if (r.CrossFilteringBehavior != "OneDirection") o["crossFilteringBehavior"] = r.CrossFilteringBehavior;
+            if (r.FromCardinality != "Many") o["fromCardinality"] = "one";
+            if (r.ToCardinality != "One") o["toCardinality"] = "many";
             return (JsonNode)o;
         })]);
         return new JsonObject

@@ -189,6 +189,8 @@ public static class TmslReader
                 Name = name,
                 Description = Text(table["description"]),
                 IsHidden = (bool?)table["isHidden"] ?? false,
+                CalculatedExpression = table["partitions"]?.AsArray().FirstOrDefault(x => (string?)x?["source"]?["type"] == "calculated") is { } calc
+                    ? Text(calc["source"]?["expression"]) ?? "" : null,
             };
             foreach (var c in table["columns"]?.AsArray() ?? [])
             {
@@ -234,12 +236,17 @@ public static class TmslReader
                 ToColumn = (string?)rel["toColumn"] ?? "",
                 IsActive = (bool?)rel["isActive"] ?? true,
                 CrossFilteringBehavior = (string?)rel["crossFilteringBehavior"] ?? "OneDirection",
+                FromCardinality = Cardinality((string?)rel["fromCardinality"], "Many"),
+                ToCardinality = Cardinality((string?)rel["toCardinality"], "One"),
             });
         }
         return model;
 
         static string continueName() => "Table";
     }
+
+    internal static string Cardinality(string? value, string fallback) =>
+        value?.ToLowerInvariant() switch { "one" => "One", "many" => "Many", _ => fallback };
 
     internal static bool IsAutoDateTable(string name) =>
         name.StartsWith("LocalDateTable_", StringComparison.Ordinal) || name.StartsWith("DateTableTemplate_", StringComparison.Ordinal);

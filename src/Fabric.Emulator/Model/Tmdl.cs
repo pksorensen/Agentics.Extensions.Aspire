@@ -87,6 +87,9 @@ public static class TmdlReader
                         Expression = child.Expression,
                     });
                     break;
+                case "partition" when child.Expression?.Trim().Equals("calculated", StringComparison.OrdinalIgnoreCase) == true:
+                    table.CalculatedExpression = child.Properties.GetValueOrDefault("source") ?? "";
+                    break;
                 case "measure":
                     table.Measures.Add(new MeasureDefinition
                     {
@@ -116,6 +119,8 @@ public static class TmdlReader
             ToColumn = toColumn,
             IsActive = !node.Properties.TryGetValue("isActive", out var active) || !active.Equals("false", StringComparison.OrdinalIgnoreCase),
             CrossFilteringBehavior = node.Properties.GetValueOrDefault("crossFilteringBehavior") ?? "OneDirection",
+            FromCardinality = TmslReader.Cardinality(node.Properties.GetValueOrDefault("fromCardinality"), "Many"),
+            ToCardinality = TmslReader.Cardinality(node.Properties.GetValueOrDefault("toCardinality"), "One"),
         });
     }
 
@@ -382,9 +387,19 @@ public static class TmdlWriter
                 sb.Append("\t\tsummarizeBy: ").Append(column.DataType is DataType.Double or DataType.Decimal ? "sum" : "none").Append('\n');
             }
             sb.Append('\n');
-            sb.Append("\tpartition ").Append(Name(table.Name)).Append(" = m\n");
-            sb.Append("\t\tmode: import\n");
-            sb.Append("\t\tsource = #table({}, {})\n");
+            if (table.CalculatedExpression is { } calculated)
+            {
+                sb.Append("\tpartition ").Append(Name(table.Name)).Append(" = calculated\n");
+                sb.Append("\t\tmode: import\n");
+                sb.Append("\t\tsource =");
+                AppendExpression(sb, calculated.Length > 0 ? calculated : "{}", 2);
+            }
+            else
+            {
+                sb.Append("\tpartition ").Append(Name(table.Name)).Append(" = m\n");
+                sb.Append("\t\tmode: import\n");
+                sb.Append("\t\tsource = #table({}, {})\n");
+            }
             parts[$"definition/tables/{FileName(table.Name)}.tmdl"] = sb.ToString();
         }
 
@@ -397,6 +412,8 @@ public static class TmdlWriter
                 if (!r.IsActive) sb.Append("\tisActive: false\n");
                 if (!r.CrossFilteringBehavior.Equals("OneDirection", StringComparison.OrdinalIgnoreCase))
                     sb.Append("\tcrossFilteringBehavior: ").Append(r.CrossFilteringBehavior).Append('\n');
+                if (r.FromCardinality != "Many") sb.Append("\tfromCardinality: one\n");
+                if (r.ToCardinality != "One") sb.Append("\ttoCardinality: many\n");
                 sb.Append("\tfromColumn: ").Append(Name(r.FromTable)).Append('.').Append(Name(r.FromColumn)).Append('\n');
                 sb.Append("\ttoColumn: ").Append(Name(r.ToTable)).Append('.').Append(Name(r.ToColumn)).Append('\n');
                 sb.Append('\n');

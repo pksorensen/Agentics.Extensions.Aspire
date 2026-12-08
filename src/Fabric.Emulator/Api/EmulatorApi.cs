@@ -107,6 +107,7 @@ public static class EmulatorApi
             ["name"] = t.Name,
             ["description"] = t.Description,
             ["isHidden"] = t.IsHidden,
+            ["calculated"] = t.IsCalculated,
             ["rows"] = d.RowsOf(t).Count,
             ["source"] = d.CsvTables.Contains(t.Name) ? "csv" : null,
             ["columns"] = new JsonArray([.. t.Columns.Select(c => (JsonNode)new JsonObject
@@ -116,6 +117,8 @@ public static class EmulatorApi
                 ["isHidden"] = c.IsHidden,
                 ["formatString"] = c.FormatString,
                 ["calculated"] = c.Expression is not null,
+                ["expression"] = c.Expression,
+                ["error"] = d.ColumnError(t, c),
             })]),
             ["measures"] = new JsonArray([.. t.Measures.Select(m => (JsonNode)new JsonObject
             {
@@ -133,11 +136,26 @@ public static class EmulatorApi
             ["fromColumn"] = r.FromColumn,
             ["toTable"] = r.ToTable,
             ["toColumn"] = r.ToColumn,
-            ["cardinality"] = "ManyToOne",
             ["isActive"] = r.IsActive,
             ["crossFilteringBehavior"] = r.CrossFilteringBehavior,
+            ["cardinality"] = $"{r.FromCardinality}To{r.ToCardinality}",
+            ["evaluated"] = !r.FiltersBothWays,
         })]),
+        ["limitations"] = new JsonArray([.. Limitations(d).Select(x => (JsonNode)x)]),
     };
+
+    /// <summary>What in this model the emulator does not evaluate, said plainly so nobody trusts a number it cannot give.</summary>
+    public static IEnumerable<string> Limitations(Dataset d)
+    {
+        foreach (var t in d.Model.Tables.Where(t => t.IsCalculated))
+            yield return $"'{t.Name}' is a calculated table; queries that use it return an error.";
+        foreach (var r in d.Model.Relationships.Where(r => r.IsActive && r.FiltersBothWays))
+            yield return $"The relationship {r.Describe} filters both ways; queries that would need the many-to-one direction return an error.";
+        foreach (var r in d.Model.Relationships.Where(r => r.IsActive && r.IsManyToMany))
+            yield return $"The relationship {r.Describe} is many-to-many; RELATED across it returns an error.";
+        foreach (var ((t, c), error) in d.ColumnErrors)
+            yield return $"The calculated column '{t}'[{c}] could not be computed: {error}";
+    }
 
     private static async Task<IResult> Schema(HttpContext http, string datasetId)
     {

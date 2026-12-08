@@ -29,10 +29,10 @@ public static partial class Generator
         "Cerro Dorado", "Laguna Verde", "Piedra Blanca", "Agua Fría", "Los Pinos", "San Telmo",
     ];
 
-    private static readonly string[] CustomerKinds = ["Foods", "Agro", "Pet Nutrition", "Feed", "Proteins", "Ingredients", "Oils", "Logistics"];
+    private static readonly string[] CustomerKinds = ["Foods", "Retail", "Logistics", "Energy", "Water", "Construction", "Marine", "Agro"];
 
     private static readonly string[] ProductAdjectives = ["Compact", "Heavy-duty", "Hygienic", "Modular", "High-capacity", "Energy-saving", "Twin", "Continuous"];
-    private static readonly string[] ProductNouns = ["Cooker", "Dryer", "Press", "Decanter", "Separator", "Grinder", "Evaporator", "Conveyor", "Pump", "Heat exchanger"];
+    private static readonly string[] ProductNouns = ["Pump", "Valve", "Mixer", "Filter", "Sensor", "Controller", "Conveyor", "Tank", "Compressor", "Heat exchanger"];
     private static readonly string[] ProductCategories = ["Equipment", "Spare parts", "Service", "Upgrades"];
     private static readonly string[] FirstNames = ["Mette", "Lars", "Sofie", "Jonas", "Lucía", "Pablo", "Carmen", "Diego", "Valeria", "Mateo", "Ida", "Emil"];
     private static readonly string[] LastNames = ["Holm", "Krogh", "Vestergaard", "Lind", "García", "Navarro", "Ortega", "Ramírez", "Torres", "Mejía"];
@@ -69,6 +69,7 @@ public static partial class Generator
         foreach (var table in order)
         {
             if (result.ContainsKey(table.Name)) continue;
+            if (table.IsCalculated) { result[table.Name] = []; continue; }
             var random = new Random(options.Seed ^ (int)Fnv(table.Name));
             var isDate = IsDateTable(table);
             var outgoing = model.Relationships.Where(r => r.FromTable.Equals(table.Name, StringComparison.OrdinalIgnoreCase) && r.IsActive).ToList();
@@ -76,6 +77,10 @@ public static partial class Generator
             result[table.Name] = isDate ? DateRows(table, start, end)
                 : isFact ? FactRows(model, table, outgoing, result, options.FactRows, random, start, end)
                 : DimensionRows(model, table, outgoing, result, DimensionSize(table, options.FactRows), random, start, end);
+            // Calculated columns are computed from the other columns, never invented.
+            for (var i = 0; i < table.Columns.Count; i++)
+                if (table.Columns[i].Expression is not null)
+                    foreach (var row in result[table.Name]) row[i] = null;
         }
         return result;
     }

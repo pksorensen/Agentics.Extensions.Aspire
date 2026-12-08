@@ -32,6 +32,9 @@ public sealed class TableDefinition
     public required string Name { get; set; }
     public string? Description { get; set; }
     public bool IsHidden { get; set; }
+    /// <summary>A calculated table (its partition is a DAX expression). Not computed in v1: querying it is an error.</summary>
+    public bool IsCalculated => CalculatedExpression is not null;
+    public string? CalculatedExpression { get; set; }
     public List<ColumnDefinition> Columns { get; } = [];
     public List<MeasureDefinition> Measures { get; } = [];
 
@@ -73,6 +76,19 @@ public sealed class RelationshipDefinition
     public bool IsActive { get; set; } = true;
     /// <summary><c>OneDirection</c> (the default) or <c>BothDirections</c>. Only one direction is evaluated in v1.</summary>
     public string CrossFilteringBehavior { get; set; } = "OneDirection";
+    /// <summary><c>Many</c> (the default) or <c>One</c>.</summary>
+    public string FromCardinality { get; set; } = "Many";
+    /// <summary><c>One</c> (the default) or <c>Many</c>.</summary>
+    public string ToCardinality { get; set; } = "One";
+
+    /// <summary>A relationship whose filters can also flow from the many side to the one side, which v1 does not evaluate.</summary>
+    public bool FiltersBothWays =>
+        CrossFilteringBehavior.Equals("BothDirections", StringComparison.OrdinalIgnoreCase)
+        || FromCardinality.Equals("One", StringComparison.OrdinalIgnoreCase);
+
+    public bool IsManyToMany => ToCardinality.Equals("Many", StringComparison.OrdinalIgnoreCase);
+
+    public string Describe => $"'{FromTable}'[{FromColumn}] → '{ToTable}'[{ToColumn}]";
 }
 
 /// <summary>The tabular data types, named as TMSL and TMDL name them.</summary>

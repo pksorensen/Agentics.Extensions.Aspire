@@ -8,6 +8,9 @@ public interface IModelData
 {
     ModelDefinition Model { get; }
     IReadOnlyList<object?[]> RowsOf(TableDefinition table);
+
+    /// <summary>Why a calculated column has no values, when computing it failed.</summary>
+    string? ColumnError(TableDefinition table, ColumnDefinition column) => null;
 }
 
 /// <summary>
@@ -98,6 +101,22 @@ public sealed partial class DaxEngine
         return results;
     }
 
+    /// <summary>
+    /// A calculated column's values: its expression evaluated once per row of its table, in that row's
+    /// context and no filters, as Power BI does at refresh.
+    /// </summary>
+    public object?[] ComputeColumn(TableDefinition table, ColumnDefinition column)
+    {
+        _clock.Restart();
+        var expr = Parser.ParseExpression(column.Expression ?? throw new ArgumentException("Not a calculated column."));
+        var all = BaseTable(table, Enumerable.Range(0, RowsOf(table).Count));
+        var scope = new Scope { Filters = new FilterContext() };
+        var values = new object?[all.Rows.Count];
+        for (var i = 0; i < values.Length; i++)
+            values[i] = Scalar(expr, scope.PushRow(all, all.Rows[i]));
+        return values;
+    }
+
     /// <summary>Evaluates one scalar expression in an empty filter context (used for model measures in the UI).</summary>
     public object? EvaluateScalar(string expression)
     {
@@ -118,10 +137,14 @@ public sealed partial class DaxEngine
         var table = FindTable(c.Table) ?? throw new DaxException($"Cannot find table '{c.Table}'.");
         var index = table.ColumnIndex(c.Column);
         if (index < 0) throw new DaxException($"Column '{c.Column}' in table '{table.Name}' cannot be found or may not be used in this expression.");
+        if (_data.ColumnError(table, table.Columns[index]) is { } error)
+            throw new DaxException($"The calculated column '{table.Name}'[{table.Columns[index].Name}] has no values because its expression failed: {error}");
         return (table, index);
     }
 
-    private IReadOnlyList<object?[]> RowsOf(TableDefinition t) => _data.RowsOf(t);
+    private IReadOnlyList<object?[]> RowsOf(TableDefinition t) => t.IsCalculated
+        ? throw new DaxException($"'{t.Name}' is a calculated table. This emulator does not compute calculated tables, so it cannot answer queries that use it.")
+        : _data.RowsOf(t);
 
     private IEnumerable<RelationshipDefinition> Outgoing(TableDefinition t) =>
         _model.Relationships.Where(r => r.IsActive && string.Equals(r.FromTable, t.Name, StringComparison.OrdinalIgnoreCase));
@@ -167,10 +190,10 @@ public sealed partial class DaxEngine
 
     private bool IsFiltered(TableDefinition t, FilterContext fc, HashSet<string>? seen = null)
     {
-        if (fc.Rows.ContainsKey(t.Name)) return true;
-        foreach (var key in fc.Columns.Keys) if (key.Table == t.Name) return true;
         seen ??= new(StringComparer.Ordinal);
         if (!seen.Add(t.Name)) return false;
+        if (fc.Rows.ContainsKey(t.Name)) return true;
+        foreach (var key in fc.Columns.Keys) if (key.Table == t.Name) return true;
         foreach (var r in Outgoing(t))
             if (FindTable(r.ToTable) is { } to && IsFiltered(to, fc, seen)) return true;
         return false;
@@ -181,6 +204,13 @@ public sealed partial class DaxEngine
     {
         if (fc.Cache.TryGetValue(t.Name, out var cached)) return cached;
         Tick();
+        // A filter on the many side of a two-way relationship would reach this table in Power BI. This
+        // emulator only filters one way, so rather than answer differently it refuses.
+        foreach (var r in _model.Relationships)
+            if (r.IsActive && r.FiltersBothWays && string.Equals(r.ToTable, t.Name, StringComparison.OrdinalIgnoreCase)
+                && FindTable(r.FromTable) is { } many
+                && IsFiltered(many, fc, new HashSet<string>(StringComparer.Ordinal) { t.Name })) // a filter not coming from t itself
+                throw new DaxException($"The relationship {r.Describe} filters in both directions, and this query filters '{many.Name}'. This emulator evaluates relationships in one direction only (one side to many side), so it cannot answer this query the way Power BI would. Set the relationship to single direction, or filter '{t.Name}' directly.");
         var rows = RowsOf(t);
         IEnumerable<int> visible = Enumerable.Range(0, rows.Count);
 
@@ -299,6 +329,8 @@ public sealed partial class DaxEngine
                 if (idx >= 0) return row.Values[idx];
             }
         }
+        if (FindTable(c.Table) is { } owner && owner.ColumnIndex(c.Column) < 0 && owner.Measures.Any(m => string.Equals(m.Name, c.Column, StringComparison.OrdinalIgnoreCase)))
+            return Measure(c.Column, scope); // 'Sales'[Revenue]: a measure qualified by its table
         var (table, index) = ResolveColumn(c);
         for (var i = scope.RowContexts.Count - 1; i >= 0; i--)
         {

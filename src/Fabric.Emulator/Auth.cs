@@ -7,7 +7,12 @@ using Fabric.Emulator.Data;
 namespace Fabric.Emulator;
 
 /// <summary>Who is calling: a person or an app, from a bearer token or a portal session.</summary>
-public sealed record Caller(string? ObjectId, string? Upn, string? AppId, string Name, bool Anonymous = false)
+/// <remarks>
+/// A person's delegated token also carries <c>appid</c> — the client app they signed in through — so an app
+/// member is matched by client id only when the caller is the app itself (<see cref="IsApp"/>). Otherwise every
+/// user of the KPI app would inherit the app's own role.
+/// </remarks>
+public sealed record Caller(string? ObjectId, string? Upn, string? AppId, string Name, bool Anonymous = false, bool IsApp = false)
 {
     public static readonly Caller Open = new(null, null, null, "Anyone", Anonymous: true);
 
@@ -22,7 +27,7 @@ public sealed record Caller(string? ObjectId, string? Upn, string? AppId, string
         {
             var match = (m.ObjectId is not null && string.Equals(m.ObjectId, ObjectId, StringComparison.OrdinalIgnoreCase))
                 || (Upn is not null && string.Equals(m.Principal, Upn, StringComparison.OrdinalIgnoreCase))
-                || (AppId is not null && string.Equals(m.Principal, AppId, StringComparison.OrdinalIgnoreCase));
+                || (IsApp && AppId is not null && string.Equals(m.Principal, AppId, StringComparison.OrdinalIgnoreCase));
             if (match && Roles.Rank(m.Role) > Roles.Rank(best)) best = Roles.Normalize(m.Role);
         }
         return best;
@@ -91,7 +96,8 @@ public sealed class TokenValidator(EmulatorConfig config, IHttpClientFactory cli
             (string?)claims["oid"] ?? (string?)claims["sub"],
             isApp ? null : upn,
             appId,
-            (string?)claims["name"] ?? upn ?? appId ?? "unknown"), null);
+            (string?)claims["name"] ?? upn ?? appId ?? "unknown",
+            IsApp: isApp), null);
     }
 
     private async Task<RSA?> KeyAsync(string kid)

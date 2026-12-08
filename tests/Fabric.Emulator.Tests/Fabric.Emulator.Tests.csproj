@@ -15,6 +15,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Fabric.Emulator/Fabric.Emulator.csproj" />
+    <ProjectReference Include="../../src/Aspire.Hosting.MicrosoftTenant/Aspire.Hosting.MicrosoftTenant.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />

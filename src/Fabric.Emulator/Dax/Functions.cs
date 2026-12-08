@@ -352,6 +352,8 @@ public sealed partial class DaxEngine
                 {
                     if (FindTable(rel.ToTable) is not { } to || !seen.Add(to.Name)) continue;
                     var fk = RowsOf(t)[r][t.ColumnIndex(rel.FromColumn)];
+                    if (rel.IsManyToMany)
+                        throw new DaxException($"RELATED cannot follow the many-to-many relationship {rel.Describe}.");
                     if (fk is null || !KeyIndex(to, to.ColumnIndex(rel.ToColumn)).TryGetValue(fk, out var toRow))
                     {
                         if (to.Name == target.Name) return null;

@@ -1,0 +1,233 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json.Nodes;
+using Aspire.Hosting;
+using Aspire.Hosting.ApplicationModel;
+using Aspire.Hosting.MicrosoftTenant;
+using Aspire.Hosting.MicrosoftTenant.Emulator;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Fabric.Emulator.Tests;
+
+/// <summary>
+/// Real tokens from the tenant emulator — a person's code flow, an app's client credentials and a managed
+/// identity — against the Fabric emulator with that tenant attached. Each must map to the workspace member
+/// it was seeded as: 401 without a token, 403 for someone who is not a member, and the role decides writes.
+/// </summary>
+public sealed class AuthTests : IAsyncLifetime
+{
+    private const string TenantId = "11111111-2222-4333-8444-555555555555";
+    private const string PowerBi = "https://analysis.windows.net/powerbi/api";
+    private const string AppId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    private const string OtherAppId = "abababab-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    private const string Secret = "local-only-secret";
+    private const string WorkspaceId = "33333333-3333-4333-8333-333333333333";
+    private const string MiClientId = "cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    private const string MiObjectId = "dddddddd-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+
+    private TestServer _tenant = null!;
+    private WebApplicationFactory<Program> _fabric = null!;
+    private MicrosoftTenantManagedIdentity _identity = null!;
+
+    public async ValueTask InitializeAsync()
+    {
+        var tenant = DistributedApplication.CreateBuilder()
+            .AddMicrosoftTenant("tangkraft.test", TenantId)
+            .AddAppRegistration("KPI app", AppId, Secret)
+            .AddAppRegistration("Stranger app", OtherAppId, Secret)
+            .AddUser("anne.holm@tangkraft.test", "Anne Holm")
+            .AddUser("bo.berg@tangkraft.test", "Bo Berg")
+            .AddUser("carl.dahl@tangkraft.test", "Carl Dahl")
+            .AddApiRegistration("Power BI Service", "00000009-0000-0000-c000-000000000000", PowerBi, ["Tenant.Read.All"],
+                assignmentRequired: false, appIdUriAudience: true);
+        _identity = tenant.AddManagedIdentity("kpi", MiClientId, MiObjectId);
+        _tenant = await StartTenantAsync(tenant);
+
+        var config = new JsonObject
+        {
+            ["workspaces"] = new JsonArray(new JsonObject
+            {
+                ["id"] = WorkspaceId,
+                ["name"] = "Sales Analytics",
+                ["members"] = new JsonArray(
+                    Member("anne.holm@tangkraft.test", MicrosoftTenantState.ObjectIdFor("anne.holm@tangkraft.test"), "Admin", "User"),
+                    Member("bo.berg@tangkraft.test", MicrosoftTenantState.ObjectIdFor("bo.berg@tangkraft.test"), "Viewer", "User"),
+                    Member(AppId, null, "Member", "App"),
+                    Member(MiClientId, MiObjectId, "Viewer", "App")),
+            }),
+        };
+        var tenantHandler = _tenant.CreateHandler();
+        _fabric = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
+        {
+            b.UseSetting("FABRIC_EMULATOR_JSON", config.ToJsonString());
+            b.UseSetting("FABRIC_EMULATOR_TENANT_AUTHORITY", $"http://localhost/{TenantId}");
+            b.ConfigureServices(s => s.AddHttpClient(TokenValidator.ClientName).ConfigurePrimaryHttpMessageHandler(() => tenantHandler));
+        });
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _fabric.DisposeAsync();
+        _tenant.Dispose();
+    }
+
+    private static JsonObject Member(string principal, string? oid, string role, string kind) =>
+        new() { ["principal"] = principal, ["objectId"] = oid, ["role"] = role, ["kind"] = kind };
+
+    [Fact]
+    public async Task Without_a_token_the_api_answers_401_with_a_bearer_challenge()
+    {
+        var response = await _fabric.CreateClient().GetAsync("/v1.0/myorg/groups");
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.NotNull(response.Headers.WwwAuthenticate.FirstOrDefault());
+        var body = JsonNode.Parse(await response.Content.ReadAsStringAsync())!;
+        Assert.NotNull((string?)body["error"]?["code"]);
+    }
+
+    [Fact]
+    public async Task A_token_for_another_audience_is_refused()
+    {
+        var token = await ClientCredentialsAsync(AppId, "https://graph.microsoft.com/.default", expectJwt: false);
+        var response = await Client(token).GetAsync("/v1.0/myorg/groups");
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task A_person_who_is_not_a_member_sees_no_workspaces_and_gets_403_on_the_workspace()
+    {
+        var client = Client(await UserTokenAsync("carl.dahl@tangkraft.test"));
+        var groups = await client.GetFromJsonAsync<JsonObject>("/v1.0/myorg/groups");
+        Assert.Empty(groups!["value"]!.AsArray());
+        var response = await client.GetAsync($"/v1.0/myorg/groups/{WorkspaceId}/datasets");
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task An_app_that_is_not_a_member_gets_403()
+    {
+        var client = Client(await ClientCredentialsAsync(OtherAppId, PowerBi + "/.default"));
+        var response = await client.GetAsync($"/v1.0/myorg/groups/{WorkspaceId}/datasets");
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Each_kind_of_token_maps_to_its_seeded_member_and_role()
+    {
+        var admin = Client(await UserTokenAsync("anne.holm@tangkraft.test"));
+        var viewer = Client(await UserTokenAsync("bo.berg@tangkraft.test"));
+        var app = Client(await ClientCredentialsAsync(AppId, PowerBi + "/.default"));
+        var mi = Client(await ManagedIdentityTokenAsync());
+
+        // The Admin creates a push dataset; the Member app writes rows; Viewers only read.
+        var created = await admin.PostAsJsonAsync($"/v1.0/myorg/groups/{WorkspaceId}/datasets", new
+        {
+            name = "Orders",
+            tables = new[] { new { name = "Orders", columns = new[] { new { name = "Amount", dataType = "Double" } } } },
+        });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var datasetId = (string)JsonNode.Parse(await created.Content.ReadAsStringAsync())!["id"]!;
+        var rowsUrl = $"/v1.0/myorg/groups/{WorkspaceId}/datasets/{datasetId}/tables/Orders/rows";
+        var rows = new { rows = new[] { new { Amount = 10.0 }, new { Amount = 32.5 } } };
+
+        Assert.Equal(HttpStatusCode.OK, (await app.PostAsJsonAsync(rowsUrl, rows)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await viewer.PostAsJsonAsync(rowsUrl, rows)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await mi.PostAsJsonAsync(rowsUrl, rows)).StatusCode);
+
+        foreach (var reader in new[] { viewer, mi, app, admin })
+        {
+            var response = await reader.PostAsJsonAsync($"/v1.0/myorg/groups/{WorkspaceId}/datasets/{datasetId}/executeQueries",
+                new { queries = new[] { new { query = "EVALUATE ROW(\"total\", SUM(Orders[Amount]))" } } });
+            var body = await response.Content.ReadAsStringAsync();
+            Assert.True(response.IsSuccessStatusCode, body);
+            var row = JsonNode.Parse(body)!["results"]![0]!["tables"]![0]!["rows"]![0]!;
+            Assert.Equal(42.5, (double)row["[total]"]!);
+        }
+    }
+
+    // ------------------------------------------------------------------
+
+    private HttpClient Client(string token)
+    {
+        var client = _fabric.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return client;
+    }
+
+    private async Task<string> UserTokenAsync(string email)
+    {
+        var client = _tenant.CreateClient();
+        var authorize = $"/{TenantId}/oauth2/v2.0/authorize?client_id={AppId}&response_type=code"
+            + $"&redirect_uri={Uri.EscapeDataString("http://localhost/cb")}"
+            + $"&scope={Uri.EscapeDataString($"openid {PowerBi}/Dataset.Read.All")}";
+        var submit = await client.PostAsync(authorize, new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["subject"] = MicrosoftTenantState.ObjectIdFor(email),
+        }));
+        var location = submit.Headers.Location?.ToString() ?? throw new InvalidOperationException("No redirect from authorize.");
+        var code = location.Split("code=")[1].Split('&')[0];
+        return await TokenAsync(new()
+        {
+            ["grant_type"] = "authorization_code",
+            ["client_id"] = AppId,
+            ["client_secret"] = Secret,
+            ["code"] = Uri.UnescapeDataString(code),
+            ["redirect_uri"] = "http://localhost/cb",
+        });
+    }
+
+    private async Task<string> ClientCredentialsAsync(string clientId, string scope, bool expectJwt = true)
+    {
+        var token = await TokenAsync(new()
+        {
+            ["grant_type"] = "client_credentials",
+            ["client_id"] = clientId,
+            ["client_secret"] = Secret,
+            ["scope"] = scope,
+        });
+        Assert.Equal(expectJwt, token.Contains('.'));
+        return token;
+    }
+
+    private async Task<string> ManagedIdentityTokenAsync()
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"/msi/token?resource={Uri.EscapeDataString(PowerBi)}&api-version=2019-08-01");
+        request.Headers.Add("X-IDENTITY-HEADER", _identity.IdentityHeader);
+        var response = await _tenant.CreateClient().SendAsync(request);
+        var body = JsonNode.Parse(await response.Content.ReadAsStringAsync())!;
+        Assert.True(response.IsSuccessStatusCode, body.ToJsonString());
+        return (string)body["access_token"]!;
+    }
+
+    private async Task<string> TokenAsync(Dictionary<string, string> form)
+    {
+        var response = await _tenant.CreateClient().PostAsync($"/{TenantId}/oauth2/v2.0/token", new FormUrlEncodedContent(form));
+        var body = JsonNode.Parse(await response.Content.ReadAsStringAsync())!;
+        Assert.True(response.IsSuccessStatusCode, body.ToJsonString());
+        return (string)body["access_token"]!;
+    }
+
+    private static async Task<TestServer> StartTenantAsync(IResourceBuilder<MicrosoftTenantResource> tenant)
+    {
+        var context = new EnvironmentCallbackContext(new DistributedApplicationExecutionContext(DistributedApplicationOperation.Run));
+        foreach (var callback in tenant.Resource.Annotations.OfType<EnvironmentCallbackAnnotation>())
+            await callback.Callback(context);
+        var environment = new Dictionary<string, string?>();
+        foreach (var (key, value) in context.EnvironmentVariables)
+            environment[key] = value switch { string s => s, IValueProvider p => await p.GetValueAsync(), _ => value?.ToString() };
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Configuration.AddInMemoryCollection(environment);
+        builder.Services.AddMicrosoftTenantEmulator(builder.Configuration);
+        var app = builder.Build();
+        app.MapMicrosoftTenantEmulator();
+        await app.StartAsync();
+        return app.GetTestServer();
+    }
+}
