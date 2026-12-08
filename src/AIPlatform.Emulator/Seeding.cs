@@ -34,6 +34,18 @@ internal static class Seeding
                     store.Doc.Projects.Add(project);
                     changed = true;
                 }
+                // Attributes and data grants (P§8.2): filled when missing, so a state from before they existed gets them.
+                if (project.Attributes is null && seed.Attributes is { Count: > 0 } attributes)
+                {
+                    project.Attributes = Domain.CleanAttributes(attributes);
+                    changed = true;
+                }
+                foreach (var product in seed.DataProducts ?? [])
+                    if (!store.Doc.DataGrants.Any(g => g.Project == project.Id && g.DataProduct == product))
+                    {
+                        store.Doc.DataGrants.Add(new DataGrantRecord { Project = project.Id, DataProduct = product, GrantedAt = DateTimeOffset.UtcNow, GrantedBy = "seed" });
+                        changed = true;
+                    }
                 // Opt-in repo (P§8.2): marked pending here, made by the git reconcile loop.
                 if (seed.Repo && config.Git.Enabled && project.Repo is null)
                 {
@@ -68,6 +80,23 @@ internal static class Seeding
                         changed = true;
                     }
                 }
+            }
+            // Seed activity: once into a fresh state, dated relative to that first start (P§4.9).
+            if (!store.Doc.SeedActivityWritten && config.SeedActivity.Count > 0)
+            {
+                var now = DateTimeOffset.UtcNow;
+                foreach (var line in config.SeedActivity.OrderByDescending(a => a.HoursAgo))
+                    store.AppendActivity(new ActivityRecord
+                    {
+                        At = now.AddHours(-Math.Max(0, line.HoursAgo)),
+                        Actor = line.Actor ?? config.Platform.Operator,
+                        Kind = "seed",
+                        Project = string.IsNullOrWhiteSpace(line.Project) ? null : line.Project,
+                        Text = line.Text,
+                        Link = line.Link,
+                    });
+                store.Doc.SeedActivityWritten = true;
+                changed = true;
             }
             if (changed) store.Save();
         }

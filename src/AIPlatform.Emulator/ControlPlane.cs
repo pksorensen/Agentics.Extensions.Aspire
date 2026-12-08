@@ -121,7 +121,15 @@ internal static class ControlPlane
             ["kind"] = "person",
             ["scopes"] = new JsonArray(caller.AbstractScopes.Select(s => (JsonNode)s).ToArray()),
             ["projects"] = projects,
-        });
+        }.WithProfile(config, caller.Username));
+    }
+
+    /// <summary><c>extensions["agentics.profile"]</c> on /me when the directory has the person (P§4.7).</summary>
+    private static JsonObject WithProfile(this JsonObject body, EmulatorConfig config, string username)
+    {
+        if (Domain.Profile(config, username) is { } profile)
+            body["extensions"] = new JsonObject { ["agentics.profile"] = profile };
+        return body;
     }
 
     // ---- §8.3 /models ----
@@ -194,13 +202,10 @@ internal static class ControlPlane
 
     /// <summary>§5.3 vendor member on project reads: <c>extensions["agentics.project"]</c> (P§4.6). Only
     /// written when a feature that fills it is wired, so a plain platform's projects are unchanged.</summary>
-    private static JsonObject WithProjectExtensions(this JsonObject body, EmulatorConfig config, ProjectRecord p)
+    private static JsonObject WithProjectExtensions(this JsonObject body, EmulatorConfig config, ProjectRecord p, bool full = true)
     {
-        if (!config.Git.Enabled) return body;
-        body["extensions"] = new JsonObject
-        {
-            ["agentics.project"] = new JsonObject { ["repo"] = GitEndpoints.RepoMember(config, p) },
-        };
+        if (!Domain.Wired(config) && p.Attributes is null) return body;
+        body["extensions"] = new JsonObject { ["agentics.project"] = Domain.ProjectMember(config, p, full) };
         return body;
     }
 
@@ -212,7 +217,7 @@ internal static class ControlPlane
         var list = new JsonArray();
         lock (store.Gate)
             foreach (var p in store.Doc.Projects.Where(p => Membership(p, caller) is not null).OrderBy(p => p.Id, StringComparer.Ordinal))
-                list.Add(new JsonObject { ["id"] = p.Id, ["displayName"] = p.DisplayName, ["tier"] = p.Tier }.WithProjectExtensions(config, p));
+                list.Add(new JsonObject { ["id"] = p.Id, ["displayName"] = p.DisplayName, ["tier"] = p.Tier }.WithProjectExtensions(config, p, full: false));
         return Json(new JsonObject { ["projects"] = list });
     }
 
@@ -242,6 +247,10 @@ internal static class ControlPlane
         if (!Ids.IsId(id)) return Problem.Invalid(context, $"'{id}' is not a valid project id (spec §5.4).");
         var tier = Grants.Str(body["tier"]) ?? config.DefaultTier;
         if (!config.Tiers.ContainsKey(tier)) return Problem.Invalid(context, $"Unknown tier '{tier}'. Tiers: {string.Join(", ", config.Tiers.Keys)}.");
+        // P§4.6: the vendor member is optional and never required (§5.3); members must be people who can sign in.
+        var agentics = body["extensions"]?["agentics.project"] as JsonObject;
+        if (Domain.UnknownMember(config, agentics) is { } stranger)
+            return Problem.Of(context, 422, "unknown_user", $"No one called '{stranger}' can sign in to this platform.");
         lock (store.Gate)
         {
             if (store.Project(id!) is not null) return Problem.Of(context, 409, "conflict", $"A project '{id}' already exists.");
@@ -253,6 +262,8 @@ internal static class ControlPlane
             // P§4.2: every created project gets a repo when git is wired; pending until the host made it.
             if (config.Git.Enabled) project.Repo = new RepoRecord { State = "pending", UpdatedAt = DateTimeOffset.UtcNow };
             store.Doc.Projects.Add(project);
+            Domain.Record(store, caller.Name, "project.created", id, $"{caller.Name} created {displayName}.");
+            Domain.ApplyOnCreate(config, store, project, agentics, caller);
             store.Save();
         }
         // Best effort, outside the lock: a git host that is down leaves the repo pending for the reconcile loop.

@@ -18,6 +18,17 @@ public sealed class LimitWindows(PlatformStore store)
             (_, old) => old.Month == month ? (month, old.Tokens + tokens) : (month, tokens));
     }
 
+    /// <summary>Tokens and requests in the registration's current 60 s window (P§4.9 <c>limits</c>).</summary>
+    public (long Tokens, long Requests) Window(string registration, DateTimeOffset now)
+    {
+        if (!_minute.TryGetValue(registration, out var list)) return (0, 0);
+        lock (list)
+        {
+            var live = list.Where(e => e.At > now.AddSeconds(-60)).ToList();
+            return (live.Sum(e => e.Tokens), live.Count);
+        }
+    }
+
     /// <summary>The limit that is already reached, with seconds until it clears, or null.</summary>
     public (string Limit, int RetryAfter)? Exceeded(string registration, Limits limits, DateTimeOffset now)
     {
@@ -57,7 +68,7 @@ public sealed class LimitWindows(PlatformStore store)
 }
 
 /// <summary><c>GET /api/v1/usage</c> (spec §14.2) from the platform's own ledger (contracts C§3.8).</summary>
-internal static class Usage
+internal static partial class Usage
 {
     private static readonly string[] Dimensions = ["project", "app", "stage", "developer", "platformModel", "day"];
 
@@ -93,8 +104,8 @@ internal static class Usage
         string? app = q["app"], stage = q["stage"], developer = q["developer"];
 
         // Others' per-person rows are folded into developer: null for non-admins (spec §14.2, §18).
-        var rows = store.UsageSnapshot()
-            .Where(u => u.Ts >= from && u.Ts < to)
+        var config = context.RequestServices.GetRequiredService<EmulatorConfig>();
+        var rows = Records(config, store, from, to, now)
             .Where(u => project is null || u.Project == project)
             .Select(u => caller.IsAdmin || string.Equals(u.Developer, caller.Username, StringComparison.OrdinalIgnoreCase)
                 ? u : new UsageRecord
@@ -132,6 +143,11 @@ internal static class Usage
         };
         return Results.Content(body.ToJsonString(Wire.Options), "application/json");
     }
+
+    /// <summary>The ledger plus <c>seedUsage</c> generated for the window. Seeded rows exist only here:
+    /// never in <c>usage.jsonl</c>, the store's snapshot, or <see cref="LimitWindows"/> (P§4.9).</summary>
+    internal static IEnumerable<UsageRecord> Records(EmulatorConfig config, PlatformStore store, DateTimeOffset from, DateTimeOffset to, DateTimeOffset now) =>
+        store.UsageSnapshot().Concat(SeededUsage.Generate(config, now)).Where(u => u.Ts >= from && u.Ts < to);
 
     private static string? Dim(UsageRecord u, string dim) => dim switch
     {

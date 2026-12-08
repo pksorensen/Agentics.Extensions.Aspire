@@ -18,6 +18,33 @@ public sealed class ProjectRecord
     public RepoRecord? Repo { get; set; }
     /// <summary>DEMO → PROD bookkeeping (port contract P§4.3); null until something happened.</summary>
     public PipelineRecord? Pipeline { get; set; }
+    /// <summary><c>extensions["agentics.project"]</c> as stored (P§4.6): department, purpose, riskLevel,
+    /// humanApproval, status, blueprintId, initiativeId, suggestedPrompt, and anything else a client sent.</summary>
+    public JsonObject? Attributes { get; set; }
+}
+
+/// <summary>A project may read a data product (P§4.8): from seed or an approved access request.</summary>
+public sealed class DataGrantRecord
+{
+    public string Project { get; set; } = "";
+    public string DataProduct { get; set; } = "";
+    public DateTimeOffset GrantedAt { get; set; }
+    public string? GrantedBy { get; set; }
+}
+
+public sealed class AccessRequestRecord
+{
+    public string Id { get; set; } = "";
+    public string DataProduct { get; set; } = "";
+    public string? Project { get; set; }
+    public string Username { get; set; } = "";
+    public string? Reason { get; set; }
+    /// <summary><c>pending</c>, <c>approved</c> or <c>denied</c>.</summary>
+    public string Status { get; set; } = "pending";
+    public DateTimeOffset CreatedAt { get; set; }
+    public string? DecidedBy { get; set; }
+    public DateTimeOffset? DecidedAt { get; set; }
+    public string? Note { get; set; }
 }
 
 /// <summary>What the platform remembers about a project's pipeline. DEMO itself is always the newest
@@ -160,6 +187,10 @@ public sealed class StateDocument
     public List<CredentialRecord> Credentials { get; set; } = [];
     public List<RefreshTokenRecord> RefreshTokens { get; set; } = [];
     public Dictionary<string, JsonArray> Deployers { get; set; } = [];
+    public List<DataGrantRecord> DataGrants { get; set; } = [];
+    public List<AccessRequestRecord> AccessRequests { get; set; } = [];
+    /// <summary>Set once <c>seedActivity</c> was written, so it is written into a fresh state only once.</summary>
+    public bool SeedActivityWritten { get; set; }
 }
 
 public sealed class UsageRecord
@@ -303,7 +334,7 @@ public sealed class PlatformStore
 
     // ---- activity ----
 
-    /// <summary>Appends one activity line. The reader (<c>GET /x/agentics/activity</c>) is V4.</summary>
+    /// <summary>Appends one activity line (read by <c>GET /x/agentics/activity</c>).</summary>
     public void AppendActivity(ActivityRecord record)
     {
         if (string.IsNullOrEmpty(record.Id)) record.Id = "act_" + Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant();

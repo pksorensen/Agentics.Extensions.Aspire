@@ -22,10 +22,11 @@ internal static class AgenticsExtensions
                 }).ToArray()),
             }, Wire.Options)
             : Results.NotFound());
-        x.MapGet("/portal/summary", Summary);
+        x.MapGet("/portal/summary", (Delegate)Summary);
         GitEndpoints.Map(x);
         PipelineEndpoints.Map(x);
         McpProxy.Map(x);
+        Domain.Map(x);
     }
 
     /// <summary>Headless stand-in for the person approving a device code: the same effect as the picker form.</summary>
@@ -79,14 +80,30 @@ internal static class AgenticsExtensions
         };
     }
 
-    /// <summary>One call for the portal's first paint: a convenience aggregation of §8.2, §8.4, §8.7 and §14.2.</summary>
-    private static IResult Summary(HttpContext context)
+    /// <summary>One call for the portal's first paint: a convenience aggregation of §8.2, §8.4, §8.7 and §14.2,
+    /// plus per project its attributes, repo, pipeline and 30-day usage, and the caller's profile (P§4.11).</summary>
+    private static async Task<IResult> Summary(HttpContext context)
     {
         var (caller, error) = ControlPlane.Authenticate(context);
         if (caller is null) return error!;
         var config = context.RequestServices.GetRequiredService<EmulatorConfig>();
         var store = context.RequestServices.GetRequiredService<PlatformStore>();
-        var monthStart = Time.MonthStart(DateTimeOffset.UtcNow);
+        var pipelines = context.RequestServices.GetRequiredService<Pipelines>();
+        var now = DateTimeOffset.UtcNow;
+        var monthStart = Time.MonthStart(now);
+        var thirtyDays = new DateTimeOffset(now.UtcDateTime.Date, TimeSpan.Zero).AddDays(-29);
+        var domain = Domain.Wired(config);
+
+        // Pipelines are a git read: only for projects with a repo, in parallel, outside the lock.
+        List<string> withRepo;
+        lock (store.Gate)
+            withRepo = config.Git.Enabled
+                ? store.Doc.Projects.Where(p => p.Repo is not null && ControlPlane.Membership(p, caller) is not null).Select(p => p.Id).ToList()
+                : [];
+        var reads = await Task.WhenAll(withRepo.Select(async id => (Id: id, Read: await pipelines.CommitsAsync(id, Pipelines.CommitLimit, context.RequestAborted))));
+        var commitsById = reads.ToDictionary(r => r.Id, r => r.Read, StringComparer.Ordinal);
+
+        var usage = Usage.Records(config, store, thirtyDays < monthStart ? thirtyDays : monthStart, now.AddDays(1), now).ToList();
         var projects = new JsonArray();
         var visible = new HashSet<string>(StringComparer.Ordinal);
         lock (store.Gate)
@@ -103,13 +120,45 @@ internal static class AgenticsExtensions
                         stages[reg.Stage] = Grants.Render(config, reg);
                     apps.Add(new JsonObject { ["id"] = a.Id, ["displayName"] = a.DisplayName, ["stages"] = stages });
                 }
-                projects.Add(new JsonObject
+                var item = new JsonObject
                 {
                     ["id"] = p.Id, ["displayName"] = p.DisplayName, ["tier"] = p.Tier, ["membership"] = membership, ["apps"] = apps,
-                });
+                };
+                if (domain || p.Attributes is not null)
+                {
+                    item["attributes"] = Domain.ProjectMember(config, p, full: true);
+                    item["repo"] = config.Git.Enabled && p.Repo is not null
+                        ? new JsonObject { ["remote"] = $"{config.PublicUrl}/x/agentics/git/{p.Id}.git" } : null;
+                    JsonObject? pipeline = null;
+                    if (commitsById.TryGetValue(p.Id, out var read))
+                    {
+                        var view = pipelines.View(p, read.Commits, read.Ok, now);
+                        pipeline = new JsonObject
+                        {
+                            ["demoState"] = view["environments"]!["demo"]!["state"]!.DeepClone(),
+                            ["prodCommit"] = view["environments"]!["prod"]!["commit"]?.DeepClone(),
+                            ["pendingChanges"] = view["pendingChanges"]!.DeepClone(),
+                        };
+                    }
+                    item["pipeline"] = pipeline;
+                    var mine = usage.Where(u => u.Project == p.Id && u.Ts >= thirtyDays).ToList();
+                    item["usage30d"] = new JsonObject
+                    {
+                        ["requests"] = mine.Sum(u => u.Requests),
+                        ["inputTokens"] = mine.Sum(u => u.InputTokens),
+                        ["outputTokens"] = mine.Sum(u => u.OutputTokens),
+                    };
+                    if (config.SeedProjects.FirstOrDefault(s => s.Id == p.Id)?.Display is { } display)
+                        item["display"] = new JsonObject
+                        {
+                            ["liveTokensPerMinute"] = display.LiveTokensPerMinute,
+                            ["lastActiveAt"] = display.LastActiveHoursAgo is { } h ? Time.Iso(now.AddHours(-h)) : null,
+                        };
+                }
+                projects.Add(item);
             }
         }
-        var rows = store.UsageSnapshot()
+        var rows = usage
             .Where(u => u.Ts >= monthStart && visible.Contains(u.Project))
             .GroupBy(u => u.Project)
             .OrderBy(g => g.Key, StringComparer.Ordinal)
@@ -128,6 +177,7 @@ internal static class AgenticsExtensions
             ["subject"] = caller.Subject, ["issuer"] = config.Issuer, ["name"] = caller.Name, ["username"] = caller.Username,
             ["kind"] = "person", ["scopes"] = new JsonArray(caller.AbstractScopes.Select(s => (JsonNode)s).ToArray()),
         };
+        if (Domain.Profile(config, caller.Username) is { } profile) me["profile"] = profile;
         var body = new JsonObject
         {
             ["me"] = me,
@@ -147,9 +197,20 @@ internal sealed class Cors(RequestDelegate next, EmulatorConfig config)
     private static bool Covered(PathString path) =>
         path.Equals("/.well-known/ai-platform") || path.StartsWithSegments("/api/v1")
         || path.Equals("/idp/token") || path.Equals("/idp/jwks") || path.Equals("/idp/.well-known/openid-configuration")
-        || path.Equals("/x/agentics/portal/summary")
-        // Project metadata extensions (P§3). Git smart HTTP (/x/agentics/git) is never covered.
-        || (path.StartsWithSegments("/x/agentics/projects") && !(path.Value ?? "").EndsWith("/pipeline.json", StringComparison.Ordinal));
+        || ExtensionCovered(path);
+
+    /// <summary>P§3: everything under <c>/x/agentics</c> except the paths no browser portal calls: the demo
+    /// hooks, MCP, git smart HTTP, webhooks, setup scripts, <c>pipeline.json</c> and data snapshots.</summary>
+    internal static bool ExtensionCovered(PathString path)
+    {
+        if (!path.StartsWithSegments("/x/agentics", out var rest)) return false;
+        foreach (var excluded in new[] { "/demo", "/mcp", "/git", "/hooks", "/setup" })
+            if (rest.StartsWithSegments(excluded)) return false;
+        var value = rest.Value ?? "";
+        if (value.StartsWith("/projects/", StringComparison.Ordinal) && value.EndsWith("/pipeline.json", StringComparison.Ordinal)) return false;
+        if (value.StartsWith("/data-products/", StringComparison.Ordinal) && value.Contains("/snapshot.", StringComparison.Ordinal)) return false;
+        return true;
+    }
 
     public async Task Invoke(HttpContext context)
     {

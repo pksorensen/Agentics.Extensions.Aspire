@@ -29,6 +29,9 @@ internal static class Problem
         ["git_unavailable"] = "Git host unavailable",
         ["forbidden"] = "Forbidden",
         ["upstream_unavailable"] = "Upstream unavailable",
+        ["unknown_user"] = "Unknown user",
+        ["owner_cannot_be_removed"] = "Owner cannot be removed",
+        ["access_required"] = "Access required",
     };
 
     public static IResult Of(HttpContext context, int status, string code, string? detail = null,

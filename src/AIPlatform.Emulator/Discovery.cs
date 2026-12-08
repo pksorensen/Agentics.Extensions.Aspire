@@ -41,6 +41,14 @@ internal static class Discovery
             if (c.Git.HookEnabled) extensionEndpoints.Add("hooks/git");
         }
         if (McpProxy.Describe(c) is not null) extensionEndpoints.Add("mcp");
+        // Domain extensions (P§4.6-P§4.9): always served; the catalogue only when configured.
+        foreach (var e in new[] { "projects/{p}/attributes", "projects/{p}/members/{username}", "directory" })
+            extensionEndpoints.Add(e);
+        if (c.Catalogue is not null)
+            foreach (var e in new[] { "blueprints", "initiatives", "data-products", "data-products/{id}/snapshot", "access-requests" })
+                extensionEndpoints.Add(e);
+        foreach (var e in new[] { "activity", "usage", "limits" })
+            extensionEndpoints.Add(e);
 
         var agentics = new JsonObject
         {

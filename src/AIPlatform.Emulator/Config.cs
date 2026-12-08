@@ -52,6 +52,18 @@ public sealed class EmulatorConfig
     /// when the first upstream is a Foundry emulator, which is where the server lives.</summary>
     public McpConfig Mcp { get; set; } = new();
 
+    /// <summary>Departments for project attributes, the directory and usage by department (P§4.7, P§8.2).</summary>
+    public List<DepartmentConfig> Departments { get; set; } = [];
+
+    /// <summary>Blueprints, initiatives, data products and rules (P§4.8). Null: no catalogue endpoints.</summary>
+    public CatalogueConfig? Catalogue { get; set; }
+
+    /// <summary>Activity lines written once into a fresh state, dated relative to the first start (P§4.9).</summary>
+    public List<SeedActivityConfig> SeedActivity { get; set; } = [];
+
+    public DepartmentConfig? FindDepartment(string? key) =>
+        key is null ? null : Departments.FirstOrDefault(d => string.Equals(d.Key, key, StringComparison.OrdinalIgnoreCase));
+
     /// <summary>The upstream that serves MCP: the first one, when it is a Foundry emulator with an address.</summary>
     public UpstreamConfig? McpUpstream =>
         Upstreams.FirstOrDefault() is { } u && u.Kind == "foundry-emulator" && !string.IsNullOrWhiteSpace(u.BaseUrl) ? u : null;
@@ -293,6 +305,12 @@ public sealed class UserConfig
     public string Username { get; set; } = "";
     public string Name { get; set; } = "";
     public bool Admin { get; set; }
+    /// <summary>Directory profile (P§4.7): a department key, a job title and a site. All optional.</summary>
+    public string? Department { get; set; }
+    public string? JobTitle { get; set; }
+    public string? Site { get; set; }
+
+    public bool HasProfile => Department is not null || JobTitle is not null || Site is not null;
 }
 
 public sealed class ClientConfig
@@ -385,6 +403,14 @@ public sealed class SeedProjectConfig
     public List<SeedAppConfig>? Apps { get; set; }
     /// <summary>Opt in to a git repo for this seeded project (port contract P§8.2). Default: none.</summary>
     public bool Repo { get; set; }
+    /// <summary><c>extensions["agentics.project"]</c> without members (P§4.6), applied when the project has none yet.</summary>
+    public JsonObject? Attributes { get; set; }
+    /// <summary>Data products granted to this project from the start (P§8.2).</summary>
+    public List<string>? DataProducts { get; set; }
+    /// <summary>Display-only load (O-10): never touches enforcement.</summary>
+    public SeedDisplayConfig? Display { get; set; }
+    /// <summary>Usage generated deterministically at read time, never written to the ledger (P§4.9).</summary>
+    public List<SeedUsageConfig>? SeedUsage { get; set; }
 }
 
 public sealed class SeedAppConfig
