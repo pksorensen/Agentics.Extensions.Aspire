@@ -16,10 +16,28 @@
     <PackageReference Include="Aspire.Hosting.AppHost" Version="17.0.1" />
     <PackageReference Include="Aspire.Hosting.Dotnet" Version="17.0.1" />
   </ItemGroup>
-  <ItemGroup>
+  <!--
+    Inside the Agentics.Extensions.Aspire checkout the kit is taken from source. Copied anywhere
+    else (the way a new demo starts), the same AppHost takes the released NuGet packages, and the
+    emulators come as images from ghcr.io/pksorensen at the same version.
+  -->
+  <PropertyGroup>
+    <AgenticsKitSource Condition="'$(AgenticsKitSource)' == '' and Exists('$(MSBuildThisFileDirectory)../../../src/Aspire.Hosting.AI/Aspire.Hosting.AI.csproj')">$(MSBuildThisFileDirectory)../../../</AgenticsKitSource>
+    <AgenticsKitVersion Condition="'$(AgenticsKitVersion)' == ''">0.3.0</AgenticsKitVersion><!-- x-release-please-version -->
+  </PropertyGroup>
+  <ItemGroup Condition="'$(AgenticsKitSource)' != ''">
     <!-- Libraries the AppHost calls, not services it runs. -->
-    <ProjectReference Include="../../../src/Aspire.Hosting.AI/Aspire.Hosting.AI.csproj" IsAspireProjectResource="false" />
-    <ProjectReference Include="../../../src/Aspire.Hosting.Foundry/Aspire.Hosting.Foundry.csproj" IsAspireProjectResource="false" />
-    <ProjectReference Include="../../../src/Aspire.Hosting.MicrosoftTenant/Aspire.Hosting.MicrosoftTenant.csproj" IsAspireProjectResource="false" />
+    <ProjectReference Include="$(AgenticsKitSource)src/Aspire.Hosting.AI/Aspire.Hosting.AI.csproj" IsAspireProjectResource="false" />
+    <ProjectReference Include="$(AgenticsKitSource)src/Aspire.Hosting.Foundry/Aspire.Hosting.Foundry.csproj" IsAspireProjectResource="false" />
+    <ProjectReference Include="$(AgenticsKitSource)src/Aspire.Hosting.MicrosoftTenant/Aspire.Hosting.MicrosoftTenant.csproj" IsAspireProjectResource="false" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(AgenticsKitSource)' == ''">
+    <PackageReference Include="Agentics.Extensions.Aspire.AI" Version="$(AgenticsKitVersion)" />
+    <PackageReference Include="Agentics.Extensions.Aspire.Foundry" Version="$(AgenticsKitVersion)" />
+    <PackageReference Include="Agentics.Extensions.Aspire.MicrosoftTenant" Version="$(AgenticsKitVersion)" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(AgenticsKitSource)' != ''">
+    <!-- Tells Program.cs to run the emulators from this checkout instead of their images. -->
+    <AssemblyMetadata Include="AgenticsKitSource" Value="$([System.IO.Path]::GetFullPath('$(AgenticsKitSource)'))" />
   </ItemGroup>
 </Project>

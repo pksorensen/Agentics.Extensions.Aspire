@@ -1,48 +1,77 @@
 using Aspire.Hosting.Foundry;
 using Aspire.Hosting.MicrosoftTenant;
 using Microsoft.Extensions.Configuration;
+using System.Reflection;
 using System.Text.Json;
 
 // The neutral ai-platform/1 demo. Tangkraft, Mikkel Lund and Anders Berg are fictional, and so
 // are the account key and every other constant here: none of them is a secret.
+//
+// Inside the Agentics.Extensions.Aspire checkout the emulators run from source, so what you change
+// is what runs. A copy of this folder anywhere else (the way a new demo starts) takes the released
+// NuGet packages and runs the emulators from their images on ghcr.io. AGENTICS_KIT_SOURCE points a
+// copy at a checkout instead.
 var builder = DistributedApplication.CreateBuilder(args);
 var ports = builder.Configuration.GetSection("Ports");
 int P(string key, int fallback) => ports.GetValue(key, fallback);
 
+var kitSource = Environment.GetEnvironmentVariable("AGENTICS_KIT_SOURCE") is { Length: > 0 } envKit
+    ? envKit
+    : typeof(Program).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+        .FirstOrDefault(m => m.Key == "AgenticsKitSource")?.Value;
+string? Kit(string rel) => kitSource is null ? null : Path.Combine(kitSource, rel);
+var scenarios = Path.GetFullPath(Path.Combine(builder.AppHostDirectory, "../scenarios"));
+
 const string Account = "tangkraft-se";
 const string AccountKey = "tangkraft-local-account-key";
+(string Name, string Model, string Version, string Sku)[] deployments =
+[
+    ("gpt-5.1", "gpt-5.1", "2025-11-13", "DataZoneStandard"),
+    ("gpt-5-mini", "gpt-5-mini", "2025-08-07", "DataZoneStandard"),
+    ("gpt-5.1-codex", "gpt-5.1-codex", "2025-11-13", "DataZoneStandard"),
+    ("gpt-5.1-global", "gpt-5.1", "2025-11-13", "GlobalStandard"),
+];
 
-// Foundry emulator from source (fast; no image build). Its seed is the package's own record.
-var foundrySeed = new FoundrySeed(
-    Accounts:
-    [
-        new FoundryAccountSeed(Account, "00000000-0000-0000-0000-00000000a1a1", "rg-tangkraft-ai", "swedencentral", "AIServices",
-            Deployments:
-            [
-                new FoundryDeploymentSeed("gpt-5.1", "gpt-5.1", "2025-11-13", "OpenAI", "DataZoneStandard", 100),
-                new FoundryDeploymentSeed("gpt-5-mini", "gpt-5-mini", "2025-08-07", "OpenAI", "DataZoneStandard", 100),
-                new FoundryDeploymentSeed("gpt-5.1-codex", "gpt-5.1-codex", "2025-11-13", "OpenAI", "DataZoneStandard", 100),
-                new FoundryDeploymentSeed("gpt-5.1-global", "gpt-5.1", "2025-11-13", "OpenAI", "GlobalStandard", 100),
-            ],
-            Keys: [new FoundryApiKeySeed("key1", AccountKey)]),
-    ],
-    Behaviour: new FoundryBehaviour(RequireAuth: true, AllowSimKeys: true));
+// The models: a Foundry emulator with one account and its deployments, and the recorded scenarios.
+IResourceBuilder<IResourceWithEndpoints> foundry;
+if (Kit("src/Foundry.Emulator/Foundry.Emulator.csproj") is { } foundryProject)
+{
+    var foundrySeed = new FoundrySeed(
+        Accounts:
+        [
+            new FoundryAccountSeed(Account, "00000000-0000-0000-0000-00000000a1a1", "rg-tangkraft-ai", "swedencentral", "AIServices",
+                Deployments: [.. deployments.Select(d => new FoundryDeploymentSeed(d.Name, d.Model, d.Version, "OpenAI", d.Sku, 100))],
+                Keys: [new FoundryApiKeySeed("key1", AccountKey)]),
+        ],
+        Behaviour: new FoundryBehaviour(RequireAuth: true, AllowSimKeys: true));
+    foundry = builder.AddDotnetProject("foundry", foundryProject, o => o.ExcludeLaunchProfile = true)
+        .WithHttpEndpoint(port: P("Foundry", 7381), targetPort: P("Foundry", 7381), name: "http", isProxied: false)
+        .WithEnvironment("FOUNDRY_EMULATOR_JSON", JsonSerializer.Serialize(foundrySeed))
+        .WithEnvironment("FOUNDRY_SCENARIOS_DIR", scenarios)
+        .WithEnvironment("DOTNET_hostBuilder__reloadConfigOnChange", "false")
+        .WithHttpHealthCheck("/healthz");
+}
+else
+{
+    foundry = builder.AddFoundryEmulator("foundry", o => o.HostPort = P("Foundry", 7381))
+        .WithAccount(Account, a =>
+        {
+            a.SubscriptionId = "00000000-0000-0000-0000-00000000a1a1";
+            a.ResourceGroup = "rg-tangkraft-ai";
+            foreach (var d in deployments) a.WithDeployment(d.Name, d.Model, d.Version, d.Sku);
+            a.WithKeys(AccountKey);
+        })
+        .WithScenarios(scenarios);
+}
 
-var foundry = builder.AddDotnetProject("foundry", "../../../src/Foundry.Emulator/Foundry.Emulator.csproj", o => o.ExcludeLaunchProfile = true)
-    .WithHttpEndpoint(port: P("Foundry", 7381), targetPort: P("Foundry", 7381), name: "http", isProxied: false)
-    .WithEnvironment("FOUNDRY_EMULATOR_JSON", JsonSerializer.Serialize(foundrySeed))
-    .WithEnvironment("FOUNDRY_SCENARIOS_DIR", Path.GetFullPath(Path.Combine(builder.AppHostDirectory, "../scenarios")))
-    .WithEnvironment("DOTNET_hostBuilder__reloadConfigOnChange", "false")
-    .WithHttpHealthCheck("/healthz");
-
-// Sign-in: the Microsoft tenant (Entra) emulator, built from this checkout so it matches the
-// platform. People are tenant users; the Platform.Admin app role makes an admin.
+// Sign-in: the Microsoft tenant (Entra) emulator. People are tenant users; the Platform.Admin app
+// role makes an admin.
 const string TenantId = "7a4c0000-0000-4000-8000-0000000000a1";   // fictional
 var tenant = builder.AddMicrosoftTenant("tangkraft.test", TenantId, o =>
         {
             o.HostPort = P("Tenant", 7365);
             o.AllowUnknownUsers = false;
-            o.DockerfileContext = Path.GetFullPath(Path.Combine(builder.AppHostDirectory, "../../.."));
+            if (kitSource is not null) o.DockerfileContext = kitSource;   // built from the checkout
         }, name: "tangkraft-id")
     .AddUser("mikkel.lund@tangkraft.test", "Mikkel Lund", "Developer", [])
     .AddUser("anders.berg@tangkraft.test", "Anders Berg", "Platform owner", ["Platform.Admin"])
@@ -56,7 +85,7 @@ var tenant = builder.AddMicrosoftTenant("tangkraft.test", TenantId, o =>
     })
     .WithEnvironment("DOTNET_hostBuilder__reloadConfigOnChange", "false");
 
-// The platform: the ai-platform/1 emulator, from source, in front of Foundry.
+// The platform: the ai-platform/1 emulator in front of Foundry.
 var ai = builder.AddAIGateway("ai")
     .RunAsEmulator(o =>
     {
@@ -64,7 +93,7 @@ var ai = builder.AddAIGateway("ai")
         o.Name = "Tangkraft AI";
         o.Operator = "Tangkraft IT";
         o.PageNote = "Fictional demo: every person, project, key and figure here is invented.";
-        o.SourceProject = "../../../src/AIPlatform.Emulator/AIPlatform.Emulator.csproj";
+        o.SourceProject = Kit("src/AIPlatform.Emulator/AIPlatform.Emulator.csproj");
     })
     .WithFoundry(foundry.GetEndpoint("http"), Account, AccountKey, m => m
         .Model("chat-eu", "gpt-5.1", "gpt-5.1", ["SE"])

@@ -13,6 +13,24 @@ exist, and every key in `Program.cs` is a local constant, not a secret.
 
 The dashboard is on http://localhost:17300.
 
+## Start your own demo from this folder
+
+This folder is also the starting point for a new demo. Inside this repository the AppHost runs the
+emulators from source. Copied anywhere else, the same AppHost takes the released NuGet packages
+(`Agentics.Extensions.Aspire.AI`, `.Foundry`, `.MicrosoftTenant`) and pulls the emulators as images
+from `ghcr.io/pksorensen` at the same version. Nothing points back into this repository.
+
+```bash
+cp -r samples/ai-platform ~/src/my-demo        # apphost/, home-portal/, scenarios/
+cd ~/src/my-demo/apphost && aspire start
+```
+
+Then change what makes it yours, all in `Program.cs` and `branding/`: the company name, the people
+(`AddUser`), the Foundry account and deployments, the sign-in branding, the ports in
+`appsettings.json`, and any projects that should already exist (`WithSeedProject`).
+`AgenticsKitVersion` in `apphost.csproj` picks the package version, and `AGENTICS_KIT_SOURCE=<a
+checkout>` runs a copy from source again.
+
 ## What you need
 
 - the .NET 10 SDK, the Aspire 17 CLI and Node 22;
