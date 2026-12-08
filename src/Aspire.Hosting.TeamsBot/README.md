@@ -190,15 +190,21 @@ audience. Nothing is switched off.
   `OpenIdMetadataUrl`.
 - **Bot Framework SDK** (`ConfigurationBotFrameworkAuthentication`): set
   `ToBotFromChannelOpenIdMetadataUrl` = `TEAMS_BOT_OPENID_METADATA` and
-  `ToBotFromChannelTokenIssuer` = `TEAMS_BOT_TOKEN_ISSUER` for inbound tokens. Set
-  `ToChannelFromBotLoginUrl` = `TEAMS_BOT_TOKEN_ISSUER`, with `ValidateAuthority` = `false`,
-  for the token the bot uses to call the connector.
+  `ToBotFromChannelTokenIssuer` = `TEAMS_BOT_TOKEN_ISSUER` for inbound tokens. For the
+  token the bot uses to call the connector, `ToChannelFromBotLoginUrl` (with
+  `ValidateAuthority` = `false`) is the setting to point at the emulator. MSAL builds its own
+  token path from that authority, so it is not yet known which value reaches
+  `TEAMS_BOT_TOKEN_ENDPOINT`. The connector does not check the token either way.
 
-Neither SDK has been run against the emulator yet. Both fetch the metadata through
-IdentityModel's `ConfigurationManager`, and its default document retriever only allows
-`https`. Over the emulator's plain `http://localhost` URL, expect an SDK bot to need either
-an HTTPS URL for the emulator (`PublicUrl`, for example behind a dev certificate or a tunnel)
-or a document retriever with `RequireHttps = false`. Confirm this before relying on it.
+Neither SDK has been run against the emulator yet; the setting names above were read from
+their source. Two things to confirm first:
+
+- Both SDKs fetch the metadata through IdentityModel's `ConfigurationManager`, and its default
+  document retriever allows only `https`. Over plain `http://localhost`, an SDK bot will
+  probably need an HTTPS URL for the emulator (`PublicUrl`, for example behind a dev
+  certificate or a tunnel).
+- The Agents SDK also calls `EnableAadSigningKeyIssuerValidation()`, which checks the signing
+  key against Entra's conventions. It may reject the emulator's key, which is not an Entra key.
 
 ### Source or image
 

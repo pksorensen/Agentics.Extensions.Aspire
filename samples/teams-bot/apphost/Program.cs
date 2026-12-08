@@ -7,7 +7,7 @@ using System.Reflection;
 //   helper-bot     AddTeamsBot(...) from teams/teams-app.json, run as the emulator     :7476
 //   helper         the bot itself, plain Node (../bot/bot.mjs)                         :7477
 //
-//   aspire start --apphost samples/teams-bot/apphost/apphost.csproj
+//   aspire start --apphost samples/teams-bot/apphost/apphost.csproj   (from the repository root)
 //
 // Open http://localhost:7476, sign in as Mikkel Lund, chat with Tangkraft Helper.
 var builder = DistributedApplication.CreateBuilder(args);
