@@ -15,6 +15,10 @@
         {
           "type": "generic",
           "path": "/samples/teams-bot/apphost/apphost.csproj"
+        },
+        {
+          "type": "generic",
+          "path": "/samples/fabric/apphost/apphost.csproj"
         }
       ]
     }

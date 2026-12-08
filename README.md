@@ -24,6 +24,7 @@ used across the Agentics platform, published to NuGet so any AppHost can consume
 | [`Agentics.Extensions.Aspire.TeamsBot`](src/Aspire.Hosting.TeamsBot/) | `AddTeamsBot` — an Azure Bot with the Teams channel on the sending app's own managed identity, and the Teams app package (manifest + icons) written to `aspire-output/` on every `aspire deploy`. Under `aspire start`, `.RunAsEmulator()` runs the same bot against a local **Teams emulator** (a web chat client signed in through the tenant emulator, plus the Bot Connector API) instead. |
 | [`Agentics.Extensions.Aspire.FordConnect`](src/Aspire.Hosting.FordConnect/) | An emulated FordConnect 2.0 — the account-link door, the B2C token endpoint and the Query API — with Ford's measured rate limit, twenty-minute access tokens, and a browser portal for driving the car. |
 | [`Agentics.Extensions.Aspire.Foundry`](src/Aspire.Hosting.Foundry/) | An emulated Azure AI Foundry / Azure OpenAI — `/openai/v1/responses` (streaming SSE), chat completions in v1 and dated form, scripted playback so a coding agent such as Codex gets a deterministic sequence of replies and tool calls, a per-customer usage log, and `Microsoft.CognitiveServices` + `Microsoft.Insights` metrics over ARM. Accepts api-keys, gateway subscription keys and the tenant emulator's Entra tokens. |
+| [`Agentics.Extensions.Aspire.Fabric`](src/Aspire.Hosting.Fabric/) | `AddFabric` — a Fabric / Power BI workspace and its semantic models (`.pbip`, `.pbit`, `model.bim`). Under `aspire start`, `.RunAsEmulator()` serves them from a local **Fabric emulator**: Power BI `executeQueries` with a DAX subset that refuses what it cannot evaluate, the Fabric REST API, an MCP server, and a portal with the model diagram, data and a DAX view, signed in through the tenant emulator. `WithReference(model)` hands an app the API URL and ids, emulated or real. |
 | [`Agentics.Extensions.Aspire.AI`](src/Aspire.Hosting.AI/) | An AI platform speaking ai-platform/1 (Draft 1), run locally as an emulator in front of Foundry, and `WithAIPlatform(...)`: an app registers itself in a project with the developer's `pks ai login`, gets a key, and receives `AI_*`/`OPENAI_*` variables. The app waits, showing `Login required`, until someone has signed in. |
 | [`Agentics.Extensions.Aspire.Git`](src/Aspire.Hosting.Git/) | `AddGitHost` — a git host that is GitHub (`.GitHub(owner)`, token or GitHub App as parameters) or Azure DevOps when deployed, and a local pks-agent-git server under `aspire start` (`.RunAsEmulator()`). `WithReference(git)` hands an app the repository base, API and credential; the AI platform binds to it with `ai.WithGit(git)`. |
 | [`Agentics.Extensions.Aspire.Stripe`](src/Aspire.Hosting.Stripe/) | `AddStripeListen` — the Stripe CLI as Aspire-managed webhook listeners, standard **and** Connect, installing the CLI itself when it is missing instead of failing with `executable file not found in $PATH`. |
@@ -40,6 +41,8 @@ platform on your machine (Foundry emulator, ai-platform/1 emulator, a Home porta
 [`samples/teams-bot`](samples/teams-bot/apphost/) runs a conversational Teams bot against the
 Teams emulator: sign in through the tenant emulator, then streamed answers, Adaptive Cards and
 proactive messages, with no Azure subscription.
+[`samples/fabric`](samples/fabric/apphost/) runs a fictional group's sales model in the Fabric
+emulator, three people with different roles, and a KPI app that queries it with DAX.
 
 ## Install
 
@@ -58,6 +61,7 @@ dotnet add package Agentics.Extensions.Aspire.Foundry
 dotnet add package Agentics.Extensions.Aspire.AI
 dotnet add package Agentics.Extensions.Aspire.Git
 dotnet add package Agentics.Extensions.Aspire.TeamsBot
+dotnet add package Agentics.Extensions.Aspire.Fabric
 dotnet add package Agentics.Extensions.Aspire.Stripe
 dotnet add package Agentics.Extensions.Aspire.UserData
 dotnet add package Agentics.Extensions.Aspire.Declare

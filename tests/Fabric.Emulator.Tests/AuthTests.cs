@@ -91,6 +91,28 @@ public sealed class AuthTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Mcp_without_a_token_points_the_client_at_the_tenant()
+    {
+        var client = _fabric.CreateClient();
+        var response = await client.PostAsync("/mcp", new StringContent("""{"jsonrpc":"2.0","id":1,"method":"tools/list"}""", System.Text.Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Contains("resource_metadata=", response.Headers.WwwAuthenticate.ToString());
+        var metadata = await client.GetFromJsonAsync<JsonObject>("/.well-known/oauth-protected-resource");
+        Assert.EndsWith("/mcp", (string?)metadata!["resource"]);
+        Assert.Equal($"http://localhost/{TenantId}/v2.0", (string?)metadata["authorization_servers"]![0]);
+    }
+
+    [Fact]
+    public async Task Mcp_lists_and_runs_microsofts_tools_for_a_member()
+    {
+        var client = Client(await ManagedIdentityTokenAsync());
+        var list = await client.PostAsync("/mcp", new StringContent("""{"jsonrpc":"2.0","id":1,"method":"tools/list"}""", System.Text.Encoding.UTF8, "application/json"));
+        var names = JsonNode.Parse(await list.Content.ReadAsStringAsync())!["result"]!["tools"]!.AsArray().Select(t => (string?)t!["name"]).ToList();
+        Assert.Contains("GetSemanticModelSchema", names);
+        Assert.Contains("ExecuteQuery", names);
+    }
+
+    [Fact]
     public async Task A_token_for_another_audience_is_refused()
     {
         var token = await ClientCredentialsAsync(AppId, "https://graph.microsoft.com/.default", expectJwt: false);

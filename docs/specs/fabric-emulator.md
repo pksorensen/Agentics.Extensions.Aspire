@@ -1,6 +1,6 @@
 # Fabric / Power BI emulator
 
-Status: **draft, in progress** on branch `fabric-emulator`. Kept current as the work lands.
+Status: **v1 built** on branch `fabric-emulator` (2026-12-08), not released. Fabric apps are an open point, see below.
 
 A local stand-in for Microsoft Fabric and the Power BI service, in the same idiom as the
 Foundry and Teams emulators: a real resource in the AppHost, and `.RunAsEmulator()` under
@@ -31,15 +31,17 @@ Everything in the kit is public: fictional names and data only (Tangkraft A/S).
 ## Hosting API
 
 ```csharp
-var tenant = builder.AddMicrosoftTenant("tangkraft.test", tenantId, o => o.HostPort = 7465)
-    .AddUser("mikkel.lund@tangkraft.test", "Mikkel Lund", "Analyst", []);
+var tenant = builder.AddMicrosoftTenant("tangkraft.test", tenantId, o => o.HostPort = 7481)
+    .AddUser("mikkel.lund@tangkraft.test", "Mikkel Lund", "Head of finance", []);
+var apiIdentity = tenant.AddManagedIdentity("api", clientId, objectId);
 
 var fabric = builder.AddFabric("fabric")
     .RunAsEmulator(o => { o.HostPort = 7480; o.DataDir = ".local/fabric"; })
     .WithTenant(tenant);
 
 var workspace = fabric.AddWorkspace("Sales Analytics")
-    .WithMember("mikkel.lund@tangkraft.test", FabricWorkspaceRole.Admin);
+    .WithMember("mikkel.lund@tangkraft.test", FabricRoles.Admin)
+    .WithMember(apiIdentity, FabricRoles.Viewer);
 
 var sales = workspace.AddSemanticModel("sales", "models/sales.pbip")   // .pbip, *.SemanticModel folder, model.bim or .pbit
     .WithSeedData("models/sales-data")                                 // optional CSV per table
@@ -48,7 +50,6 @@ var sales = workspace.AddSemanticModel("sales", "models/sales.pbip")   // .pbip,
 builder.AddProject<Projects.Api>("api")
     .WithManagedIdentity(tenant, apiIdentity)
     .WithReference(sales);
-workspace.WithMember(apiIdentity, FabricWorkspaceRole.Viewer);
 ```
 
 `WithReference(sales)` gives the app the variables a Power BI client needs:
@@ -56,9 +57,10 @@ workspace.WithMember(apiIdentity, FabricWorkspaceRole.Viewer);
 | Variable | Emulator | Deployed |
 | --- | --- | --- |
 | `POWERBI_API_URL` | `{emulator}/v1.0/myorg` | `https://api.powerbi.com/v1.0/myorg` |
-| `POWERBI_WORKSPACE_ID` | stable id derived from the workspace name | parameter `{model}-workspace-id` |
+| `POWERBI_WORKSPACE_ID` | stable id derived from the workspace name | parameter `{workspace}-id` |
 | `POWERBI_DATASET_ID` | stable id derived from workspace + model name | parameter `{model}-dataset-id` |
 | `POWERBI_SCOPE` | `https://analysis.windows.net/powerbi/api/.default` | same |
+| `POWERBI_EMULATOR` | `true` | absent |
 | `FABRIC_API_URL` | `{emulator}/v1` | `https://api.fabric.microsoft.com/v1` |
 
 A prefix can be given (`WithReference(sales, "SALES")` → `SALES_API_URL` …). The deployed ids
@@ -82,9 +84,11 @@ parameter. The emulator exists only in run mode (`ExcludeFromManifest`).
   - No token → 401. Valid token, not a member of the workspace → 403 on that workspace's
     resources, and the workspace is absent from `GET groups`.
   - Viewer can read and query; pushing rows, uploading and filling data need Contributor or above.
+- The caller is matched to an app member by client id only when the token is an app token
+  (`idtyp=app`, client credentials or managed identity): a person's delegated token carries the
+  client's `appid` too, and must not inherit the app's role.
 - The web UI signs people in through the tenant (OIDC code flow, confidential client, cookie
-  session) and applies the same roles. Without a tenant everything is open and the UI asks for
-  a name, like the Teams emulator.
+  session) and applies the same roles. Without a tenant everything is open: every caller is Admin.
 
 ## REST surface (v1)
 
@@ -94,6 +98,7 @@ Power BI (`/v1.0/myorg/...`), with `groups/{groupId}/` and the "My workspace" fo
 - `POST datasets/{id}/executeQueries` — DAX subset below
 - `POST datasets/{id}/tables/{table}/rows`, `DELETE datasets/{id}/tables/{table}/rows`
 - `GET/POST datasets/{id}/refreshes` — stub: records a completed refresh
+- Not served: `executeDaxQueries` (Apache Arrow), see [Fabric apps](#fabric-apps).
 
 Fabric (`/v1/...`):
 
@@ -105,8 +110,9 @@ Fabric (`/v1/...`):
 Emulator control (`/_emulator/...`, same auth rules): upload a model, fill data (generate / CSV),
 reset a model to its seed.
 
-Error shapes follow Microsoft's: Power BI `{"error":{"code":"…","message":"…"}}`, Fabric
-`{"requestId","errorCode","message"}`. Exact shapes: see [research](#research-notes).
+Error shapes follow Microsoft's: Power BI `{"error":{"code":"…","pbi.error":{…}}}` (a DAX error is
+400 `DatasetExecuteQueriesError` with the message in `pbi.error.details[DetailsMessage]`), Fabric's
+flat `{"errorCode","message","requestId","isRetriable"}`. Sources: [research](#research-notes).
 
 ## DAX subset (v1)
 
@@ -118,22 +124,32 @@ Supported:
 - Query: `DEFINE MEASURE T[Name] = …`, `DEFINE VAR`, one or more `EVALUATE`, `ORDER BY … ASC|DESC`
 - Tables: a table reference, `FILTER`, `CALCULATETABLE`, `SUMMARIZECOLUMNS` (across relationships,
   dropping rows where every expression is blank), `TOPN`, `ALL`, `VALUES`, `DISTINCT`, `ROW`,
-  `ADDCOLUMNS`, `SELECTCOLUMNS`, `{ … }` table constructors
+  `ADDCOLUMNS`, `SELECTCOLUMNS`, `CROSSJOIN`, `ALLEXCEPT`, `ALLNOBLANKROW`, `{ … }` table constructors
 - Scalars: `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `COUNTROWS`, `DISTINCTCOUNT`, `SUMX`,
   `AVERAGEX`, `MINX`, `MAXX`, `COUNTX`, `DIVIDE`, `CALCULATE`, `IF`, `SWITCH`, `AND`, `OR`, `NOT`,
   `ISBLANK`, `BLANK`, `SELECTEDVALUE`, `HASONEVALUE`, `RELATED`, `ROUND`, `ABS`, `YEAR`, `MONTH`,
-  `DAY`, `DATE`, `TRUE`, `FALSE`, `VAR … RETURN`, arithmetic, comparison, `&&`, `||`, `&`, `IN`
+  `DAY`, `DATE`, `TRUE`, `FALSE`, `INT`, `COALESCE`, `CONCATENATE`, `LEN`, `UPPER`, `LOWER`, `VAR … RETURN`, arithmetic, comparison, `&&`, `||`, `&`, `IN`
 - `CALCULATE` filters: a boolean over one column (replaces that column's filter), a table
-  (`FILTER(…)`, `VALUES`, `ALL`), and `ALL`/`REMOVEFILTERS` as modifiers
+  (`FILTER(…)`, `VALUES`, `ALL`), and `ALL`/`REMOVEFILTERS`/`KEEPFILTERS` as modifiers
 - Measures may reference measures; a measure in a row context gets context transition
-- Relationships: many-to-one, single direction — filters flow from the one side to the many side
+- Relationships: many-to-one — filters flow from the one side to the many side. A two-way
+  relationship works as long as only its one side is filtered.
+- Calculated columns: computed per row after every load (seed, CSV, push, generate). One that
+  fails to compute is blank, and the schema and the UI say why; a query that uses it errors.
 - `BLANK` semantics: `DIVIDE` by zero or blank → blank; `+`/`-` treat blank as 0 unless both are
   blank; `SUMMARIZECOLUMNS` drops all-blank rows
 
-Not supported (an error naming the function and listing what is supported, in Power BI's
-error shape — never a silent wrong answer): time intelligence (`DATESYTD`, `SAMEPERIODLASTYEAR`
-…), `SUMMARIZE`, `TREATAS`, `USERELATIONSHIP`, `CROSSFILTER`, bidirectional filters,
-calculated columns and calculated tables (their columns are empty), `FORMAT`, many-to-many.
+Not supported. Each gives an error in Power BI's shape that names what is missing (an unknown
+function also lists the supported ones), never a silent wrong answer:
+
+- functions: time intelligence (`DATESYTD`, `SAMEPERIODLASTYEAR` …), `SUMMARIZE`, `TREATAS`,
+  `USERELATIONSHIP`, `CROSSFILTER`, `FORMAT`, `PATH*`, text functions beyond `CONCATENATE`/`LEN`/`UPPER`/`LOWER`
+- calculated tables: refused when queried; they have no rows
+- a two-way relationship whose many side is filtered by anything but its own one-side table
+- `RELATED` over a many-to-many relationship
+- row-level security roles and `USERPRINCIPALNAME`; `impersonatedUserName` is accepted and not applied
+
+The model page lists, per model, what the emulator will refuse (`limitations` in the schema).
 
 ## Models and data
 
@@ -163,28 +179,110 @@ returns a model to its seed.
 
 ## Web UI
 
-Laid out like the Power BI service so it is recognisable, under its own name and with no
-Microsoft logos:
+"Fabric emulator", laid out like the Power BI service so it is recognisable, with no Microsoft
+logos. Plain HTML/CSS/JS in `wwwroot`, no build step; it calls the same REST API apps use.
 
-- Left navigation: Home, Workspaces; a workspace lists its items (semantic models, apps).
-- Semantic model: a diagram (tables, columns, measures, relationships with 1 / * ends); a data
-  preview per table; a DAX query view with a result grid; "Upload model" and "Fill data" (rows,
-  seed, CSV).
-- Sign-in as tenant people, like the Teams emulator.
+- Sign-in through the tenant's account picker; the avatar menu signs out.
+- Left rail: Home and the workspaces the person has a role in, with that role.
+- Workspace: its items (owner, tables, rows, last refresh) and its members. **Upload model**
+  takes `.pbit`, a zipped `.pbip` or `model.bim`; a `.pbix` is refused in the dialog with the
+  way to save it as `.pbit`/`.pbip`. Viewers see the button disabled.
+- Semantic model, as tabs:
+  - **Model**: the diagram — fact and dimension cards, Σ measures, ƒ calculated columns, lines
+    from key column to key column with 1 / * ends, dashed when inactive. Cards can be dragged;
+    the layout is kept per browser.
+  - **Data**: one chip per table, 100 rows a page, CSV download and replace.
+  - **DAX query**: fields list (click to insert), editor (Ctrl+Enter), examples built from the
+    model, result grid, and Power BI's error message when a query fails.
+  - **Measures**: every measure over the whole model.
+  - **Connect**: API URLs, workspace and dataset ids, scope, a curl line, the MCP URL.
+  - **Fill data**: fact rows and seed, optionally replacing CSV-loaded tables; **Reset** goes back
+    to the AppHost's seed.
 
 ## MCP
 
-`/mcp`, streamable HTTP without sessions, same bearer auth. Tool names mirror Microsoft's own
-Power BI MCP servers — see [research](#research-notes).
+`POST /mcp`, streamable HTTP, stateless, JSON answers, same bearer auth and workspace roles as
+the REST API. The tools carry Microsoft's names:
+
+| Tool | Microsoft server | The brief's name |
+| --- | --- | --- |
+| `GetSemanticModelSchema` | Fabric IQ MCP | `get_model_schema` |
+| `ExecuteQuery` (1–4 DAX queries, `maxRows`) | Fabric IQ MCP | `execute_dax` |
+| `DiscoverArtifacts`, `ResolveFabricItem` | Fabric IQ MCP | — |
+| `list_workspaces`, `list_items` | Fabric Core MCP | — |
+
+With a tenant attached, a request without a token gets 401 with
+`resource_metadata="…/.well-known/oauth-protected-resource"` (RFC 9728), which names the tenant
+as authorization server and the Power BI scope. Entra has no dynamic client registration and
+neither does the tenant emulator, so an MCP client needs either a pre-registered client id or
+a bearer header (`claude mcp add --transport http fabric http://localhost:7480/mcp --header
+"Authorization: Bearer $TOKEN"`). Without a tenant `/mcp` is open.
 
 ## Fabric apps
 
-_Research pending — filled in from the research note before anything is built._
+What Microsoft ships under that name (research, 2026-12-08): **Fabric Apps built with Rayfin** —
+a TypeScript web app plus a backend Fabric hosts (entities → SQL + GraphQL, functions, storage,
+static hosting, connectors). REST item type `AppBackend`. Preview June 2026; the Ignite 2026 Book
+of News says GA, Learn still says preview. Built by coding agents
+(`npm create @microsoft/rayfin@latest -- … --template dataapp`, `npx rayfin up`).
+
+An app reads a semantic model through a `fabric-semanticmodel` connector (delegated auth only).
+Microsoft's own local emulator for the backend, **microsoft/rayfin-local** (MIT, Rust), calls
+Power BI at a configurable `powerbi_base_url`:
+
+- it posts to `POST /v1.0/myorg/datasets/{id}/executeDaxQueries` and **expects Apache Arrow**;
+  a JSON answer there is rejected;
+- only if the token's `scp` lacks `Dataset.Read.All`/`Dataset.ReadWrite.All` **and** that call
+  answers 401 does it fall back to `executeQueries` (JSON), which this emulator serves.
+
+So pointing rayfin-local at this emulator works today only with tokens that lack the Dataset
+scopes. The tenant emulator currently grants them. Three ways forward, **not decided**:
+
+1. Serve `executeDaxQueries` as Arrow IPC (one stream per `EVALUATE`, error rowsets for DAX
+   errors). The most faithful; the most work.
+2. Answer `executeDaxQueries` with 401 and let the Fabric registration's scopes omit `Dataset.*`
+   for the app's client, so rayfin-local falls back to JSON. Cheap, but it depends on
+   rayfin-local's fallback rule.
+3. List an `AppBackend` item in the workspace and frame a locally running app from the portal,
+   leaving the data path to 1 or 2.
+
+**Question for Poul:** does "vibecode one of the new Fabric apps" mean a Rayfin app (`dataapp`
+template) that reads this emulator's model under `rayfin-local serve`, or an ordinary app (like
+the KPI sample) that calls the Power BI REST API? The first needs 1 or 2; the second works now.
 
 ## Research notes
 
-_Pending._
+Primary sources, fetched 2026-12-08.
+
+- executeQueries: [Learn](https://learn.microsoft.com/rest/api/power-bi/datasets/execute-queries-in-group).
+  Columns come back as `Table[Column]`, computed ones as `[Name]`; one query, one table;
+  `includeNulls` defaults to false. The DAX error shape is from Microsoft's fixture in
+  rayfin-local (`crates/rl-connectors/src/semantic_model/json_fallback.rs`).
+- executeDaxQueries: [reference](https://learn.microsoft.com/rest/api/power-bi/datasets/execute-dax-queries) —
+  Arrow IPC, LZ4 frames, DAX errors as 200 with an error rowset.
+- Groups, datasets, push rows: [groups](https://learn.microsoft.com/rest/api/power-bi/groups/get-groups),
+  [datasets](https://learn.microsoft.com/rest/api/power-bi/datasets/get-datasets-in-group),
+  [post rows](https://learn.microsoft.com/rest/api/power-bi/push-datasets/datasets-post-rows-in-group).
+- Fabric: [workspaces](https://learn.microsoft.com/rest/api/fabric/core/workspaces/list-workspaces),
+  [items](https://learn.microsoft.com/rest/api/fabric/core/items/list-items),
+  [getDefinition](https://learn.microsoft.com/rest/api/fabric/semanticmodel/items/get-semantic-model-definition),
+  [definition parts](https://learn.microsoft.com/rest/api/fabric/articles/item-management/definitions/semantic-model-definition).
+  Errors are flat (`errorCode`, `message`, `requestId`), not wrapped in `error`.
+- Audiences: Power BI `https://analysis.windows.net/powerbi/api` (app id
+  `00000009-0000-0000-c000-000000000000`); Fabric REST also accepts Power BI-audience tokens.
+- MCP: [Fabric IQ MCP](https://learn.microsoft.com/fabric/iq/connectors/fabric-iq-mcp) (GA, delegated only),
+  [Power BI MCP overview](https://learn.microsoft.com/power-bi/developer/mcp/mcp-servers-overview),
+  [Fabric Core MCP tools](https://learn.microsoft.com/rest/api/fabric/articles/mcp-servers/core-remote/tools-core-mcp-server).
+  Tool parameters for Fabric IQ come from microsoft/skills-for-fabric (`skills/fabriciq/SKILL.md`).
+- Fabric Apps: [overview](https://learn.microsoft.com/fabric/apps/overview),
+  [connectors](https://learn.microsoft.com/fabric/apps/connectors),
+  [source control](https://learn.microsoft.com/fabric/apps/source-control),
+  [microsoft/rayfin-local](https://github.com/microsoft/rayfin-local).
+- `.pbit`: `DataModelSchema` is TMSL in UTF-16 LE. `.pbix`: the model is VertiPaq/XPress9, not read.
 
 ## Open points
 
-- Fabric apps: what Poul means, decided with him before the app-hosting item is built.
+- Fabric apps: the question above.
+- `executeDaxQueries` (Arrow) is not served.
+- Row-level security, `impersonatedUserName`, time intelligence.
+- Reports (`.Report` folders of a `.pbip`) are ignored; only the semantic model is read.

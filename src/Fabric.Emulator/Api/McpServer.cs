@@ -20,7 +20,24 @@ public static class McpServer
         app.MapPost("/mcp", Handle);
         app.MapGet("/mcp", () => Results.StatusCode(405));
         app.MapDelete("/mcp", () => Results.StatusCode(405));
+
+        // RFC 9728: tells an MCP client which authorization server issues tokens for /mcp. Entra has no
+        // dynamic client registration, so the client still needs a registered client id (or a bearer header).
+        IResult Metadata(HttpContext http, EmulatorConfig config) => config.Authority is null
+            ? Results.NotFound()
+            : Results.Json(new JsonObject
+            {
+                ["resource"] = $"{Origin(http, config)}/mcp",
+                ["authorization_servers"] = new JsonArray($"{config.Authority}/v2.0"),
+                ["scopes_supported"] = new JsonArray("https://analysis.windows.net/powerbi/api/.default"),
+                ["bearer_methods_supported"] = new JsonArray("header"),
+            });
+        app.MapGet("/.well-known/oauth-protected-resource", Metadata);
+        app.MapGet("/.well-known/oauth-protected-resource/mcp", Metadata);
     }
+
+    public static string Origin(HttpContext http, EmulatorConfig config) =>
+        config.PublicUrl ?? $"{http.Request.Scheme}://{http.Request.Host}";
 
     private static JsonObject Tool(string name, string description, JsonObject properties, params string[] required) => new()
     {

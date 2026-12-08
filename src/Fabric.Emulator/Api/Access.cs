@@ -76,7 +76,7 @@ public static class Gate
         {
             var config = http.RequestServices.GetRequiredService<EmulatorConfig>();
             http.Response.Headers.WWWAuthenticate =
-                $"Bearer authorization_uri=\"{config.Authority}/oauth2/v2.0/authorize\", error=\"invalid_token\", error_description=\"{error}\"";
+                $"Bearer authorization_uri=\"{config.Authority}/oauth2/v2.0/authorize\", resource_metadata=\"{McpServer.Origin(http, config)}/.well-known/oauth-protected-resource\", error=\"invalid_token\", error_description=\"{error}\"";
             return (null, Errors.Unauthorized(style, error ?? "Unauthorized."));
         }
         return (caller, null);
