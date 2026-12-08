@@ -87,6 +87,7 @@ jobs:
             src/Aspire.Hosting.AzureResourceManager/Aspire.Hosting.AzureResourceManager.csproj \
             src/Aspire.Hosting.FordConnect/Aspire.Hosting.FordConnect.csproj \
             src/Aspire.Hosting.Foundry/Aspire.Hosting.Foundry.csproj \
+            src/Aspire.Hosting.AI/Aspire.Hosting.AI.csproj \
             src/Aspire.Hosting.Registry/Aspire.Hosting.Registry.csproj \
             src/Aspire.Hosting.TeamsBot/Aspire.Hosting.TeamsBot.csproj \
             src/Aspire.Hosting.Stripe/Aspire.Hosting.Stripe.csproj \
@@ -126,7 +127,7 @@ jobs:
             echo "### Agentics.Extensions.Aspire publish"
             echo ""
             echo "- **Version:** ${{ steps.ver.outputs.version }}"
-            echo "- **Packages:** Terminal, QrCode, Testing.Videos, Testkit, NextJs, MicrosoftTenant, MicrosoftGraph, AzureResourceManager, FordConnect, Foundry"
+            echo "- **Packages:** Terminal, QrCode, Testing.Videos, Testkit, NextJs, MicrosoftTenant, MicrosoftGraph, AzureResourceManager, FordConnect, Foundry, AI"
           } >> "$GITHUB_STEP_SUMMARY"
 
   publish-tenant-emulator:

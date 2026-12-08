@@ -1,0 +1,505 @@
+using System.Collections.Immutable;
+using System.Text.Json;
+using Aspire.Hosting.AI;
+using Aspire.Hosting.ApplicationModel;
+using Aspire.Hosting.Foundry;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Logging;
+
+namespace Aspire.Hosting;
+
+/// <summary>
+/// Hosting for an AI platform that speaks ai-platform/1 Draft 1: the platform itself
+/// (<see cref="AddAIGateway"/> + <see cref="RunAsEmulator"/>), its model source
+/// (<see cref="WithFoundry(IResourceBuilder{AIGatewayResource}, EndpointReference, string, string, Action{AIModelCatalogBuilder})"/>)
+/// and the consumer verb <see cref="WithAIPlatform{T}(IResourceBuilder{T}, IResourceBuilder{AIGatewayResource}, string, Action{AIRegistrationBuilder}?)"/>.
+/// Slice 1 is run mode only.
+/// </summary>
+public static class AIGatewayHostingExtensions
+{
+    internal const string DefaultImage = "ghcr.io/pksorensen/ai-platform-emulator";
+    internal const string DefaultDockerfile = "src/AIPlatform.Emulator/Dockerfile";
+    internal const string EnvConfig = "AIP_EMULATOR_JSON";
+
+    /// <summary>Adds an AI platform. Call <see cref="RunAsEmulator"/> next.</summary>
+    public static IResourceBuilder<AIGatewayResource> AddAIGateway(this IDistributedApplicationBuilder builder, [ResourceName] string name)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
+        var gateway = builder.AddResource(new AIGatewayResource(name))
+            .WithInitialState(new CustomResourceSnapshot
+            {
+                ResourceType = "AIGateway",
+                State = KnownResourceStates.NotStarted,
+                Properties = [],
+            })
+            .WithIconName("BrainCircuit")
+            .ExcludeFromManifest();
+
+        gateway.OnInitializeResource((resource, e, ct) =>
+        {
+            _ = Task.Run(() => MirrorEmulatorStateAsync(resource, e.Notifications, e.Logger, ct), ct);
+            return Task.CompletedTask;
+        });
+        return gateway;
+    }
+
+    /// <summary>
+    /// Runs the platform as the local emulator (<c>AIPlatform.Emulator</c>): from source as a .NET
+    /// project when <see cref="AIGatewayEmulatorOptions.SourceProject"/> is set, otherwise as a
+    /// container (<see cref="AIGatewayEmulatorOptions.DockerfileContext"/> or image + tag) with
+    /// <see cref="AIGatewayEmulatorOptions.DataDir"/> bind-mounted at <c>/data</c>.
+    /// </summary>
+    public static IResourceBuilder<AIGatewayResource> RunAsEmulator(this IResourceBuilder<AIGatewayResource> gateway,
+        Action<AIGatewayEmulatorOptions>? configure = null)
+    {
+        ArgumentNullException.ThrowIfNull(gateway);
+        if (gateway.Resource.Emulator is not null)
+            throw new InvalidOperationException($"RunAsEmulator was already called on '{gateway.Resource.Name}'.");
+
+        var options = new AIGatewayEmulatorOptions();
+        configure?.Invoke(options);
+        if (options.PublicUrl is not null) _ = AIPlatformTokenCache.Canonicalize(options.PublicUrl); // fail fast on a bad URL
+        gateway.Resource.Options = options;
+
+        var app = gateway.ApplicationBuilder;
+        var name = gateway.Resource.Name;
+        var dataDir = Path.GetFullPath(options.DataDir is { } d
+            ? (Path.IsPathRooted(d) ? d : Path.Combine(app.AppHostDirectory, d))
+            : Path.Combine(app.AppHostDirectory, ".local", "ai-platform", name));
+        if (app.ExecutionContext.IsRunMode) Directory.CreateDirectory(dataDir);
+
+        IResourceBuilder<IResourceWithEndpoints> runner;
+        if (!string.IsNullOrWhiteSpace(options.SourceProject))
+        {
+            var path = Path.GetFullPath(Path.IsPathRooted(options.SourceProject)
+                ? options.SourceProject
+                : Path.Combine(app.AppHostDirectory, options.SourceProject));
+            var project = app.AddDotnetProject($"{name}-emulator", path, o => o.ExcludeLaunchProfile = true)
+                .WithHttpEndpoint(port: options.HostPort, targetPort: options.HostPort, name: AIGatewayResource.HttpEndpointName, isProxied: false)
+                .WithHttpHealthCheck("/healthz", endpointName: AIGatewayResource.HttpEndpointName)
+                .WithEnvironment("DOTNET_hostBuilder__reloadConfigOnChange", "false")
+                .WithEnvironment(ctx => ConfigureEmulatorEnvironmentAsync(gateway.Resource, ctx, dataDir, container: false))
+                .WithParentRelationship(gateway.Resource)
+                .ExcludeFromManifest();
+            runner = project;
+        }
+        else
+        {
+            IResourceBuilder<ContainerResource> container = !string.IsNullOrWhiteSpace(options.DockerfileContext)
+                ? app.AddDockerfile($"{name}-emulator", Path.GetFullPath(Path.IsPathRooted(options.DockerfileContext)
+                    ? options.DockerfileContext
+                    : Path.Combine(app.AppHostDirectory, options.DockerfileContext)), DefaultDockerfile)
+                : app.AddContainer($"{name}-emulator", options.Image ?? DefaultImage, options.Tag ?? AIGatewayResource.PackageVersion);
+            container
+                .WithHttpEndpoint(port: options.HostPort, targetPort: 8080, name: AIGatewayResource.HttpEndpointName,
+                    isProxied: options.HostPort is null)
+                .WithHttpHealthCheck("/healthz", endpointName: AIGatewayResource.HttpEndpointName)
+                .WithBindMount(dataDir, "/data")
+                .WithEnvironment(ctx => ConfigureEmulatorEnvironmentAsync(gateway.Resource, ctx, dataDir, container: true))
+                .WithParentRelationship(gateway.Resource)
+                .ExcludeFromManifest();
+            runner = container;
+        }
+
+        gateway.Resource.Emulator = runner.Resource;
+        foreach (var dependency in gateway.Resource.Dependencies) AddWait(runner.Resource, app, dependency);
+
+        gateway.WithUrls(ctx =>
+        {
+            if (gateway.Resource.FixedPlatformUrl is { } url)
+            {
+                ctx.Urls.Add(new ResourceUrlAnnotation { Url = url, DisplayText = $"{options.Name} (ai-platform/1)" });
+                ctx.Urls.Add(new ResourceUrlAnnotation { Url = $"{url}/.well-known/ai-platform", DisplayText = "Discovery" });
+            }
+        });
+        return gateway;
+    }
+
+    /// <summary>The model source: a Foundry emulator run as a container by <c>Aspire.Hosting.Foundry</c>.
+    /// The account key is read from the account's seeded keys.</summary>
+    public static IResourceBuilder<AIGatewayResource> WithFoundry(this IResourceBuilder<AIGatewayResource> gateway,
+        IResourceBuilder<FoundryResource> foundry, string account, Action<AIModelCatalogBuilder> models)
+    {
+        ArgumentNullException.ThrowIfNull(foundry);
+        ArgumentException.ThrowIfNullOrWhiteSpace(account);
+        var resource = foundry.Resource;
+        return AddUpstream(gateway, foundry.GetEndpoint(FoundryResource.HttpEndpointName), account, () =>
+            resource.Accounts.FirstOrDefault(a => a.Name == account)?.Keys.FirstOrDefault()?.Value
+            ?? throw new DistributedApplicationException(
+                $"Foundry account '{account}' on '{resource.Name}' has no key. Add it with WithAccount(\"{account}\", a => a.WithKeys(...))."),
+            models);
+    }
+
+    /// <summary>The model source: a Foundry emulator reached at an endpoint, e.g. one run from source as a project.</summary>
+    public static IResourceBuilder<AIGatewayResource> WithFoundry(this IResourceBuilder<AIGatewayResource> gateway,
+        EndpointReference foundryHttp, string account, string accountKey, Action<AIModelCatalogBuilder> models)
+    {
+        ArgumentNullException.ThrowIfNull(foundryHttp);
+        ArgumentException.ThrowIfNullOrWhiteSpace(account);
+        ArgumentException.ThrowIfNullOrWhiteSpace(accountKey);
+        return AddUpstream(gateway, foundryHttp, account, () => accountKey, models);
+    }
+
+    private static IResourceBuilder<AIGatewayResource> AddUpstream(IResourceBuilder<AIGatewayResource> gateway,
+        EndpointReference endpoint, string account, Func<string> accountKey, Action<AIModelCatalogBuilder> models)
+    {
+        ArgumentNullException.ThrowIfNull(gateway);
+        ArgumentNullException.ThrowIfNull(models);
+        var upstreams = gateway.Resource.Upstreams;
+        var id = upstreams.Count == 0 ? "foundry" : $"foundry-{upstreams.Count + 1}";
+        upstreams.Add(new AIGatewayResource.GatewayUpstream(id, endpoint, account, accountKey));
+
+        var catalog = new AIModelCatalogBuilder(id);
+        models(catalog);
+        foreach (var model in catalog.Models)
+        {
+            if (gateway.Resource.Models.Any(m => m.Id == model.Id))
+                throw new DistributedApplicationException($"Platform model '{model.Id}' is defined twice on '{gateway.Resource.Name}'.");
+            gateway.Resource.Models.Add(model);
+        }
+        foreach (var (role, model) in catalog.Defaults) gateway.Resource.TierDefaults[role] = model;
+
+        gateway.Resource.Dependencies.Add(endpoint.Resource);
+        if (gateway.Resource.Emulator is { } emulator) AddWait(emulator, gateway.ApplicationBuilder, endpoint.Resource);
+        return gateway;
+    }
+
+    /// <summary>A fictional person who can sign in through the built-in identity source (contracts C§3.5).</summary>
+    public static IResourceBuilder<AIGatewayResource> WithUser(this IResourceBuilder<AIGatewayResource> gateway,
+        string username, string displayName, bool admin = false)
+    {
+        ArgumentNullException.ThrowIfNull(gateway);
+        ArgumentException.ThrowIfNullOrWhiteSpace(username);
+        ArgumentException.ThrowIfNullOrWhiteSpace(displayName);
+        gateway.Resource.Users.RemoveAll(u => string.Equals(u.Username, username, StringComparison.OrdinalIgnoreCase));
+        gateway.Resource.Users.Add(new AIPlatformUser(username, displayName, admin));
+        return gateway;
+    }
+
+    /// <summary>Adds or replaces a tier. <c>experiment</c> and <c>standard</c> exist by default.</summary>
+    public static IResourceBuilder<AIGatewayResource> WithTier(this IResourceBuilder<AIGatewayResource> gateway,
+        string name, long tokensPerMinute, long tokensPerMonth)
+    {
+        ArgumentNullException.ThrowIfNull(gateway);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        gateway.Resource.Tiers[name] = new AIPlatformTier(tokensPerMinute, tokensPerMonth);
+        return gateway;
+    }
+
+    /// <summary>
+    /// Names the portal: <c>platform.portal</c> in discovery, an allowed CORS origin, and
+    /// <c>{portal}/callback</c> as the <c>aip-portal</c> client's redirect. Adds no wait: the portal
+    /// waits on its own registration, which waits on the platform.
+    /// </summary>
+    public static IResourceBuilder<AIGatewayResource> WithPortal(this IResourceBuilder<AIGatewayResource> gateway,
+        IResourceBuilder<IResourceWithEndpoints> portal, string endpointName = "http")
+    {
+        ArgumentNullException.ThrowIfNull(gateway);
+        ArgumentNullException.ThrowIfNull(portal);
+        gateway.Resource.Portals.Add((portal.Resource, endpointName));
+        return gateway;
+    }
+
+    /// <summary>An extra origin allowed to call discovery, <c>/api/v1</c> and the token endpoint from a browser.</summary>
+    public static IResourceBuilder<AIGatewayResource> WithAllowedOrigin(this IResourceBuilder<AIGatewayResource> gateway, string origin)
+    {
+        ArgumentNullException.ThrowIfNull(gateway);
+        var canonical = AIPlatformTokenCache.Canonicalize(origin);
+        if (!gateway.Resource.AllowedOrigins.Contains(canonical)) gateway.Resource.AllowedOrigins.Add(canonical);
+        return gateway;
+    }
+
+    /// <summary>A project the platform creates if it is missing, at every start (spec §8.5).</summary>
+    public static IResourceBuilder<AIGatewayResource> WithSeedProject(this IResourceBuilder<AIGatewayResource> gateway,
+        string id, string displayName, Action<AISeedProjectBuilder>? configure = null)
+    {
+        ArgumentNullException.ThrowIfNull(gateway);
+        if (!AIPlatformIds.IsValidId(id)) throw new ArgumentException($"'{id}' is not a valid project id (spec §5.4).", nameof(id));
+        ArgumentException.ThrowIfNullOrWhiteSpace(displayName);
+        var seed = new AISeedProjectBuilder();
+        configure?.Invoke(seed);
+        var owner = seed.OwnerName ?? gateway.Resource.Users.FirstOrDefault()?.Username
+            ?? throw new DistributedApplicationException($"Seed project '{id}' needs an owner: call Owner(...) or add a user first.");
+        foreach (var app in seed.Apps)
+            if (app.Request["context"] is System.Text.Json.Nodes.JsonObject context && context["projectName"] is null)
+                context["projectName"] = displayName;
+        gateway.Resource.SeedProjects.RemoveAll(p => p.Id == id);
+        gateway.Resource.SeedProjects.Add(new AIPlatformSeedProject(id, displayName,
+            seed.TierName ?? gateway.Resource.Options?.DefaultTier ?? "experiment", owner, seed.Members.ToList(),
+            seed.RoleMappings.Count == 0 ? null : new Dictionary<string, string>(seed.RoleMappings),
+            seed.Apps.Count == 0 ? null : seed.Apps.ToList()));
+        return gateway;
+    }
+
+    // ---- consumer verb ------------------------------------------------------------------------
+
+    /// <summary>
+    /// Registers the app in <paramref name="project"/> on a platform in this AppHost, and injects the
+    /// spec §15 variables (<c>AI_*</c>, <c>OPENAI_*</c>, and <c>ANTHROPIC_*</c> set empty) when it starts.
+    /// </summary>
+    /// <remarks>
+    /// Adds a child resource <c>{app}-ai</c> that the app waits for. It signs in with the cache
+    /// <c>pks ai login</c> writes (<c>$PKS_AI_HOME</c>, default <c>~/.pks-cli/ai</c>), puts the app and
+    /// stage, and reuses or mints a developer key. Until someone has signed in and created the
+    /// project, it shows <c>Login required</c> or <c>Waiting</c>, and the app waits; a login in another
+    /// terminal brings the app up with no command. Run mode only: in publish mode this does nothing.
+    /// </remarks>
+    public static IResourceBuilder<T> WithAIPlatform<T>(this IResourceBuilder<T> app,
+        IResourceBuilder<AIGatewayResource> platform, string project, Action<AIRegistrationBuilder>? configure = null)
+        where T : IResourceWithEnvironment, IResourceWithWaitSupport
+    {
+        ArgumentNullException.ThrowIfNull(app);
+        ArgumentNullException.ThrowIfNull(platform);
+        var gateway = platform.Resource;
+        if (gateway.Emulator is null)
+            throw new InvalidOperationException($"AI gateway '{gateway.Name}' has no emulator; call RunAsEmulator() before WithAIPlatform().");
+
+        Func<string, object> appUrl;
+        if (gateway.Options?.PublicUrl is { } publicUrl)
+        {
+            var origin = AIPlatformTokenCache.Canonicalize(publicUrl);
+            if (app.Resource.IsContainer()) origin = AIPlatformBinding.ForContainer(origin);
+            appUrl = suffix => origin + suffix;
+        }
+        else
+        {
+            var endpoint = gateway.Endpoint;
+            appUrl = suffix => ReferenceExpression.Create($"{endpoint}{suffix}");
+        }
+
+        return AddRegistration(app, project, configure, async ct =>
+            gateway.FixedPlatformUrl ?? AIPlatformTokenCache.Canonicalize((await gateway.Endpoint.GetValueAsync(ct).ConfigureAwait(false))!),
+            gateway.Emulator, appUrl);
+    }
+
+    /// <summary>
+    /// Registers the app in <paramref name="project"/> on a platform at <paramref name="platformUrl"/>
+    /// (outside this AppHost). Loopback hosts are rewritten to <c>host.docker.internal</c> for containers.
+    /// </summary>
+    public static IResourceBuilder<T> WithAIPlatform<T>(this IResourceBuilder<T> app,
+        string platformUrl, string project, Action<AIRegistrationBuilder>? configure = null)
+        where T : IResourceWithEnvironment, IResourceWithWaitSupport
+    {
+        ArgumentNullException.ThrowIfNull(app);
+        var origin = AIPlatformTokenCache.Canonicalize(platformUrl);
+        var forApp = app.Resource.IsContainer() ? AIPlatformBinding.ForContainer(origin) : origin;
+        return AddRegistration(app, project, configure, _ => Task.FromResult(origin), waitFor: null, suffix => forApp + suffix);
+    }
+
+    private static IResourceBuilder<T> AddRegistration<T>(IResourceBuilder<T> app, string project,
+        Action<AIRegistrationBuilder>? configure, Func<CancellationToken, Task<string>> hostPlatformUrl,
+        IResource? waitFor, Func<string, object> appUrl)
+        where T : IResourceWithEnvironment, IResourceWithWaitSupport
+    {
+        if (!AIPlatformIds.IsValidId(project))
+            throw new ArgumentException($"'{project}' is not a valid project id (spec §5.4).", nameof(project));
+        var builder = new AIRegistrationBuilder();
+        configure?.Invoke(builder);
+        var appId = builder.AppId ?? AIPlatformIds.Slug(app.Resource.Name)
+            ?? throw new ArgumentException($"Resource name '{app.Resource.Name}' gives no valid app id; set one with r => r.App(\"...\").");
+        var spec = new RegistrationSpec(app.Resource.Name, project, appId, builder.StageId, builder.BindingName,
+            builder.EffectiveRoles, builder.EffectiveDefaultRole, builder.EffectiveFamilies, builder);
+        AIPlatformBinding.Validate(spec);
+
+        // One binding per name and one writer per unprefixed family (spec §15.5).
+        var existing = app.Resource.Annotations.OfType<AIPlatformBindingAnnotation>().ToList();
+        if (existing.Any(b => b.Spec.BindingName.Equals(spec.BindingName, StringComparison.OrdinalIgnoreCase)))
+            throw new DistributedApplicationException($"'{app.Resource.Name}' already has an AI binding named '{spec.BindingName}'.");
+        foreach (var family in spec.Families)
+            if (existing.Any(b => b.Spec.Families.Contains(family)))
+                throw new DistributedApplicationException(
+                    $"'{app.Resource.Name}' would get the {family} SDK variables twice (spec §15.5). Give the second binding Families(...) without '{family}'.");
+
+        if (!app.ApplicationBuilder.ExecutionContext.IsRunMode) return app; // slice 1: run mode only
+
+        var annotation = new AIPlatformBindingAnnotation(spec);
+        app.WithAnnotation(annotation);
+
+        var registration = new AIRegistrationResource($"{app.Resource.Name}-{AIPlatformIds.Slug(spec.BindingName) ?? "ai"}", app.Resource, spec);
+        var reg = app.ApplicationBuilder.AddResource(registration)
+            .WithInitialState(new CustomResourceSnapshot
+            {
+                ResourceType = "AIRegistration",
+                State = KnownResourceStates.NotStarted,
+                Properties =
+                [
+                    new("ai.project", spec.Project),
+                    new("ai.app", spec.App),
+                    new("ai.stage", spec.Stage),
+                    new("ai.roles", string.Join(", ", spec.Roles.Select(r => r.Name))),
+                ],
+            })
+            .WithIconName("Key")
+            .WithParentRelationship(app.Resource)
+            .ExcludeFromManifest();
+
+        var loop = new RegistrationLoop(registration, hostPlatformUrl, waitFor);
+        reg.OnInitializeResource((resource, e, ct) =>
+        {
+            loop.Start(e.Services, e.Logger, ct);
+            return Task.CompletedTask;
+        });
+        reg.WithCommand("retry-login", "Retry after login",
+            ctx => loop.RetryAsync(ctx.Services, ctx.CancellationToken),
+            new CommandOptions
+            {
+                Description = "Repeat the registration (after pks ai login or pks ai project create), then restart the app.",
+                IconName = "ArrowClockwise",
+                IsHighlighted = true,
+            });
+
+        app.WaitFor(reg);
+        app.WithEnvironment(async ctx =>
+        {
+            if (!ctx.ExecutionContext.IsRunMode) return;
+            var result = await loop.EnsureFreshAsync(() => ctx.ExecutionContext.Services, ctx.CancellationToken).ConfigureAwait(false);
+            foreach (var (name, value) in AIPlatformBinding.Variables(spec, result, appUrl))
+                ctx.EnvironmentVariables[name] = value;
+            AIPlatformBinding.BlankUnclaimedFamilies(ctx.EnvironmentVariables,
+                ctx.Resource.Annotations.OfType<AIPlatformBindingAnnotation>().SelectMany(b => b.Spec.Families));
+        });
+        return app;
+    }
+
+    // ---- internals ----------------------------------------------------------------------------
+
+    private static void AddWait(IResource waiter, IDistributedApplicationBuilder app, IResource dependency)
+    {
+        if (ReferenceEquals(waiter, dependency)) return;
+        if (waiter.Annotations.OfType<WaitAnnotation>().Any(w => ReferenceEquals(w.Resource, dependency))) return;
+        waiter.Annotations.Add(new WaitAnnotation(dependency, WaitType.WaitUntilHealthy));
+    }
+
+    /// <summary>Serialises the options into <c>AIP_EMULATOR_JSON</c> at start, after every With* call.
+    /// Upstream URLs stay endpoint expressions, so Aspire resolves them for the runner's network.</summary>
+    internal static async Task ConfigureEmulatorEnvironmentAsync(AIGatewayResource gateway, EnvironmentCallbackContext ctx,
+        string dataDir, bool container)
+    {
+        var options = gateway.Options ?? new AIGatewayEmulatorOptions();
+        var publicUrl = gateway.FixedPlatformUrl
+            ?? AIPlatformTokenCache.Canonicalize((await gateway.Endpoint.GetValueAsync(ctx.CancellationToken).ConfigureAwait(false))!);
+
+        var portals = new List<string>();
+        foreach (var (resource, endpointName) in gateway.Portals)
+            portals.Add(await PortalOriginAsync(resource, endpointName, ctx.CancellationToken).ConfigureAwait(false));
+        var origins = portals.Concat(gateway.AllowedOrigins).Distinct(StringComparer.Ordinal).ToList();
+
+        var users = gateway.Users.Count > 0 ? gateway.Users.ToList() : DefaultUsers;
+        var tokens = new List<(string Token, EndpointReference Endpoint)>();
+        var upstreams = gateway.Upstreams.Select((u, i) =>
+        {
+            var token = $"__AIP_UPSTREAM_{i}__";
+            tokens.Add((token, u.Endpoint));
+            return new AIPlatformUpstream(u.Id, "foundry-emulator", token, u.Account, u.AccountKey());
+        }).ToList();
+
+        var config = new AIPlatformEmulatorConfig
+        {
+            PublicUrl = publicUrl,
+            DataDir = container ? "/data" : dataDir,
+            Platform = new AIPlatformInfo(options.Name, options.Operator, "twin", portals.FirstOrDefault()),
+            AllowedOrigins = origins,
+            SelfServiceProjects = options.SelfServiceProjects,
+            DefaultTier = options.DefaultTier,
+            DemoApproval = options.DemoApproval,
+            Users = users,
+            Clients =
+            [
+                new AIPlatformClient("aip-cli", ["device_code", "refresh_token"]),
+                new AIPlatformClient("aip-portal", ["authorization_code", "refresh_token"], portals.Select(p => $"{p}/callback").ToList()),
+            ],
+            Tiers = new Dictionary<string, AIPlatformTier>(gateway.Tiers),
+            Upstreams = upstreams,
+            Models = gateway.Models.ToList(),
+            TierDefaults = new Dictionary<string, string>(gateway.TierDefaults),
+            SeedProjects = gateway.SeedProjects.ToList(),
+        };
+        var json = JsonSerializer.Serialize(config, AIPlatformEmulatorConfig.JsonOptions);
+        ctx.EnvironmentVariables[EnvConfig] = tokens.Count == 0 ? json : Splice(json, tokens);
+    }
+
+    internal static readonly IReadOnlyList<AIPlatformUser> DefaultUsers =
+    [
+        new("mikkel.lund@tangkraft.test", "Mikkel Lund", false),
+        new("anders.berg@tangkraft.test", "Anders Berg", true),
+    ];
+
+    private static ReferenceExpression Splice(string json, List<(string Token, EndpointReference Endpoint)> tokens)
+    {
+        var builder = new ReferenceExpressionBuilder();
+        var rest = json;
+        while (rest.Length > 0)
+        {
+            var next = tokens.Select(t => (t, Index: rest.IndexOf(t.Token, StringComparison.Ordinal)))
+                .Where(x => x.Index >= 0).OrderBy(x => x.Index).FirstOrDefault();
+            if (next.t.Token is null)
+            {
+                builder.AppendLiteral(Escape(rest));
+                break;
+            }
+            builder.AppendLiteral(Escape(rest[..next.Index]));
+            builder.AppendValueProvider(next.t.Endpoint);
+            rest = rest[(next.Index + next.t.Token.Length)..];
+        }
+        return builder.Build();
+
+        // AppendLiteral leaves an existing "{{" or "}}" alone as if already escaped, which eats a
+        // brace of JSON such as {}}; doubling every brace first keeps them all.
+        static string Escape(string literal) => literal.Replace("{", "{{").Replace("}", "}}");
+    }
+
+    private static async Task<string> PortalOriginAsync(IResourceWithEndpoints resource, string endpointName, CancellationToken ct)
+    {
+        // A browser origin is always the host-side address, never a container-network one.
+        var annotation = resource.Annotations.OfType<EndpointAnnotation>().FirstOrDefault(a => a.Name == endpointName)
+            ?? throw new DistributedApplicationException($"Portal '{resource.Name}' has no endpoint named '{endpointName}'.");
+        if (annotation.Port is { } port) return $"{annotation.UriScheme}://localhost:{port}";
+        var url = await new EndpointReference(resource, endpointName).GetValueAsync(ct).ConfigureAwait(false);
+        return AIPlatformTokenCache.Canonicalize(url!);
+    }
+
+    /// <summary>The gateway shows <c>Running</c> once its emulator is running and healthy, and mirrors its failures.</summary>
+    private static async Task MirrorEmulatorStateAsync(AIGatewayResource gateway, ResourceNotificationService notifications,
+        ILogger logger, CancellationToken ct)
+    {
+        if (gateway.Emulator is not { } emulator)
+        {
+            logger.LogError("AI gateway '{Name}' has no emulator; call RunAsEmulator().", gateway.Name);
+            await notifications.PublishUpdateAsync(gateway, s => s with { State = KnownResourceStates.FailedToStart }).ConfigureAwait(false);
+            return;
+        }
+        string? last = null;
+        try
+        {
+            await notifications.PublishUpdateAsync(gateway, s => s with { State = new ResourceStateSnapshot("Starting", KnownResourceStateStyles.Info) }).ConfigureAwait(false);
+            await foreach (var evt in notifications.WatchAsync(ct).ConfigureAwait(false))
+            {
+                if (!ReferenceEquals(evt.Resource, emulator)) continue;
+                var state = evt.Snapshot.State?.Text;
+                ResourceStateSnapshot mirrored = state == KnownResourceStates.Running && evt.Snapshot.HealthStatus == HealthStatus.Healthy
+                    ? new ResourceStateSnapshot(KnownResourceStates.Running, KnownResourceStateStyles.Success)
+                    : state is { } s && KnownResourceStates.TerminalStates.Contains(s)
+                        ? new ResourceStateSnapshot(s, KnownResourceStateStyles.Error)
+                        : new ResourceStateSnapshot("Starting", KnownResourceStateStyles.Info);
+                if (mirrored.Text == last) continue;
+                last = mirrored.Text;
+                await notifications.PublishUpdateAsync(gateway, s => s with
+                {
+                    State = mirrored,
+                    StartTimeStamp = mirrored.Text == KnownResourceStates.Running ? DateTime.UtcNow : s.StartTimeStamp,
+                    Properties = [.. s.Properties.Where(p => p.Name != "ai.emulator"), new("ai.emulator", emulator.Name)],
+                }).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+    }
+}
+
+/// <summary>Marks an app as bound to an AI platform; one per binding name.</summary>
+internal sealed class AIPlatformBindingAnnotation(RegistrationSpec spec) : IResourceAnnotation
+{
+    public RegistrationSpec Spec { get; } = spec;
+}

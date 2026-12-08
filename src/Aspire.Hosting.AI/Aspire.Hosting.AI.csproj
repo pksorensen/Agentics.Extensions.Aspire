@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>Agentics.Extensions.Aspire.AI</PackageId>
+    <Description>Aspire hosting for an AI platform that speaks the open ai-platform/1 protocol: AddAIGateway(...).RunAsEmulator() runs a local platform in front of a Foundry emulator, and WithAIPlatform(...) registers an app in a project, mints a developer key from the `pks ai login` cache and injects AI_*, OPENAI_* and ANTHROPIC_* variables.</Description>
+    <PackageTags>$(PackageTags);ai;openai;ai-platform;gateway;emulator</PackageTags>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Aspire.Hosting" Version="17.0.1" />
+    <PackageReference Include="Aspire.Hosting.Dotnet" Version="17.0.1" />
+    <ProjectReference Include="../Aspire.Hosting.Foundry/Aspire.Hosting.Foundry.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Aspire.Hosting.AI.Tests" />
+  </ItemGroup>
+</Project>

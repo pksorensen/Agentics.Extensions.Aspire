@@ -14,6 +14,7 @@ Source for the published packages. Each folder is one NuGet package
 | `Aspire.Hosting.MicrosoftGraph/` | `Agentics.Extensions.Aspire.MicrosoftGraph` |
 | `Aspire.Hosting.AzureResourceManager/` | `Agentics.Extensions.Aspire.AzureResourceManager` |
 | `Aspire.Hosting.Foundry/` | `Agentics.Extensions.Aspire.Foundry` |
+| `Aspire.Hosting.AI/` | `Agentics.Extensions.Aspire.AI` |
 
 `MicrosoftTenant.Emulator/` is the reference emulator host used by the three
 Microsoft/Azure packages. It is published as a container, not a NuGet package.

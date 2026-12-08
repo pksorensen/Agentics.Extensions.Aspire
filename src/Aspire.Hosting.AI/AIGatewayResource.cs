@@ -1,0 +1,125 @@
+using System.Reflection;
+using Aspire.Hosting.AI;
+using Aspire.Hosting.ApplicationModel;
+
+namespace Aspire.Hosting;
+
+/// <summary>
+/// An AI platform that speaks ai-platform/1 (an "AI gateway"). In slice 1 it always runs as the
+/// local emulator (<see cref="AIGatewayHostingExtensions.RunAsEmulator"/>).
+/// </summary>
+/// <remarks>
+/// This is a logical resource. The process that serves the platform is its child
+/// <see cref="Emulator"/> (<c>{name}-emulator</c>): a .NET project run from source or a container.
+/// DCP only launches projects, executables and containers, so the gateway itself mirrors the
+/// emulator's state: it shows <c>Running</c> once the emulator's <c>/healthz</c> is healthy, which
+/// is what <c>WaitFor(gateway)</c> waits on. Use <see cref="Endpoint"/> or <see cref="PlatformUrl"/>
+/// for the address; the gateway has no endpoints of its own.
+/// </remarks>
+public sealed class AIGatewayResource : Resource
+{
+    public const string HttpEndpointName = "http";
+
+    internal AIGatewayResource(string name) : base(name) { }
+
+    /// <summary>The resource that runs the platform. Set by <c>RunAsEmulator</c>.</summary>
+    public IResourceWithEndpoints? Emulator { get; internal set; }
+
+    /// <summary>The emulator's <c>http</c> endpoint.</summary>
+    public EndpointReference Endpoint => Emulator is null
+        ? throw new InvalidOperationException($"AI gateway '{Name}' has no emulator yet; call RunAsEmulator() first.")
+        : new EndpointReference(Emulator, HttpEndpointName);
+
+    /// <summary>The platform origin (<c>platform.id</c>), e.g. <c>http://localhost:7300</c>.</summary>
+    public ReferenceExpression PlatformUrl => FixedPlatformUrl is { } fixedUrl
+        ? ReferenceExpression.Create($"{fixedUrl}")
+        : ReferenceExpression.Create($"{Endpoint}");
+
+    /// <summary>Set when the origin is known before start: a fixed host port or an explicit public URL.</summary>
+    public string? FixedPlatformUrl => Options?.PublicUrl is { } publicUrl
+        ? AIPlatformTokenCache.Canonicalize(publicUrl)
+        : Options?.HostPort is { } port ? $"http://localhost:{port}" : null;
+
+    internal AIGatewayEmulatorOptions? Options { get; set; }
+
+    internal List<AIPlatformUser> Users { get; } = [];
+    internal Dictionary<string, AIPlatformTier> Tiers { get; } = new(StringComparer.Ordinal)
+    {
+        ["experiment"] = new(200_000, 5_000_000),
+        ["standard"] = new(60_000, 10_000_000),
+    };
+    internal List<GatewayUpstream> Upstreams { get; } = [];
+    internal List<AIPlatformModel> Models { get; } = [];
+    internal Dictionary<string, string> TierDefaults { get; } = new(StringComparer.Ordinal);
+    internal List<(IResourceWithEndpoints Resource, string EndpointName)> Portals { get; } = [];
+    internal List<string> AllowedOrigins { get; } = [];
+    internal List<AIPlatformSeedProject> SeedProjects { get; } = [];
+    internal List<IResource> Dependencies { get; } = [];
+
+    internal sealed record GatewayUpstream(string Id, EndpointReference Endpoint, string Account, Func<string> AccountKey);
+
+    internal static string PackageVersion { get; } =
+        (typeof(AIGatewayResource).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "latest")
+        .Split('+')[0];
+}
+
+/// <summary>Options for <c>RunAsEmulator</c> (contracts C§5).</summary>
+public sealed class AIGatewayEmulatorOptions
+{
+    /// <summary>A fixed host port, unproxied, so tools outside the AppHost (pks, Codex, curl) can reach it.</summary>
+    public int? HostPort { get; set; }
+
+    /// <summary>The platform origin clients use. Default <c>http://localhost:{HostPort}</c>.</summary>
+    public string? PublicUrl { get; set; }
+
+    /// <summary>Container image. Default <c>ghcr.io/pksorensen/ai-platform-emulator</c>.</summary>
+    public string? Image { get; set; }
+
+    /// <summary>Image tag. Default: this package's version.</summary>
+    public string? Tag { get; set; }
+
+    /// <summary>Build the image from a checkout of this repository (the directory holding <c>src/</c>).</summary>
+    public string? DockerfileContext { get; set; }
+
+    /// <summary>Run <c>AIPlatform.Emulator.csproj</c> from source as a .NET project instead of a container.
+    /// Relative paths are resolved against the AppHost directory.</summary>
+    public string? SourceProject { get; set; }
+
+    /// <summary>Where the platform keeps its state. Default <c>{AppHostDir}/.local/ai-platform/{resourceName}</c>.
+    /// Delete it for a clean demo.</summary>
+    public string? DataDir { get; set; }
+
+    public string Name { get; set; } = "AI Platform";
+    public string Operator { get; set; } = "IT";
+    public bool SelfServiceProjects { get; set; } = true;
+
+    /// <summary>Serves the demo-only headless device approval under <c>/x/agentics/demo/</c>.</summary>
+    public bool DemoApproval { get; set; } = true;
+
+    public string DefaultTier { get; set; } = "experiment";
+}
+
+/// <summary>
+/// The registration of one app in one project and stage (contracts C§6). Shown under the app in the
+/// dashboard as <c>{app}-ai</c>; the app waits for it. Its state says what is missing: a sign-in, the
+/// project, an approval, or nothing.
+/// </summary>
+public sealed class AIRegistrationResource : Resource
+{
+    internal AIRegistrationResource(string name, IResource app, RegistrationSpec spec) : base(name)
+    {
+        App = app;
+        Spec = spec;
+    }
+
+    /// <summary>The app this registration belongs to. Not <c>IResourceWithParent</c>: the app waits
+    /// for this resource, and Aspire forbids waiting on one's own child.</summary>
+    public IResource App { get; }
+
+    public string Project => Spec.Project;
+    public string AppId => Spec.App;
+    public string Stage => Spec.Stage;
+
+    internal RegistrationSpec Spec { get; }
+    internal RegistrationResult? Result { get; set; }
+}
