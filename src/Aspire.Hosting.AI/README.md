@@ -64,6 +64,14 @@ var ai = builder.AddAIGateway("ai")
 - makes the platform wait for the tenant, whose issuer must be fixed (`HostPort` or `PublicUrl`);
 - gives every `WithPortal` resource `AIP_PORTAL_CLIENT_ID`, the portal's client id.
 
+The two app registrations are named `{Name} · developer tools` and `{Name} · Home`, which is what
+the tenant's "Pick an account" page shows after "Sign in to".
+
+The platform's own pages (the code page, "Signed in", errors) take the tenant's company branding
+(`WithCompanyBranding`: accent, logo, background), so the person sees one look from the code page
+to the sign-in and back. `RunAsEmulator(o => o.PageNote = "…")` adds one line under every such page,
+for example a fictional-demo marker. Without a tenant they keep the neutral look.
+
 The platform then **brokers** the sign-in (ai-platform/1 §7.2). Discovery says `brokered: true`,
 `auth.issuer` is the tenant, and the device flow runs at the platform (`/oauth/device/code`,
 `/oauth/token`). `pks ai login` shows a code; the verification page sends the person on to the

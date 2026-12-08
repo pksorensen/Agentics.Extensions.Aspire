@@ -98,6 +98,11 @@ public sealed class AIGatewayEmulatorOptions
     public bool DemoApproval { get; set; } = true;
 
     public string DefaultTier { get; set; } = "experiment";
+
+    /// <summary>One line under every page the platform serves itself (device code, callback, picker),
+    /// e.g. "Fictional demo". With <c>WithSignIn</c> those pages also take the tenant's company branding
+    /// (accent, wordmark, background), so the person sees one look from the code page to the sign-in.</summary>
+    public string? PageNote { get; set; }
 }
 
 /// <summary>

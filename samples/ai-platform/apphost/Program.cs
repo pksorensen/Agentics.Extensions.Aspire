@@ -63,6 +63,7 @@ var ai = builder.AddAIGateway("ai")
         o.HostPort = P("Platform", 7300);
         o.Name = "Tangkraft AI";
         o.Operator = "Tangkraft IT";
+        o.PageNote = "Fictional demo: every person, project, key and figure here is invented.";
         o.SourceProject = "../../../src/AIPlatform.Emulator/AIPlatform.Emulator.csproj";
     })
     .WithFoundry(foundry.GetEndpoint("http"), Account, AccountKey, m => m

@@ -48,8 +48,8 @@ public sealed class BrokeredSignInTests : IAsyncLifetime
         builder.Configuration["MICROSOFT_TENANT_PUBLIC_URL"] = TenantUrl;
         builder.Configuration["MICROSOFT_TENANT_ALLOW_UNKNOWN_USERS"] = "false";
         builder.Configuration["MICROSOFT_TENANT_SEED_JSON"] = JsonSerializer.Serialize(new MicrosoftTenantSeed("tangkraft.test", TenantId,
-            [new("Tangkraft AI (developer tools)", CliClient, null) { AllowPublicClient = true },
-             new("Tangkraft AI Home", PortalClient, null) { AllowPublicClient = true }],
+            [new("Tangkraft AI · developer tools", CliClient, null) { AllowPublicClient = true },
+             new("Tangkraft AI · Home", PortalClient, null) { AllowPublicClient = true }],
             [new(MicrosoftTenantState.ObjectIdFor(Mikkel), "Mikkel Lund", Mikkel, []),
              new(MicrosoftTenantState.ObjectIdFor(Anders), "Anders Berg", Anders, ["Platform.Admin"])]));
         builder.Services.AddMicrosoftTenantEmulator(builder.Configuration);
@@ -64,6 +64,12 @@ public sealed class BrokeredSignInTests : IAsyncLifetime
         {
             ["issuer"] = Issuer, ["clientId"] = CliClient, ["portalClientId"] = PortalClient,
             ["adminRole"] = "Platform.Admin", ["displayName"] = "Tangkraft sign-in",
+        };
+        seed["branding"] = new JsonObject
+        {
+            ["accentColor"] = "#0b6a0b", ["backgroundColor"] = "red;}body{display:none",
+            ["logo"] = "data:image/svg+xml;base64,PHN2Zy8+", ["backgroundImage"] = "javascript:alert(1)",
+            ["note"] = "Fictional demo <b>only</b>",
         };
         var tenantHandler = _tenant.GetTestServer().CreateHandler();
         _platform = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
@@ -217,6 +223,12 @@ public sealed class BrokeredSignInTests : IAsyncLifetime
         Assert.Contains("Continue to Tangkraft sign-in", html);
         Assert.Contains("color-scheme: light", html);
         Assert.DoesNotContain("prefers-color-scheme: dark", html);
+        // The page wears the configured branding, and drops what would not be safe in CSS or HTML.
+        Assert.Contains("--accent:#0b6a0b", html);
+        Assert.Contains("src=\"data:image/svg+xml;base64,PHN2Zy8+\"", html);
+        Assert.Contains("Fictional demo &lt;b&gt;only&lt;/b&gt;", html);
+        Assert.DoesNotContain("display:none", html);
+        Assert.DoesNotContain("javascript:", html);
 
         using var go = await _client.PostAsync("/oauth/device", new FormUrlEncodedContent(new Dictionary<string, string>
         {

@@ -40,6 +40,10 @@ public sealed class EmulatorConfig
     /// <summary>Geographies the platform may expose at all (discovery <c>dataBoundary.max</c>).</summary>
     public List<string>? DataBoundaryMax { get; set; }
 
+    /// <summary>The look of the platform's own pages (the device verification, the callback, the
+    /// built-in picker), contracts C§3.4. Null keeps the neutral look.</summary>
+    public PageBrandingConfig? Branding { get; set; }
+
     internal static readonly JsonSerializerOptions ReadOptions = new(JsonSerializerDefaults.Web)
     {
         ReadCommentHandling = JsonCommentHandling.Skip,
@@ -151,6 +155,40 @@ public sealed class SignInConfig
         Audience = Audience!.TrimEnd('/');
         if (string.IsNullOrWhiteSpace(AdminRole)) AdminRole = "Platform.Admin";
     }
+}
+
+/// <summary>
+/// The platform's own pages sit between a terminal and the sign-in page, so they wear the same look:
+/// accent, wordmark and background, usually copied from the sign-in tenant by the hosting package.
+/// Every value lands in HTML or CSS, so anything that does not validate is ignored, never written.
+/// </summary>
+public sealed class PageBrandingConfig
+{
+    /// <summary>CSS colour of buttons and links.</summary>
+    public string? AccentColor { get; set; }
+
+    /// <summary>CSS colour behind the card (and behind <see cref="BackgroundImage"/>).</summary>
+    public string? BackgroundColor { get; set; }
+
+    /// <summary><c>data:image/...;base64,</c> URI drawn full-bleed behind the card.</summary>
+    public string? BackgroundImage { get; set; }
+
+    /// <summary><c>data:image/...;base64,</c> URI of a wordmark shown at the top of the card.</summary>
+    public string? Logo { get; set; }
+
+    /// <summary>One line under the card on every page, e.g. a marker that the platform is a demo.</summary>
+    public string? Note { get; set; }
+
+    private static readonly System.Text.RegularExpressions.Regex SafeColor =
+        new(@"^(#[0-9a-fA-F]{3,8}|[a-zA-Z]+|[a-zA-Z]+\([0-9a-zA-Z.,%/\s+-]*\))$");
+    private static readonly System.Text.RegularExpressions.Regex SafeImage =
+        new(@"^data:image/(svg\+xml|png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$");
+
+    internal static string? Color(string? value) =>
+        value is { Length: > 0 and <= 64 } v && SafeColor.IsMatch(v.Trim()) ? v.Trim() : null;
+
+    internal static string? Image(string? value) =>
+        value is not null && SafeImage.IsMatch(value) ? value : null;
 }
 
 public sealed class PlatformInfo

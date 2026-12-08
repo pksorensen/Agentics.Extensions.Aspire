@@ -424,9 +424,20 @@ public static class AIGatewayHostingExtensions
             TierDefaults = new Dictionary<string, string>(gateway.TierDefaults),
             SeedProjects = gateway.SeedProjects.ToList(),
             SignIn = gateway.SignIn?.ToConfig(),
+            Branding = PageBranding(gateway, options),
         };
         var json = JsonSerializer.Serialize(config, AIPlatformEmulatorConfig.JsonOptions);
         ctx.EnvironmentVariables[EnvConfig] = tokens.Count == 0 ? json : Splice(json, tokens);
+    }
+
+    /// <summary>The platform's pages wear the sign-in tenant's company branding, read here (at start) so it
+    /// does not matter whether <c>WithCompanyBranding</c> ran before or after <c>WithSignIn</c>.</summary>
+    internal static AIPlatformPageBranding? PageBranding(AIGatewayResource gateway, AIGatewayEmulatorOptions options)
+    {
+        var tenant = gateway.SignIn?.Tenant.Branding;
+        var note = string.IsNullOrWhiteSpace(options.PageNote) ? null : options.PageNote.Trim();
+        if (tenant is null && note is null) return null;
+        return new AIPlatformPageBranding(tenant?.AccentColor, tenant?.BackgroundColor, tenant?.BackgroundImageDataUri, tenant?.LogoDataUri, note);
     }
 
     internal static readonly IReadOnlyList<AIPlatformUser> DefaultUsers =

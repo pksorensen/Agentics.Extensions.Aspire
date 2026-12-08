@@ -284,33 +284,55 @@ internal static class Identity
 
     /// <summary>The platform's own sign-in pages. Always light: the pages are read in a browser whose
     /// colour scheme is the person's, and a dark list of names read as broken (gap G-09).</summary>
-    internal static IResult Page(EmulatorConfig config, string title, string body, int status = 200, bool demo = true) => Results.Content($$"""
+    internal static IResult Page(EmulatorConfig config, string title, string body, int status = 200, bool demo = true)
+    {
+        var b = config.Branding;
+        var accent = PageBrandingConfig.Color(b?.AccentColor) ?? "#2f5d8a";
+        var bgColor = PageBrandingConfig.Color(b?.BackgroundColor);
+        var bgImage = PageBrandingConfig.Image(b?.BackgroundImage);
+        var logo = PageBrandingConfig.Image(b?.Logo);
+        var note = b?.Note is { Length: > 0 } n ? n.Trim() : null;
+        var backdrop = (bgColor ?? "#f6f7f9") + (bgImage is null ? "" : $" url(\"{bgImage}\") center / cover no-repeat");
+        var branded = bgColor is not null || bgImage is not null;
+        return Results.Content($$"""
         <!doctype html>
         <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
         <title>{{H(title)}} · {{H(config.Platform.Name)}}</title>
         <style>
-          :root { color-scheme: light; --fg:#1b1f24; --bg:#f6f7f9; --card:#fff; --line:#d8dde3; --accent:#2f5d8a; --muted:#5b6470; }
-          html, body { background: var(--bg); }
-          body { font: 16px/1.5 system-ui, sans-serif; color: var(--fg); margin: 0; }
-          main { max-width: 30rem; margin: 3rem auto; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 1.5rem 1.75rem; }
-          h1 { font-size: 1.25rem; margin: 0 0 .25rem; } .muted { color: var(--muted); font-size: .9rem; }
+          :root { color-scheme: light; --fg:#1b1f24; --bg:#f6f7f9; --card:#fff; --line:#d8dde3; --accent:{{accent}}; --muted:#5b6470; }
+          html { background: var(--bg); }
+          body { font: 16px/1.5 system-ui, sans-serif; color: var(--fg); margin: 0; min-height: 100vh; box-sizing: border-box;
+                 background: {{backdrop}}; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 2rem 1rem; }
+          main { width: 100%; max-width: 30rem; box-sizing: border-box; background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+                 padding: 1.75rem 2rem; {{(branded ? "box-shadow: 0 12px 40px rgba(0,0,0,.18); border-color: transparent;" : "")}} }
+          .logo { display: block; max-height: 34px; max-width: 70%; margin: 0 0 1.1rem; }
+          h1 { font-size: 1.35rem; margin: 0 0 .25rem; } .muted { color: var(--muted); font-size: .9rem; }
+          a { color: var(--accent); }
           .demo { margin: 1rem 0; padding: .5rem .75rem; border-left: 3px solid var(--accent); font-size: .9rem; }
-          code.uc { font-size: 1.4rem; letter-spacing: .12em; }
+          code.uc { font-size: 1.5rem; letter-spacing: .14em; font-weight: 600; }
           button { display: block; width: 100%; text-align: left; margin: .5rem 0; padding: .7rem .9rem; border-radius: 8px;
                    border: 1px solid var(--line); background: transparent; color: inherit; font: inherit; cursor: pointer; }
-          button:hover { border-color: var(--accent); } button.deny { text-align: center; color: var(--muted); }
+          button:hover { border-color: var(--accent); } button.deny { text-align: center; color: var(--muted); border-color: transparent; }
           button.primary { text-align: center; background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+          button.primary:hover { filter: brightness(.92); }
           input[type=text] { color: var(--fg); background: #fff; border: 1px solid var(--line); border-radius: 8px; }
           input[type=text] { font: inherit; font-size: 1.2rem; letter-spacing: .1em; padding: .5rem; width: 100%; box-sizing: border-box; text-transform: uppercase; }
+          input[type=text]:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
           .who { font-weight: 600; } .tag { font-size: .8rem; color: var(--muted); }
+          .note { margin: 1.1rem 0 0; font-size: .85rem; color: var(--muted); text-align: center; }
+          .note.pill { background: rgba(255,255,255,.9); color: #3b4048; padding: .3rem .9rem; border-radius: 999px; }
         </style></head>
         <body><main>
+        {{(logo is null ? "" : $"<img class=\"logo\" src=\"{logo}\" alt=\"{H(config.Platform.Name)}\">")}}
         <h1>{{H(title)}}</h1>
         <p class="muted">{{H(config.Platform.Name)}} · {{H(config.Platform.Operator)}}</p>
         {{(demo ? "<p class=\"demo\" data-aip-demo-signin=\"1\">Demo sign-in, fictional people only.</p>" : "")}}
         {{body}}
-        </main></body></html>
+        </main>
+        {{(note is null ? "" : $"<p class=\"note{(branded ? " pill" : "")}\" data-aip-page-note=\"1\">{H(note)}</p>")}}
+        </body></html>
         """, "text/html; charset=utf-8", statusCode: status);
+    }
 
     private static string Picker(EmulatorConfig config, string hidden) =>
         string.Concat(config.Users.Select(u => $"""

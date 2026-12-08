@@ -30,6 +30,9 @@ public sealed record AIPlatformEmulatorConfig
     /// <summary>Brokered sign-in (contracts C§3.5b); null means the built-in <c>/idp</c>.</summary>
     public AIPlatformSignInConfig? SignIn { get; init; }
 
+    /// <summary>The look of the platform's own pages (contracts C§3.4); null keeps the neutral look.</summary>
+    public AIPlatformPageBranding? Branding { get; init; }
+
     public static JsonSerializerOptions JsonOptions { get; } = new(JsonSerializerDefaults.Web)
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -37,6 +40,10 @@ public sealed record AIPlatformEmulatorConfig
 }
 
 public sealed record AIPlatformInfo(string Name, string Operator, string Instance, string? Portal);
+
+/// <summary>Accent, background and wordmark of the platform's own pages, and one note line under them.
+/// Images are <c>data:</c> URIs.</summary>
+public sealed record AIPlatformPageBranding(string? AccentColor, string? BackgroundColor, string? BackgroundImage, string? Logo, string? Note);
 
 public sealed record AIPlatformUser(string Username, string Name, bool Admin);
 

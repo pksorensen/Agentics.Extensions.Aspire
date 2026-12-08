@@ -20,7 +20,7 @@ public sealed class SignInHostingTests
     }
 
     private static (IDistributedApplicationBuilder Builder, IResourceBuilder<AIGatewayResource> Ai, IResourceBuilder<MicrosoftTenantResource> Tenant,
-        IResourceBuilder<ExecutableResource> Home) Sample(Action<AIPlatformSignInOptions>? configure = null)
+        IResourceBuilder<ExecutableResource> Home) Sample(Action<AIPlatformSignInOptions>? configure = null, string? pageNote = null)
     {
         var builder = DistributedApplication.CreateBuilder(new DistributedApplicationOptions { DisableDashboard = true });
         var foundry = builder.AddExecutable("foundry", "true", ".").WithHttpEndpoint(port: 7381, name: "http", isProxied: false);
@@ -32,6 +32,7 @@ public sealed class SignInHostingTests
             {
                 o.HostPort = 7300;
                 o.Name = "Tangkraft AI";
+                o.PageNote = pageNote;
                 o.SourceProject = FakeEmulatorProject();
                 o.DataDir = Path.Combine(AppContext.BaseDirectory, ".local", "ai-data-signin");
             })
@@ -97,6 +98,26 @@ public sealed class SignInHostingTests
 
         var portalEnv = await EnvironmentAsync(home.Resource);
         Assert.Equal(signIn["portalClientId"]!.GetValue<string>(), portalEnv["AIP_PORTAL_CLIENT_ID"]);
+    }
+
+    [Fact]
+    public async Task The_platform_pages_take_the_tenant_branding_and_the_page_note()
+    {
+        var (_, ai, tenant, home) = Sample(pageNote: "Fictional demo");
+        // After WithSignIn on purpose: the branding is read at start.
+        tenant.WithCompanyBranding(b => { b.AccentColor = "#0b6a0b"; b.BackgroundColor = "#123456"; });
+        Allocate(ai.Resource.Emulator!, 7300);
+        Allocate(home.Resource, 7373);
+        Allocate(ai.Resource.Upstreams[0].Endpoint.Resource, 7381);
+        var env = await EnvironmentAsync(ai.Resource.Emulator!);
+        var raw = env[AIGatewayHostingExtensions.EnvConfig];
+        var config = JsonNode.Parse((raw as string ?? await ((IValueProvider)raw).GetValueAsync())!)!.AsObject();
+
+        var branding = config["branding"]!;
+        Assert.Equal("#0b6a0b", branding["accentColor"]!.GetValue<string>());
+        Assert.Equal("#123456", branding["backgroundColor"]!.GetValue<string>());
+        Assert.Equal("Fictional demo", branding["note"]!.GetValue<string>());
+        Assert.Equal(["Tangkraft AI · developer tools", "Tangkraft AI · Home"], tenant.Resource.Applications.Select(a => a.DisplayName));
     }
 
     [Fact]

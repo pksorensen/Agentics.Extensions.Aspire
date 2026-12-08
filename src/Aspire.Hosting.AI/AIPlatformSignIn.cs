@@ -70,8 +70,8 @@ namespace Aspire.Hosting
             if (options.Audience is { } audience && !audience.StartsWith("api://", StringComparison.Ordinal))
                 throw new ArgumentException($"Audience '{audience}' must be an application ID URI (api://...).", nameof(configure));
 
-            Register(tenant, $"{platformName} (developer tools)", cli);
-            Register(tenant, $"{platformName} Home", portal);
+            Register(tenant, $"{platformName} · developer tools", cli);
+            Register(tenant, $"{platformName} · Home", portal);
 
             gateway.Resource.SignIn = new AIPlatformSignInBinding(tenant.Resource, issuer, cli, portal,
                 options.Audience?.TrimEnd('/'), options.AdminRole, options.DisplayName ?? tenant.Resource.PrimaryDomain);
