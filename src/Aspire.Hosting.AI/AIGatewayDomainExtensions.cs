@@ -205,12 +205,12 @@ public static class AIGatewayDomainExtensions
 
     /// <summary>The catalogue for <c>AIP_EMULATOR_JSON</c>, null when none was declared. Copies each snapshot
     /// into <c>{dataDir}/snapshots/</c> first; the config names it relative to the data directory.</summary>
-    internal static AIPlatformCatalogue? Catalogue(AIGatewayResource gateway, string dataDir)
+    internal static AIPlatformCatalogue? Catalogue(AIGatewayResource gateway, string dataDir, bool copySnapshots = true)
     {
         if (!gateway.HasCatalogue) return null;
         foreach (var (product, source) in gateway.DataProducts)
         {
-            if (source is null) continue;
+            if (source is null || !copySnapshots) continue;
             if (!File.Exists(source))
                 throw new DistributedApplicationException($"The snapshot of data product '{product.Id}' is missing: {source}");
             var target = Path.Combine(dataDir, product.Snapshot!);

@@ -49,7 +49,7 @@ public sealed class DomainTests(PlatformFixture fixture)
         root["seedProjects"] = JsonNode.Parse($$"""
             [ { "id": "turbine-log", "displayName": "Turbine log", "tier": "capped", "owner": "{{Anders}}", "members": ["{{Mikkel}}"],
                 "attributes": { "department": "service", "purpose": "Read turbine logs.", "status": "Trial" },
-                "apps": [ { "id": "codex", "stage": "dev" } ],
+                "apps": [ { "id": "codex", "stage": "dev" } ], "dataProducts": ["fleet"],
                 "display": { "liveTokensPerMinute": 2200, "lastActiveHoursAgo": 27 },
                 "seedUsage": [ { "app": "codex", "stage": "dev", "developer": "{{Anders}}", "platformModel": "chat-eu", "days": 30,
                                  "dailyInputTokens": 1000000, "dailyOutputTokens": 200000, "dailyRequests": 40, "cachedRatio": 0.5, "randomSeed": 7 } ] },
@@ -270,6 +270,9 @@ public sealed class DomainTests(PlatformFixture fixture)
         Assert.Equal(HttpStatusCode.OK, json.Status);
         Assert.Equal("T-1", json.Body!["turbines"]![0]!["id"]!.GetValue<string>());
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(client, HttpMethod.Get, "/x/agentics/data-products/fleet/snapshot.js", ida)).Status); // a member of ida-lab
+        // A seed grant needs no request: a key on turbine-log reads fleet straight away.
+        var seeded = await SendAsync(client, HttpMethod.Post, "/api/v1/projects/turbine-log/apps/codex/stages/dev/credentials", mikkel, new { label = "t" });
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(client, HttpMethod.Get, "/x/agentics/data-products/fleet/snapshot.json", seeded.Body!["key"]!.GetValue<string>())).Status);
         var granted = (await SendAsync(client, HttpMethod.Get, "/x/agentics/data-products", ida)).Body!["dataProducts"]!.AsArray()
             .Single(d => d!["id"]!.GetValue<string>() == "fleet")!["grantedToProjects"]!;
         Assert.Equal("""["ida-lab"]""", granted.ToJsonString());

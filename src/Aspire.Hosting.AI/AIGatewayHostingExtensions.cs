@@ -448,7 +448,7 @@ public static class AIGatewayHostingExtensions
             Branding = PageBranding(gateway, options),
             Mcp = gateway.CardTheme is { } theme ? new AIPlatformMcp(theme) : null,
             Departments = gateway.Departments.Count == 0 ? null : gateway.Departments.ToList(),
-            Catalogue = AIGatewayDomainExtensions.Catalogue(gateway, dataDir),
+            Catalogue = AIGatewayDomainExtensions.Catalogue(gateway, dataDir, copySnapshots: ctx.ExecutionContext.IsRunMode),
             SeedActivity = gateway.SeedActivity.Count == 0 ? null : gateway.SeedActivity.ToList(),
         };
         var json = JsonSerializer.Serialize(config, AIPlatformEmulatorConfig.JsonOptions);
