@@ -135,7 +135,7 @@ internal static class FoundryPortal
         Kv(b, "Accounts", N(p.State.Accounts.Count));
         Kv(b, "Scenarios", N(p.Scenarios.All.Count));
         Kv(b, "Scenario folder", p.Scenarios.Directory is { Length: > 0 } dir ? $"<code>{H(dir)}</code>" : "<span class=\"muted\">none</span>", raw: true);
-        Kv(b, "Authentication", p.State.Behaviour.RequireAuth ? "Key or Entra token required" : "Open (no key needed)");
+        Kv(b, "Authentication", p.State.Behaviour.RequireAuth ? "Key or bearer token required" : "Open (no key needed)");
         Kv(b, "Last call", usage.Where(r => !r.Seeded).Select(r => (DateTimeOffset?)r.Timestamp).LastOrDefault() is { } last
             ? Ago(last) : "<span class=\"muted\">no live calls yet</span>", raw: true);
         b.Append("</dl>");
@@ -715,7 +715,7 @@ internal static class FoundryPortal
         body{background:var(--bg);color:var(--text);font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased}
         a{color:var(--accent-text);text-decoration:none}a:hover{text-decoration:underline}
         code,pre{font-family:ui-monospace,"Cascadia Code","SF Mono",Menlo,Consolas,monospace;font-size:12.5px}
-        code{background:var(--code-bg);padding:1px 5px;border-radius:4px;word-break:break-all}
+        code{background:var(--code-bg);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
         .top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:10px;height:48px;padding:0 16px;background:var(--top);border-bottom:1px solid var(--line)}
         .brand{display:flex;align-items:center;gap:8px;color:var(--text);font-weight:600}.brand:hover{text-decoration:none}
         .sep{color:var(--muted)}.crumb{color:var(--muted)}.grow{flex:1}
