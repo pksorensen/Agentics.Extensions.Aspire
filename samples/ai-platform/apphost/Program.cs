@@ -54,8 +54,15 @@ var ai = builder.AddAIGateway("ai")
 
 // The Home portal is the first consumer: it waits for its own registration in project "home".
 var mode = builder.Configuration["HomePortal:Mode"] ?? "ready";   // ready | codex
-var home = builder.AddExecutable("home", "bash", "../home-portal",
-        "scripts/home-dev.sh", mode == "codex" ? Path.Combine(builder.AppHostDirectory, ".local/home-built") : ".")
+// In codex mode the portal is served from the folder Codex writes into. Create it up front, so
+// home-dev.sh can wait for package.json instead of failing on a folder that does not exist yet.
+var homeDir = ".";
+if (mode == "codex")
+{
+    homeDir = Path.Combine(builder.AppHostDirectory, ".local/home-built");
+    Directory.CreateDirectory(homeDir);
+}
+var home = builder.AddExecutable("home", "bash", "../home-portal", "scripts/home-dev.sh", homeDir)
     .WithHttpEndpoint(port: P("Portal", 7373), name: "http", isProxied: false, env: "PORT")
     .WithAIPlatform(ai, "home", r => r.Role("chat"));
 ai.WithPortal(home);
