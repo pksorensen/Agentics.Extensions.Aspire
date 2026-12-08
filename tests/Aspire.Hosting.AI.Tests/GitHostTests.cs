@@ -45,6 +45,8 @@ public sealed class GitHostTests
         Assert.Equal(GitProviderKind.Emulator, git.Resource.Provider);
         Assert.NotNull(git.Resource.GitHub); // the deploy provider stays configured
         Assert.Equal("tangkraft", git.Resource.Owner); // the emulator takes the GitHub owner
+        // The GitHub token is a deploy-time parameter: under aspire start it would only show "value missing".
+        Assert.DoesNotContain(builder.Resources, r => r.Name == "git-github-token");
 
         var container = Assert.IsType<ContainerResource>(builder.Resources.Single(r => r.Name == "git-emulator"));
         Assert.Equal("0.9.0", Assert.Single(container.Annotations.OfType<ContainerImageAnnotation>()).Tag);

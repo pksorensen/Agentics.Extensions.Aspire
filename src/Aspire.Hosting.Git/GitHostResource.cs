@@ -50,6 +50,8 @@ public sealed class GitHostResource : Resource, IResourceWithWaitSupport
 
     /// <summary>The namespace repos are created under for the provider in use: the emulator's owner
     /// segment, the GitHub owner, or the Azure DevOps project.</summary>
+    internal List<ParameterResource> GeneratedParameters { get; } = [];
+
     public string? Owner => Provider switch
     {
         GitProviderKind.Emulator => Emulator!.Owner,

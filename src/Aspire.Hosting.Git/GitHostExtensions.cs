@@ -82,10 +82,18 @@ public static class GitHostExtensions
             InstallationId = options.InstallationId?.Resource,
             PrivateKey = options.PrivateKey?.Resource,
             Token = options.Token?.Resource
-                ?? (app is null ? git.ApplicationBuilder.AddParameter($"{git.Resource.Name}-github-token", secret: true).Resource : null),
+                ?? (app is null ? Generated(git, $"{git.Resource.Name}-github-token") : null),
         };
         git.Resource.GitHub = settings;
         return git;
+    }
+
+    private static ParameterResource Generated(IResourceBuilder<GitHostResource> git, string name)
+    {
+        var parameter = git.ApplicationBuilder.AddParameter(name, secret: true).Resource;
+        git.Resource.GeneratedParameters.Add(parameter);
+        if (git.Resource.Emulator is not null) git.ApplicationBuilder.Resources.Remove(parameter);
+        return parameter;
     }
 
     /// <summary>
@@ -105,7 +113,7 @@ public static class GitHostExtensions
         git.Resource.AzureDevOps = new AzureDevOpsProviderSettings(organization, project)
         {
             Url = options.Url,
-            Token = options.Token?.Resource ?? git.ApplicationBuilder.AddParameter($"{git.Resource.Name}-ado-token", secret: true).Resource,
+            Token = options.Token?.Resource ?? Generated(git, $"{git.Resource.Name}-ado-token"),
         };
         return git;
     }
@@ -131,6 +139,9 @@ public static class GitHostExtensions
         var container = AddEmulatorContainer(app, $"{name}-emulator", $"{name}-admin", options, git.Resource, $"RunAsEmulator on '{name}'",
             defaultVolume: $"{name}-data");
         git.Resource.Emulator = new GitEmulatorSettings(container.Resource, owner, AdminTokenOf(container.Resource), options.HostPort);
+        // The emulator stands in for the provider under aspire start: a credential parameter this package
+        // added on its own would only show as "value missing" there, so it leaves the run-mode model.
+        foreach (var generated in git.Resource.GeneratedParameters) app.Resources.Remove(generated);
         container.WithUrlForEndpoint(GitHostResource.HttpEndpointName, u => u.DisplayText = "git host");
         return git;
     }
