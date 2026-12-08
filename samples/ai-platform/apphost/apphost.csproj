@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The neutral ai-platform/1 demo (Tangkraft, fictional): a Foundry emulator, the platform
+    emulator in front of it, and the Home portal as the first consumer. samples/ has no
+    Directory.Build.props, so this project states its own framework.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <UserSecretsId>7d1f0a52-ai-platform-sample-tangkraft</UserSecretsId>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Aspire.Hosting.AppHost" Version="17.0.1" />
+    <PackageReference Include="Aspire.Hosting.Dotnet" Version="17.0.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Libraries the AppHost calls, not services it runs. -->
+    <ProjectReference Include="../../../src/Aspire.Hosting.AI/Aspire.Hosting.AI.csproj" IsAspireProjectResource="false" />
+    <ProjectReference Include="../../../src/Aspire.Hosting.Foundry/Aspire.Hosting.Foundry.csproj" IsAspireProjectResource="false" />
+  </ItemGroup>
+</Project>
