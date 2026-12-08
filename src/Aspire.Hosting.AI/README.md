@@ -131,6 +131,36 @@ the app.
 A second overload, `WithAIPlatform("https://ai.tangkraft.test", "home")`, binds to a platform
 outside this AppHost.
 
+## A git repo per project: `WithGit`
+
+```csharp
+var ai = builder.AddAIGateway("ai").RunAsEmulator(o => { o.HostPort = 7300; /* … */ })
+    .WithGit(o =>
+    {
+        o.DockerfileContext = "../../pks-agent-git";   // a pks-agent-git checkout; no public image yet
+        o.HostPort = 7391;                              // optional; clients never use it
+        o.Owner = "tangkraft";                          // default: the gateway name
+        o.Volume = "tangkraft-git";                     // default: {gateway}-git
+    })
+    .WithSeedProject("service-answers", "Service Answers", p => p.Repo()); // seeded projects opt in
+```
+
+Every project created on the platform gets a repo (retried every 10 s while the git host is down).
+Clients only see the platform:
+
+- `GET /x/agentics/projects/{p}/git` (member sign-in or the project key) → remote, branch, state;
+  project reads carry `extensions["agentics.project"].repo`.
+- Git smart HTTP at `{platform}/x/agentics/git/{p}.git`. Push needs the project's `aip_` key, fetch
+  also takes a member's sign-in or the reader secret `aipgr_…`:
+  `git -c "http.extraHeader=Authorization: Bearer $AI_KEY" push origin HEAD:main`.
+  Every refusal is `403 text/plain` without `WWW-Authenticate`, so no credential manager opens a
+  dialog. That also means git never sends credentials from the URL or a helper (it only does after a
+  401 challenge): send the header, Bearer or Basic with the key as password.
+
+`resource.WithGitReader(ai)` gives a resource `AIPLATFORM_GIT_URL_BASE` and `AIPLATFORM_GIT_READER`
+(R) for read-only clones of any project. The git admin token, R and the repo tokens are generated
+and stay inside the AppHost and the platform's state.
+
 ## Emulator modes
 
 - `o.SourceProject = ".../AIPlatform.Emulator.csproj"` runs it from source as a .NET project, on a
