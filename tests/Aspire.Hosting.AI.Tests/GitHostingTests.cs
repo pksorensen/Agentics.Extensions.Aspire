@@ -144,8 +144,6 @@ public sealed class GitHostingTests
     {
         var builder = DistributedApplication.CreateBuilder(new DistributedApplicationOptions { DisableDashboard = true });
         var ai = builder.AddAIGateway("ai");
-        var none = Assert.Throws<DistributedApplicationException>(() => ai.WithGit());
-        Assert.Contains("DockerfileContext", none.Message);
         var missing = Assert.Throws<DistributedApplicationException>(() =>
             ai.WithGit(o => o.DockerfileContext = Path.Combine(AppContext.BaseDirectory, ".local", "no-such-checkout")));
         Assert.Contains("Dockerfile", missing.Message);

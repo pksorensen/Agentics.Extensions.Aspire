@@ -137,9 +137,12 @@ public sealed class GitHostTests
         var error = await Assert.ThrowsAsync<DistributedApplicationException>(() => EnvironmentOf(api.Resource));
         Assert.Contains("GitHub(owner)", error.Message);
 
-        var none = Assert.Throws<DistributedApplicationException>(() => builder.AddGitHost("git").RunAsEmulator());
-        Assert.Contains(GitHostExtensions.DefaultImage, none.Message);
-        Assert.Contains("DockerfileContext", none.Message);
+        // With neither a checkout nor an image, the published default image is pulled at the pinned tag.
+        builder.AddGitHost("git").RunAsEmulator();
+        var container = Assert.IsType<ContainerResource>(builder.Resources.Single(r => r.Name == "git-emulator"));
+        var image = Assert.Single(container.Annotations.OfType<ContainerImageAnnotation>());
+        Assert.Equal(GitHostExtensions.DefaultImage, image.Image);
+        Assert.Equal(GitHostExtensions.DefaultTag, image.Tag);
     }
 
     [Fact]

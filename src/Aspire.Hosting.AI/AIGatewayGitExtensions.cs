@@ -22,6 +22,7 @@ public static class AIGatewayGitExtensions
     /// the platform serves git smart HTTP for it. The host is built from a pks-agent-git checkout
     /// (<see cref="AIGitOptions.DockerfileContext"/>) or pulled from <see cref="AIGitOptions.Image"/>.
     /// </summary>
+    [System.Diagnostics.CodeAnalysis.Experimental("AGXGIT001", UrlFormat = "https://github.com/pksorensen/Agentics.Extensions.Aspire/blob/main/docs/diagnostics/{0}.md")]
     public static IResourceBuilder<AIGatewayResource> WithGit(this IResourceBuilder<AIGatewayResource> gateway,
         Action<AIGitOptions>? configure = null)
     {

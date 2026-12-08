@@ -18,13 +18,15 @@ namespace Aspire.Hosting;
 /// </summary>
 public static class GitHostExtensions
 {
-    /// <summary>The image <see cref="RunAsEmulator"/> would pull by default. Reserved, not published yet:
-    /// until <see cref="DefaultImagePublished"/> is true, set <see cref="GitEmulatorOptions.DockerfileContext"/>
-    /// or <see cref="GitEmulatorOptions.Image"/>.</summary>
+    /// <summary>The image <see cref="RunAsEmulator"/> pulls by default: pks-agent-git, published as a public
+    /// image from closed source (diagnostic AGXGIT001).</summary>
     public const string DefaultImage = "ghcr.io/pksorensen/agent-git";
 
-    /// <summary>Whether <see cref="DefaultImage"/> is pullable. Flip when the image is published.</summary>
-    internal static bool DefaultImagePublished { get; set; }
+    /// <summary>The tag pulled when <see cref="GitEmulatorOptions.Tag"/> is not set.</summary>
+    public const string DefaultTag = "1.1.0";
+
+    /// <summary>Whether <see cref="DefaultImage"/> is pullable.</summary>
+    internal static bool DefaultImagePublished { get; set; } = true;
 
     internal const string ContainerUserData = "/app/user-data";
     internal const int ContainerPort = 8080;
@@ -123,6 +125,7 @@ public static class GitHostExtensions
     /// real provider: repos, smart HTTP and the <c>/_mgmt</c> API, with a generated admin token. Under
     /// <c>aspire publish</c>/<c>deploy</c> this does nothing, so the real provider stays in charge.
     /// </summary>
+    [System.Diagnostics.CodeAnalysis.Experimental("AGXGIT001", UrlFormat = "https://github.com/pksorensen/Agentics.Extensions.Aspire/blob/main/docs/diagnostics/{0}.md")]
     public static IResourceBuilder<GitHostResource> RunAsEmulator(this IResourceBuilder<GitHostResource> git,
         Action<GitEmulatorOptions>? configure = null)
     {
@@ -248,7 +251,7 @@ public static class GitHostExtensions
         }
         else if (DefaultImagePublished)
         {
-            container = app.AddContainer(containerName, DefaultImage, options.Tag ?? "latest");
+            container = app.AddContainer(containerName, DefaultImage, options.Tag ?? DefaultTag);
         }
         else
         {

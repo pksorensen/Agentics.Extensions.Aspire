@@ -23,6 +23,12 @@ builder.AddProject<Projects.Api>("api")
 | `aspire start` without `RunAsEmulator` | used: the real host, locally | — |
 | `aspire publish` / `aspire deploy` | used | does nothing |
 
+
+> **AGXGIT001.** The emulator is pks-agent-git, a public image built from closed source. `RunAsEmulator()`
+> (and `AddAIGateway(...).WithGit(o => ...)`) fail the build until you accept that with
+> `<NoWarn>$(NoWarn);AGXGIT001</NoWarn>` or `#pragma warning disable AGXGIT001`. See
+> [docs/diagnostics/AGXGIT001.md](../../docs/diagnostics/AGXGIT001.md).
+
 ## Providers
 
 - **`GitHub(owner, o => …)`** — repos under an organisation (`POST /orgs/{owner}/repos`), or a user
