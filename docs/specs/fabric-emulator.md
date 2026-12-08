@@ -87,6 +87,10 @@ parameter. The emulator exists only in run mode (`ExcludeFromManifest`).
 - The caller is matched to an app member by client id only when the token is an app token
   (`idtyp=app`, client credentials or managed identity): a person's delegated token carries the
   client's `appid` too, and must not inherit the app's role.
+- Two addresses for the tenant. `FABRIC_EMULATOR_TENANT_AUTHORITY` is the browser's (redirects,
+  MCP metadata); `FABRIC_EMULATOR_TENANT_BACKCHANNEL` is the emulator's own (keys, code exchange).
+  They differ only in a container, where the hosting points the back channel at the tenant's
+  endpoint on Aspire's container network.
 - The web UI signs people in through the tenant (OIDC code flow, confidential client, cookie
   session) and applies the same roles. Without a tenant everything is open: every caller is Admin.
 
