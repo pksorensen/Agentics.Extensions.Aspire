@@ -12,6 +12,10 @@ builder.Services.AddSingleton(sp => EmulatorConfig.Load(sp.GetRequiredService<IC
 builder.Services.AddSingleton<PlatformStore>();
 builder.Services.AddSingleton<SigningKey>();
 builder.Services.AddSingleton<TokenService>();
+builder.Services.AddSingleton<IdentityProvider>();
+// Brokered sign-in reads the Location of the provider's sign-in redirect, so this client never follows one.
+builder.Services.AddHttpClient(IdentityProvider.ClientName, c => c.Timeout = TimeSpan.FromSeconds(15))
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
 builder.Services.AddSingleton<SignInState>();
 builder.Services.AddSingleton<LimitWindows>();
 builder.Services.AddSingleton<UpstreamMirror>();
@@ -28,7 +32,8 @@ var app = builder.Build();
 
 var config = app.Services.GetRequiredService<EmulatorConfig>();
 Seeding.Apply(config, app.Services.GetRequiredService<PlatformStore>(), app.Logger);
-app.Logger.LogInformation("ai-platform/1 emulator '{Name}' at {Url}, data in {DataDir}", config.Platform.Name, config.PublicUrl, config.DataDir);
+app.Logger.LogInformation("ai-platform/1 emulator '{Name}' at {Url}, data in {DataDir}, sign-in {SignIn}", config.Platform.Name, config.PublicUrl, config.DataDir,
+    config.Brokered ? $"brokered to {config.Issuer}" : "built-in /idp");
 
 app.UseMiddleware<Cors>();
 
@@ -55,7 +60,8 @@ app.MapGet("/healthz", async (UpstreamMirror mirror, IHttpClientFactory http, Pl
 });
 
 Discovery.Map(app);
-Identity.Map(app);
+// One identity source: brokered (spec §7.2) when signIn is configured, else the built-in /idp.
+if (config.Brokered) Broker.Map(app); else Identity.Map(app);
 ControlPlane.Map(app);
 DataPlane.Map(app);
 AgenticsExtensions.Map(app);

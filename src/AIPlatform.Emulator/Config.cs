@@ -30,6 +30,13 @@ public sealed class EmulatorConfig
     public List<SeedProjectConfig> SeedProjects { get; set; } = [];
     public int MirrorIntervalSeconds { get; set; } = 10;
 
+    /// <summary>
+    /// Brokered sign-in against an external identity provider (spec §7.2, contracts C§3.5b). When set,
+    /// people authenticate at that provider, the platform runs the device flow for it, and L2 accepts
+    /// the provider's own tokens. When null, the built-in identity source at <c>/idp</c> is used.
+    /// </summary>
+    public SignInConfig? SignIn { get; set; }
+
     /// <summary>Geographies the platform may expose at all (discovery <c>dataBoundary.max</c>).</summary>
     public List<string>? DataBoundaryMax { get; set; }
 
@@ -63,7 +70,8 @@ public sealed class EmulatorConfig
         DataDir = configuration["AIP_DATA_DIR"] is { Length: > 0 } envDir && string.IsNullOrWhiteSpace(DataDir) ? envDir : DataDir;
         if (string.IsNullOrWhiteSpace(DataDir)) DataDir = Path.Combine(AppContext.BaseDirectory, ".local", "ai-platform");
 
-        if (Users.Count == 0)
+        if (SignIn is not null) SignIn.Normalise(PublicUrl!);
+        if (Users.Count == 0 && SignIn is null)
         {
             Users.Add(new UserConfig { Username = "mikkel.lund@tangkraft.test", Name = "Mikkel Lund" });
             Users.Add(new UserConfig { Username = "anders.berg@tangkraft.test", Name = "Anders Berg", Admin = true });
@@ -80,8 +88,14 @@ public sealed class EmulatorConfig
         DataBoundaryMax ??= ["EU", "global"];
     }
 
-    public string Issuer => PublicUrl + "/idp";
-    public string Audience => PublicUrl!;
+    public bool Brokered => SignIn is not null;
+    public string Issuer => SignIn?.Issuer ?? PublicUrl + "/idp";
+    public string Audience => SignIn?.Audience ?? PublicUrl!;
+    public string CliClientId => SignIn?.ClientId ?? "aip-cli";
+
+    /// <summary>The wire value of an abstract scope (<c>develop</c>, <c>deploy</c>, <c>admin</c>):
+    /// <c>ai.develop</c> on the built-in source, <c>{audience}/ai.develop</c> when brokered.</summary>
+    public string ScopeValue(string name) => SignIn is null ? "ai." + name : $"{SignIn.Audience}/ai.{name}";
     public string ControlPlane => PublicUrl + "/api/v1";
     public string OpenAIBase => PublicUrl + "/openai/v1";
     public string AnthropicBase => PublicUrl + "/anthropic";
@@ -98,6 +112,45 @@ public sealed class EmulatorConfig
 
     public UpstreamConfig? FindUpstream(string? id) =>
         Upstreams.FirstOrDefault(u => u.Id == id) ?? (id is null ? Upstreams.FirstOrDefault() : null);
+}
+
+/// <summary>
+/// The external identity provider people sign in at when the platform brokers (contracts C§3.5b).
+/// Written for Entra (and the MicrosoftTenant emulator): app-URI scopes, <c>scp</c> and <c>roles</c> claims.
+/// </summary>
+public sealed class SignInConfig
+{
+    /// <summary>The provider's issuer, e.g. <c>http://localhost:7365/{tenant}/v2.0</c>. Its
+    /// <c>/.well-known/openid-configuration</c> names the authorize, token and key endpoints.</summary>
+    public string Issuer { get; set; } = "";
+
+    /// <summary>Public client for developer tools and for the platform's own server-side code
+    /// redemption (discovery <c>auth.clientId</c>).</summary>
+    public string ClientId { get; set; } = "";
+
+    /// <summary>Public client the browser portal signs in with (code + PKCE, straight at the provider).</summary>
+    public string? PortalClientId { get; set; }
+
+    /// <summary>Application ID URI of the platform's API: the <c>aud</c> of L2 tokens, and the prefix
+    /// of the three scopes. Default <c>api://{platform host}/ai</c>.</summary>
+    public string? Audience { get; set; }
+
+    /// <summary>The app role that makes a person a platform admin (spec §7.5 <c>admin</c>).</summary>
+    public string AdminRole { get; set; } = "Platform.Admin";
+
+    /// <summary>Display name of the provider on the platform's own pages.</summary>
+    public string? DisplayName { get; set; }
+
+    internal void Normalise(string publicUrl)
+    {
+        Issuer = Issuer.Trim().TrimEnd('/');
+        if (string.IsNullOrWhiteSpace(Issuer)) throw new InvalidOperationException("signIn.issuer is required.");
+        if (string.IsNullOrWhiteSpace(ClientId)) throw new InvalidOperationException("signIn.clientId is required.");
+        if (string.IsNullOrWhiteSpace(Audience))
+            Audience = "api://" + new Uri(publicUrl).Authority + "/ai";
+        Audience = Audience!.TrimEnd('/');
+        if (string.IsNullOrWhiteSpace(AdminRole)) AdminRole = "Platform.Admin";
+    }
 }
 
 public sealed class PlatformInfo

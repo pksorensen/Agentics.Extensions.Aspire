@@ -39,16 +39,7 @@ internal static class Discovery
             ["contract"] = "ai-platform/1",
             ["conformance"] = "platform",
             ["platform"] = platform,
-            ["auth"] = new JsonObject
-            {
-                ["issuer"] = c.Issuer,
-                ["brokered"] = false,
-                ["clientId"] = "aip-cli",
-                ["audience"] = c.Audience,
-                ["resource"] = c.PublicUrl,
-                ["scopes"] = new JsonObject { ["develop"] = "ai.develop", ["deploy"] = "ai.deploy", ["admin"] = "ai.admin" },
-                ["cli"] = new JsonObject { ["name"] = "pks ai", ["login"] = c.LoginHint },
-            },
+            ["auth"] = Auth(c),
             ["controlPlane"] = new JsonObject
             {
                 ["url"] = c.ControlPlane,
@@ -94,6 +85,35 @@ internal static class Discovery
                 },
             },
         };
+    }
+
+    /// <summary>
+    /// spec §6.3 <c>auth</c>. Built-in source: <c>brokered: false</c>, issuer <c>{platform}/idp</c>.
+    /// Brokered (§7.2): the provider's issuer, and the platform's own device and token endpoints.
+    /// </summary>
+    private static JsonObject Auth(EmulatorConfig c)
+    {
+        var auth = new JsonObject
+        {
+            ["issuer"] = c.Issuer,
+            ["brokered"] = c.Brokered,
+        };
+        if (c.Brokered)
+        {
+            auth["deviceAuthorizationEndpoint"] = c.PublicUrl + Broker.DeviceCodePath;
+            auth["tokenEndpoint"] = c.PublicUrl + Broker.TokenPath;
+        }
+        auth["clientId"] = c.CliClientId;
+        auth["audience"] = c.Audience;
+        auth["resource"] = c.PublicUrl;
+        auth["scopes"] = new JsonObject
+        {
+            ["develop"] = c.ScopeValue("develop"),
+            ["deploy"] = c.ScopeValue("deploy"),
+            ["admin"] = c.ScopeValue("admin"),
+        };
+        auth["cli"] = new JsonObject { ["name"] = "pks ai", ["login"] = c.LoginHint };
+        return auth;
     }
 
     public static void Map(WebApplication app)

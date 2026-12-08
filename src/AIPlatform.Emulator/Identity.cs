@@ -20,6 +20,8 @@ public sealed class DeviceAuthorization
     /// <summary><c>pending</c>, <c>approved</c>, <c>denied</c> or <c>used</c>.</summary>
     public string Status { get; set; } = "pending";
     public string? Username { get; set; }
+    /// <summary>Brokered sign-in (spec §7.2): the identity provider's token response, handed out once.</summary>
+    public JsonObject? ProviderTokens { get; set; }
 }
 
 public sealed class AuthorizationCode
@@ -40,6 +42,8 @@ public sealed class SignInState
     public ConcurrentDictionary<string, DeviceAuthorization> ByDeviceCode { get; } = new(StringComparer.Ordinal);
     public ConcurrentDictionary<string, DeviceAuthorization> ByUserCode { get; } = new(StringComparer.Ordinal);
     public ConcurrentDictionary<string, AuthorizationCode> Codes { get; } = new(StringComparer.Ordinal);
+    /// <summary>Brokered sign-ins waiting for the identity provider's callback, by <c>state</c>.</summary>
+    public ConcurrentDictionary<string, PendingBrokeredLogin> Pending { get; } = new(StringComparer.Ordinal);
 
     public DeviceAuthorization? FindUserCode(string? userCode) =>
         ByUserCode.TryGetValue(Ids.NormaliseUserCode(userCode), out var d) && d.ExpiresAt > DateTimeOffset.UtcNow && d.Status == "pending" ? d : null;
@@ -237,7 +241,7 @@ internal static class Identity
         }
     }
 
-    private static bool PkceOk(string challenge, string? verifier)
+    internal static bool PkceOk(string challenge, string? verifier)
     {
         if (string.IsNullOrEmpty(verifier)) return false;
         var computed = Ids.Base64Url(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
@@ -278,14 +282,16 @@ internal static class Identity
 
     private static string H(string? s) => WebUtility.HtmlEncode(s ?? "");
 
-    private static IResult Page(EmulatorConfig config, string title, string body, int status = 200) => Results.Content($$"""
+    /// <summary>The platform's own sign-in pages. Always light: the pages are read in a browser whose
+    /// colour scheme is the person's, and a dark list of names read as broken (gap G-09).</summary>
+    internal static IResult Page(EmulatorConfig config, string title, string body, int status = 200, bool demo = true) => Results.Content($$"""
         <!doctype html>
         <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
         <title>{{H(title)}} · {{H(config.Platform.Name)}}</title>
         <style>
-          :root { color-scheme: light dark; --fg:#1b1f24; --bg:#f6f7f9; --card:#fff; --line:#d8dde3; --accent:#2f5d8a; --muted:#5b6470; }
-          @media (prefers-color-scheme: dark) { :root { --fg:#e8eaed; --bg:#14171a; --card:#1d2126; --line:#30363d; --accent:#7fb0e0; --muted:#9aa4ae; } }
-          body { font: 16px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg); margin: 0; }
+          :root { color-scheme: light; --fg:#1b1f24; --bg:#f6f7f9; --card:#fff; --line:#d8dde3; --accent:#2f5d8a; --muted:#5b6470; }
+          html, body { background: var(--bg); }
+          body { font: 16px/1.5 system-ui, sans-serif; color: var(--fg); margin: 0; }
           main { max-width: 30rem; margin: 3rem auto; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 1.5rem 1.75rem; }
           h1 { font-size: 1.25rem; margin: 0 0 .25rem; } .muted { color: var(--muted); font-size: .9rem; }
           .demo { margin: 1rem 0; padding: .5rem .75rem; border-left: 3px solid var(--accent); font-size: .9rem; }
@@ -293,13 +299,15 @@ internal static class Identity
           button { display: block; width: 100%; text-align: left; margin: .5rem 0; padding: .7rem .9rem; border-radius: 8px;
                    border: 1px solid var(--line); background: transparent; color: inherit; font: inherit; cursor: pointer; }
           button:hover { border-color: var(--accent); } button.deny { text-align: center; color: var(--muted); }
+          button.primary { text-align: center; background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+          input[type=text] { color: var(--fg); background: #fff; border: 1px solid var(--line); border-radius: 8px; }
           input[type=text] { font: inherit; font-size: 1.2rem; letter-spacing: .1em; padding: .5rem; width: 100%; box-sizing: border-box; text-transform: uppercase; }
           .who { font-weight: 600; } .tag { font-size: .8rem; color: var(--muted); }
         </style></head>
         <body><main>
         <h1>{{H(title)}}</h1>
         <p class="muted">{{H(config.Platform.Name)}} · {{H(config.Platform.Operator)}}</p>
-        <p class="demo" data-aip-demo-signin="1">Demo sign-in, fictional people only.</p>
+        {{(demo ? "<p class=\"demo\" data-aip-demo-signin=\"1\">Demo sign-in, fictional people only.</p>" : "")}}
         {{body}}
         </main></body></html>
         """, "text/html; charset=utf-8", statusCode: status);

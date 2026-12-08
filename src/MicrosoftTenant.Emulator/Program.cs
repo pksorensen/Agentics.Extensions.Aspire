@@ -8,6 +8,7 @@ builder.Services.AddMicrosoftGraphEmulator();
 builder.Services.AddAzureResourceManagerEmulator(builder.Configuration);
 
 var app = builder.Build();
+app.UseMicrosoftTenantBrowserAccess();
 app.MapMicrosoftTenantEmulator();
 app.MapMicrosoftGraphEmulator();
 app.MapAzureResourceManagerEmulator();

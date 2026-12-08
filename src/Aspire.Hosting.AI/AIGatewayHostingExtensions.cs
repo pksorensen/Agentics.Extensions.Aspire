@@ -167,6 +167,9 @@ public static class AIGatewayHostingExtensions
         ArgumentNullException.ThrowIfNull(gateway);
         ArgumentException.ThrowIfNullOrWhiteSpace(username);
         ArgumentException.ThrowIfNullOrWhiteSpace(displayName);
+        if (gateway.Resource.SignIn is { } signIn)
+            throw new InvalidOperationException(
+                $"'{gateway.Resource.Name}' signs people in at '{signIn.Tenant.Name}' (WithSignIn); add '{username}' there with AddUser instead of WithUser.");
         gateway.Resource.Users.RemoveAll(u => string.Equals(u.Username, username, StringComparison.OrdinalIgnoreCase));
         gateway.Resource.Users.Add(new AIPlatformUser(username, displayName, admin));
         return gateway;
@@ -184,8 +187,9 @@ public static class AIGatewayHostingExtensions
 
     /// <summary>
     /// Names the portal: <c>platform.portal</c> in discovery, an allowed CORS origin, and
-    /// <c>{portal}/callback</c> as the <c>aip-portal</c> client's redirect. Adds no wait: the portal
-    /// waits on its own registration, which waits on the platform.
+    /// <c>{portal}/callback</c> as the <c>aip-portal</c> client's redirect. With <c>WithSignIn</c>, the
+    /// portal also gets <c>AIP_PORTAL_CLIENT_ID</c>: the tenant app registration it signs people in with.
+    /// Adds no wait: the portal waits on its own registration, which waits on the platform.
     /// </summary>
     public static IResourceBuilder<AIGatewayResource> WithPortal(this IResourceBuilder<AIGatewayResource> gateway,
         IResourceBuilder<IResourceWithEndpoints> portal, string endpointName = "http")
@@ -193,6 +197,15 @@ public static class AIGatewayHostingExtensions
         ArgumentNullException.ThrowIfNull(gateway);
         ArgumentNullException.ThrowIfNull(portal);
         gateway.Resource.Portals.Add((portal.Resource, endpointName));
+        if (portal.Resource is IResourceWithEnvironment)
+        {
+            var resource = gateway.Resource;
+            portal.Resource.Annotations.Add(new EnvironmentCallbackAnnotation(ctx =>
+            {
+                // Read at start, so WithSignIn may come after WithPortal.
+                if (resource.SignIn is { } signIn) ctx.EnvironmentVariables["AIP_PORTAL_CLIENT_ID"] = signIn.PortalClientId;
+            }));
+        }
         return gateway;
     }
 
@@ -215,6 +228,7 @@ public static class AIGatewayHostingExtensions
         var seed = new AISeedProjectBuilder();
         configure?.Invoke(seed);
         var owner = seed.OwnerName ?? gateway.Resource.Users.FirstOrDefault()?.Username
+            ?? gateway.Resource.SignIn?.Tenant.Users.FirstOrDefault()?.Email
             ?? throw new DistributedApplicationException($"Seed project '{id}' needs an owner: call Owner(...) or add a user first.");
         foreach (var app in seed.Apps)
             if (app.Request["context"] is System.Text.Json.Nodes.JsonObject context && context["projectName"] is null)
@@ -380,7 +394,7 @@ public static class AIGatewayHostingExtensions
             portals.Add(await PortalOriginAsync(resource, endpointName, ctx.CancellationToken).ConfigureAwait(false));
         var origins = portals.Concat(gateway.AllowedOrigins).Distinct(StringComparer.Ordinal).ToList();
 
-        var users = gateway.Users.Count > 0 ? gateway.Users.ToList() : DefaultUsers;
+        var users = gateway.SignIn is { } signIn ? signIn.Users() : gateway.Users.Count > 0 ? gateway.Users.ToList() : DefaultUsers;
         var tokens = new List<(string Token, EndpointReference Endpoint)>();
         var upstreams = gateway.Upstreams.Select((u, i) =>
         {
@@ -409,6 +423,7 @@ public static class AIGatewayHostingExtensions
             Models = gateway.Models.ToList(),
             TierDefaults = new Dictionary<string, string>(gateway.TierDefaults),
             SeedProjects = gateway.SeedProjects.ToList(),
+            SignIn = gateway.SignIn?.ToConfig(),
         };
         var json = JsonSerializer.Serialize(config, AIPlatformEmulatorConfig.JsonOptions);
         ctx.EnvironmentVariables[EnvConfig] = tokens.Count == 0 ? json : Splice(json, tokens);

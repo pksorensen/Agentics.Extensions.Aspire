@@ -26,7 +26,8 @@ internal static class AgenticsExtensions
     }
 
     /// <summary>Headless stand-in for the person approving a device code: the same effect as the picker form.</summary>
-    private static async Task<IResult> Approve(HttpContext context, EmulatorConfig config, SignInState state)
+    private static async Task<IResult> Approve(HttpContext context, EmulatorConfig config, SignInState state,
+        IdentityProvider provider, TokenService tokens)
     {
         if (!config.DemoApproval) return Results.NotFound();
         JsonObject? body;
@@ -35,11 +36,44 @@ internal static class AgenticsExtensions
         if (body is null) return Problem.Invalid(context, "Body {userCode, username} is required.");
         var device = state.FindUserCode(Grants.Str(body["userCode"]));
         if (device is null) return Problem.NotFound(context, "Unknown, used or expired user code.");
+        if (config.Brokered) return await ApproveBrokered(context, config, state, provider, tokens, device, body);
         var user = config.FindUser(Grants.Str(body["username"]));
         if (user is null) return Problem.Invalid(context, $"Unknown person '{Grants.Str(body["username"])}'.");
         var approve = Grants.Str(body["decision"]) != "deny";
         state.Decide(device, user.Username, approve);
         return Results.NoContent();
+    }
+
+    /// <summary>
+    /// Brokered (contracts C§3.5b): plays the person at the identity provider's own sign-in page,
+    /// exactly as a browser would (authorize, pick the person, callback), so the device code ends up
+    /// approved with the provider's real tokens. Nothing is minted here.
+    /// </summary>
+    private static async Task<IResult> ApproveBrokered(HttpContext context, EmulatorConfig config, SignInState state,
+        IdentityProvider provider, TokenService tokens, DeviceAuthorization device, JsonObject body)
+    {
+        var username = Grants.Str(body["username"]);
+        if (string.IsNullOrWhiteSpace(username)) return Problem.Invalid(context, "username is required.");
+        if (Grants.Str(body["decision"]) == "deny")
+        {
+            state.Decide(device, username, approve: false);
+            return Results.NoContent();
+        }
+        var ct = context.RequestAborted;
+        var (url, key) = await provider.AuthorizeUrlAsync(state, device, ct);
+        var (code, returned, error) = await provider.HeadlessSignInAsync(url, username, ct);
+        if (code is null || returned != key || !state.Pending.TryRemove(key, out var pending))
+        {
+            state.Pending.TryRemove(key, out _);
+            return Problem.Invalid(context, error ?? "The identity provider's answer did not match the sign-in.");
+        }
+        var (outcome, _) = await Broker.CompleteAsync(config, state, provider, tokens, device, pending, code, ct);
+        return outcome switch
+        {
+            "approved" => Results.NoContent(),
+            "denied" => Problem.Of(context, 403, "access_denied", $"{username} may not be granted the requested scope."),
+            _ => Problem.Invalid(context, $"The sign-in for {username} did not complete."),
+        };
     }
 
     /// <summary>One call for the portal's first paint: a convenience aggregation of §8.2, §8.4, §8.7 and §14.2.</summary>

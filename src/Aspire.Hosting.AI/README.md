@@ -36,6 +36,50 @@ builder.AddProject<Projects.Chatbot>("chatbot")
     .WithAIPlatform(ai, "home", r => r.Role("chat"));
 ```
 
+## Sign-in at an Entra tenant: `WithSignIn`
+
+`WithUser` gives the platform a built-in sign-in page (`/idp`) where picking a name is the
+approval. It is the fallback for an AppHost without an identity provider. To sign people in the
+way a company does, at Microsoft Entra, wire the platform to the Microsoft tenant emulator from
+`Agentics.Extensions.Aspire.MicrosoftTenant`:
+
+```csharp
+var tenant = builder.AddMicrosoftTenant("tangkraft.test", "7a4c0000-0000-4000-8000-0000000000a1",
+        o => { o.HostPort = 7365; o.AllowUnknownUsers = false; }, name: "tangkraft-id")
+    .AddUser("mikkel.lund@tangkraft.test", "Mikkel Lund", "Developer", [])
+    .AddUser("anders.berg@tangkraft.test", "Anders Berg", "Platform owner", ["Platform.Admin"]);
+
+var ai = builder.AddAIGateway("ai")
+    .RunAsEmulator(o => { o.HostPort = 7300; /* ... */ })
+    .WithSignIn(tenant);
+```
+
+`WithSignIn` does four things:
+
+- registers two public app registrations on the tenant, one for developer tools (`pks ai`) and one
+  for the portal. Their client ids are derived from the tenant id and the platform name, so they
+  are the same on every run; set `CliClientId` / `PortalClientId` to choose them;
+- takes the platform's people from the tenant's `AddUser` calls. `WithUser` and `WithSignIn`
+  cannot be combined. The app role `Platform.Admin` (option `AdminRole`) makes an admin;
+- makes the platform wait for the tenant, whose issuer must be fixed (`HostPort` or `PublicUrl`);
+- gives every `WithPortal` resource `AIP_PORTAL_CLIENT_ID`, the portal's client id.
+
+The platform then **brokers** the sign-in (ai-platform/1 §7.2). Discovery says `brokered: true`,
+`auth.issuer` is the tenant, and the device flow runs at the platform (`/oauth/device/code`,
+`/oauth/token`). `pks ai login` shows a code; the verification page sends the person on to the
+tenant's own sign-in page, and the tokens that come back are the tenant's own: `aud`
+`api://localhost:7300/ai`, scopes `api://localhost:7300/ai/ai.develop` (and `ai.admin`). The
+platform validates them against the tenant's keys and never mints a token for a person. A browser
+portal signs in at the tenant directly with code + PKCE.
+
+The demo-only headless approval (`POST /x/agentics/demo/device/approve`, `{userCode, username}`)
+still works: the platform submits the tenant's sign-in form for that person, server side.
+
+Two things to know: the tenant emulator keeps its signing key and refresh tokens in memory, so
+restarting it signs everybody out (`pks ai logout --url <platform>` and `pks ai login` again). And
+`pks ai` pins a platform's issuer, so switching an existing platform from `WithUser` to
+`WithSignIn` also needs a logout first.
+
 ## What `WithAIPlatform` does
 
 It adds a child resource `{app}-ai` (`AIRegistration`) and makes the app wait for it. The

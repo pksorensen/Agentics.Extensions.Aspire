@@ -56,7 +56,7 @@ public sealed record Caller(string Subject, string Username, string Name, IReadO
     public IEnumerable<string> AbstractScopes => Scopes.Where(s => s.StartsWith("ai.", StringComparison.Ordinal)).Select(s => s[3..]).Order();
 }
 
-public sealed class TokenService(EmulatorConfig config, SigningKey key)
+public sealed class TokenService(EmulatorConfig config, SigningKey key, IdentityProvider provider)
 {
     public const int AccessTokenSeconds = 3600;
     public static readonly TimeSpan RefreshLifetime = TimeSpan.FromDays(30);
@@ -134,6 +134,7 @@ public sealed class TokenService(EmulatorConfig config, SigningKey key)
             return (null, "The bearer token is malformed.");
         if (Str(header, "alg") != "RS256") return (null, "Unsupported token algorithm.");
         var signature = Ids.FromBase64Url(parts[2]);
+        if (config.SignIn is { } signIn) return ValidateBrokered(signIn, parts, header, payload, signature, now);
         if (!key.Rsa.VerifyData(Encoding.ASCII.GetBytes(parts[0] + "." + parts[1]), signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1))
             return (null, "The bearer token's signature is not valid.");
         if (Str(payload, "iss") != config.Issuer) return (null, "The bearer token was issued by another issuer.");
@@ -157,5 +158,46 @@ public sealed class TokenService(EmulatorConfig config, SigningKey key)
         if (Str(payload, "sub") is not { Length: > 0 } sub) return (null, "The bearer token has no subject.");
         if (!user.Admin) scopes.Remove("ai.admin");
         return (new Caller(sub, user.Username, user.Name, scopes, Str(payload, "client_id") ?? ""), null);
+    }
+
+    /// <summary>
+    /// Brokered (spec §7.2, contracts C§3.5b): the identity provider's own access token, in Entra's v2
+    /// shape. <c>scp</c> carries the bare scope names, <c>roles</c> the app roles; admin needs both the
+    /// <c>ai.admin</c> scope and the admin role. Anyone the provider signs in may develop.
+    /// </summary>
+    private (Caller? Caller, string? Error) ValidateBrokered(SignInConfig signIn, string[] parts, JsonObject header, JsonObject payload,
+        byte[] signature, DateTimeOffset now)
+    {
+        if (Str(header, "kid") is not { } kid || provider.Key(kid) is not { } rsa)
+            return (null, "The bearer token is signed with a key the identity provider does not publish.");
+        if (!rsa.VerifyData(Encoding.ASCII.GetBytes(parts[0] + "." + parts[1]), signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1))
+            return (null, "The bearer token's signature is not valid.");
+        if (Str(payload, "iss")?.TrimEnd('/') != signIn.Issuer) return (null, "The bearer token was issued by another issuer.");
+        payload.TryGetPropertyValue("aud", out var aud);
+        var audOk = aud switch
+        {
+            JsonValue v => v.TryGetValue<string>(out var one) && one.TrimEnd('/') == config.Audience,
+            JsonArray a => a.Any(x => x is JsonValue xv && xv.TryGetValue<string>(out var s) && s.TrimEnd('/') == config.Audience),
+            _ => false,
+        };
+        if (!audOk) return (null, "The bearer token is for another audience.");
+        var exp = Num(payload, "exp") ?? 0;
+        if (exp <= now.ToUnixTimeSeconds()) return (null, "The bearer token has expired.");
+        var nbf = Num(payload, "nbf") ?? 0;
+        if (nbf > now.ToUnixTimeSeconds() + 60) return (null, "The bearer token is not valid yet.");
+
+        var scopes = (Str(payload, "scp") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Where(s => s is "ai.develop" or "ai.admin")
+            .ToHashSet(StringComparer.Ordinal);
+        var roles = payload["roles"] is JsonArray r
+            ? r.Select(x => x is JsonValue v && v.TryGetValue<string>(out var s) ? s : null).OfType<string>().ToHashSet(StringComparer.Ordinal)
+            : [];
+        if (!roles.Contains(signIn.AdminRole)) scopes.Remove("ai.admin");
+        var username = Str(payload, "preferred_username") ?? Str(payload, "upn") ?? Str(payload, "email");
+        if (string.IsNullOrEmpty(username)) return (null, "The bearer token names no person (preferred_username).");
+        var subject = Str(payload, "oid") ?? Str(payload, "sub");
+        if (string.IsNullOrEmpty(subject)) return (null, "The bearer token has no subject.");
+        var name = Str(payload, "name") ?? config.FindUser(username)?.Name ?? username;
+        return (new Caller(subject, username, name, scopes, Str(payload, "azp") ?? Str(payload, "appid") ?? ""), null);
     }
 }

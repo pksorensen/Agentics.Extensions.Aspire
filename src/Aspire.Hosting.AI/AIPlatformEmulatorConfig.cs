@@ -27,6 +27,9 @@ public sealed record AIPlatformEmulatorConfig
     public IReadOnlyList<AIPlatformSeedProject> SeedProjects { get; init; } = [];
     public int MirrorIntervalSeconds { get; init; } = 10;
 
+    /// <summary>Brokered sign-in (contracts C§3.5b); null means the built-in <c>/idp</c>.</summary>
+    public AIPlatformSignInConfig? SignIn { get; init; }
+
     public static JsonSerializerOptions JsonOptions { get; } = new(JsonSerializerDefaults.Web)
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -36,6 +39,9 @@ public sealed record AIPlatformEmulatorConfig
 public sealed record AIPlatformInfo(string Name, string Operator, string Instance, string? Portal);
 
 public sealed record AIPlatformUser(string Username, string Name, bool Admin);
+
+/// <summary>The identity provider the platform brokers to (spec §7.2).</summary>
+public sealed record AIPlatformSignInConfig(string Issuer, string ClientId, string PortalClientId, string? Audience, string AdminRole, string? DisplayName);
 
 public sealed record AIPlatformClient(string ClientId, IReadOnlyList<string> Grants, IReadOnlyList<string>? RedirectUris = null);
 

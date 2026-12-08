@@ -55,6 +55,7 @@ public sealed class AIGatewayResource : Resource
     internal List<string> AllowedOrigins { get; } = [];
     internal List<AIPlatformSeedProject> SeedProjects { get; } = [];
     internal List<IResource> Dependencies { get; } = [];
+    internal AIPlatformSignInBinding? SignIn { get; set; }
 
     internal sealed record GatewayUpstream(string Id, EndpointReference Endpoint, string Account, Func<string> AccountKey);
 
