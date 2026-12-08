@@ -11,6 +11,12 @@
 
   <ItemGroup>
     <PackageReference Include="Aspire.Hosting.Azure" Version="17.0.1" />
+    <PackageReference Include="Aspire.Hosting.Dotnet" Version="17.0.1" />
+    <ProjectReference Include="../Aspire.Hosting.MicrosoftTenant/Aspire.Hosting.MicrosoftTenant.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Teams.Emulator.Tests" />
   </ItemGroup>
 
   <ItemGroup>

@@ -101,7 +101,8 @@ step. The endpoint is a plain URL, not a reference to the web resource: the web
 app already consumes the bot's outputs, and the reverse reference would be a
 cycle. The receiving app must verify the Bot Connector's JWT itself (issuer
 `https://api.botframework.com`, audience = bot app id, `serviceUrl` claim, key
-endorsement for the channel).
+endorsement for the channel). Locally, `RunAsEmulator` + `WithEmulatorMessagingEndpoint`
+take the place of `WithMessagingEndpoint` (below).
 
 A conversational bot can also list its commands. Teams shows them in a menu by
 the compose box, and choosing one sends its title to the bot as an ordinary
@@ -116,6 +117,96 @@ message:
 
 At most 10 are used; a title is cut at 32 characters and a description at 128.
 Bump `version` and re-upload the package when the list changes.
+
+## Running locally: the Teams emulator
+
+`RunAsEmulator()` makes the same AppHost code run without Azure under `aspire start`.
+The bot is not provisioned. Instead, a **Teams emulator** runs next to it: a web chat client
+in the shape of Teams, plus the Bot Connector API the bot talks to. The app from
+`teams-app.json` is installed in it with its name, icons, accent colour and commands. Under
+`aspire deploy`/`aspire publish` the call does nothing, and the bot deploys as before.
+
+```csharp
+var tenant = builder.AddMicrosoftTenant("contoso.test", tenantId, o => o.HostPort = 7465)
+    .AddUser("mikkel.lund@contoso.test", "Mikkel Lund", "Developer", []);
+
+var bot = builder.AddTeamsBot("teams-bot", "teams/teams-app.json", environment)
+    .WithIdentity(webIdentity)              // used on deploy, ignored by the emulator
+    .RunAsEmulator(o => o.HostPort = 7476)  // before WithTeamsBot
+    .WithTenant(tenant);                    // optional: sign in through the tenant emulator
+
+web.WithTeamsBot(bot);
+bot.WithEmulatorMessagingEndpoint(web.GetEndpoint("http"), "/api/teams/messages");
+```
+
+Open the emulator from the dashboard (the bot resource carries a "Chat with …" link). With
+`WithTenant`, sign-in is OpenID Connect against the tenant emulator: the emulator registers
+itself there as a confidential client. Without it, you type a name. Each person gets a
+personal chat with the bot, and the bot receives `installationUpdate` and `conversationUpdate`
+the first time they open it.
+
+What the emulator implements, with `channelId` `msteams`:
+
+| | |
+| --- | --- |
+| Activities to the bot | `message` (text, or `value` from a card's `Action.Submit`), `invoke` `adaptiveCard/action` (`Action.Execute`; a card in the response replaces the card), `conversationUpdate`, `installationUpdate` |
+| Bot Connector | `POST /v3/conversations` (proactive, personal chats), `POST …/activities`, `POST …/activities/{id}`, `PUT` and `DELETE` an activity, `typing`, `GET …/members`, `pagedmembers`, `members/{id}` |
+| Streaming | The Teams REST protocol: an `informative` or `streaming` typing activity with `streaminfo` opens a stream (`201 {id}`), later updates carry the stream id and the whole text so far (`202`), and a `message` with `streamType: final` closes it. A non-cumulative update or one after `final` gets `403 ContentStreamNotAllowed`; an out-of-order sequence gets `202 ContentStreamSequenceOrderPreConditionFailed`. |
+| Client | Markdown, Adaptive Cards (the `adaptivecards` renderer, vendored), hero cards, the commands menu, a typing indicator, edits and deletes, live over SSE |
+
+Not emulated: group chats, channels, meetings, message extensions, task modules, SSO
+(`signin/*` invokes), file consent, and uploading a Teams app package zip. A bot's call to
+the connector is not authenticated, so a wrong client secret does not fail here.
+
+`WithTeamsBot` on an emulated bot injects literal values instead of the Bicep outputs:
+
+| Variable | Value |
+| --- | --- |
+| `TEAMS_BOT_APP_ID` | A stable GUID derived from the bot name; the audience of every token the emulator sends |
+| `TEAMS_TENANT_ID` | The tenant from `WithTenant`, else a fixed placeholder |
+| `TEAMS_SERVICE_URL` | The emulator's own URL with a trailing slash: the `serviceUrl` on every activity, and where proactive messages go |
+| `TEAMS_BOT_OPENID_METADATA` | `{emulator}/botframework/v1/.well-known/openidconfiguration` |
+| `TEAMS_BOT_TOKEN_ISSUER` | `{emulator}/botframework` |
+| `TEAMS_BOT_TOKEN_ENDPOINT` | `{emulator}/botframework/oauth2/v2.0/token` (client credentials, for calling the connector) |
+| `TEAMS_BOT_APP_PASSWORD` | A fixed local password for that token request |
+| `TEAMS_EMULATOR` | `true` |
+
+### How a bot checks the emulator's tokens
+
+The emulator signs every activity with its own RSA key and publishes it at its own OpenID
+metadata. The claims are the same as Teams': `iss` is the issuer above, `aud` is the bot app
+id, there is a `serviceurl` claim, and the key carries the endorsement `msteams`. A bot that
+validates tokens therefore needs three settings changed: the metadata URL, the issuer and the
+audience. Nothing is switched off.
+
+- **Hand-written validation** (as in [`samples/teams-bot/bot/bot.mjs`](../../samples/teams-bot/bot/bot.mjs)):
+  take the metadata, issuer and audience from the three variables. This runs end to end over
+  plain `http://localhost`.
+- **Microsoft 365 Agents SDK** (the `AspNetExtensions.cs` from Microsoft's samples): set
+  `TokenValidation:Audiences` = `[TEAMS_BOT_APP_ID]`, `TokenValidation:ValidIssuers` =
+  `[TEAMS_BOT_TOKEN_ISSUER]`, and `TokenValidation:OpenIdMetadataUrl` = `TEAMS_BOT_OPENID_METADATA`.
+  `AzureBotServiceOpenIdMetadataUrl` does not apply: it is used only for tokens whose issuer
+  is exactly `https://api.botframework.com`, and every other issuer is looked up at
+  `OpenIdMetadataUrl`.
+- **Bot Framework SDK** (`ConfigurationBotFrameworkAuthentication`): set
+  `ToBotFromChannelOpenIdMetadataUrl` = `TEAMS_BOT_OPENID_METADATA` and
+  `ToBotFromChannelTokenIssuer` = `TEAMS_BOT_TOKEN_ISSUER` for inbound tokens. Set
+  `ToChannelFromBotLoginUrl` = `TEAMS_BOT_TOKEN_ISSUER`, with `ValidateAuthority` = `false`,
+  for the token the bot uses to call the connector.
+
+Neither SDK has been run against the emulator yet. Both fetch the metadata through
+IdentityModel's `ConfigurationManager`, and its default document retriever only allows
+`https`. Over the emulator's plain `http://localhost` URL, expect an SDK bot to need either
+an HTTPS URL for the emulator (`PublicUrl`, for example behind a dev certificate or a tunnel)
+or a document retriever with `RequireHttps = false`. Confirm this before relying on it.
+
+### Source or image
+
+As with the other emulators, `SourceProject` runs the emulator from a checkout of this
+repository with `dotnet run`, and `DockerfileContext` builds its image from one. With
+neither set, it pulls `ghcr.io/pksorensen/teams-emulator:<package version>`, and conversations
+are kept in a bind-mounted `DataDir`. The sample
+[`samples/teams-bot`](../../samples/teams-bot/apphost/) uses the source mode.
 
 ## Environments
 

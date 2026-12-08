@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <OutputType>Exe</OutputType>
+    <NoWarn>$(NoWarn);ASPIREAZURE001;ASPIREAZURE002;ASPIREAZURE003</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" Version="10.0.10" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit.v3" Version="2.0.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Teams.Emulator/Teams.Emulator.csproj" />
+    <ProjectReference Include="../../src/Aspire.Hosting.TeamsBot/Aspire.Hosting.TeamsBot.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The sample's Teams app: the same teams-app.json + icons the sample AppHost installs. -->
+    <None Include="../../samples/teams-bot/apphost/teams/**" LinkBase="teams" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

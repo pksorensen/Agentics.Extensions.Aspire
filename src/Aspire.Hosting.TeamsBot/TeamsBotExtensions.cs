@@ -67,6 +67,19 @@ public sealed class TeamsBotResource : AzureBicepResource
 
     /// <summary>Name of the pipeline step that writes the Teams app package.</summary>
     public string PackageStepName => $"teams-package-{Name}";
+
+    /// <summary>True when the bot runs against the local Teams emulator (<c>RunAsEmulator</c>, run mode).</summary>
+    public bool IsEmulated => EmulatorHost is not null;
+
+    /// <summary>The bot's app id in the emulator; null unless <see cref="IsEmulated"/>.</summary>
+    public string? EmulatedBotAppId { get; internal set; }
+
+    /// <summary>The tenant id the emulator reports; null unless <see cref="IsEmulated"/>.</summary>
+    public string? EmulatedTenantId { get; internal set; }
+
+    internal TeamsEmulatorHost? EmulatorHost { get; set; }
+    internal ReferenceExpression? EmulatorMessagingEndpoint { get; set; }
+    internal bool HasConsumers { get; set; }
 }
 
 /// <summary>Extension methods for adding a Teams notification bot to an AppHost.</summary>
@@ -231,6 +244,24 @@ public static class TeamsBotExtensions
         where T : IResourceWithEnvironment
     {
         ArgumentNullException.ThrowIfNull(bot);
+        bot.Resource.HasConsumers = true;
+        if (bot.Resource.IsEmulated)
+        {
+            // Literal ids and the emulator's connector: there are no Bicep outputs to wait for.
+            var emulated = builder
+                .WithEnvironment(ctx => TeamsBotEmulatorExtensions.ApplyBotEnvironment(bot.Resource, ctx))
+                .WithEnvironment(context =>
+                {
+                    var manifest = bot.Resource.App.BuildManifest(
+                        TeamsAppDefinition.BotAppIdPlaceholder, bot.Resource.Environment, bot.Resource.Scopes, bot.Resource.ReadsChatHistory, bot.Resource.Names);
+                    context.EnvironmentVariables["TEAMS_APP_MANIFEST"] =
+                        Convert.ToBase64String(TeamsAppDefinition.ManifestBytes(manifest));
+                })
+                .WithReferenceRelationship(bot.Resource.EmulatorHost!.Runner.Resource);
+            if (emulated is IResourceBuilder<IResourceWithWaitSupport> waits)
+                waits.WaitFor(bot.Resource.EmulatorHost.Runner);
+            return emulated;
+        }
         return builder
             .WithEnvironment("TEAMS_BOT_APP_ID", bot.Resource.BotAppId)
             .WithEnvironment("TEAMS_TENANT_ID", bot.Resource.TenantId)

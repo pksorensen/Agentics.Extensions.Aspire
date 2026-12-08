@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <!--
+    The Teams emulator: a plain ASP.NET Core app with a web chat client (wwwroot) and a Bot
+    Connector. Aspire.Hosting.TeamsBot only models the resource and hands this app its
+    configuration in TEAMS_EMULATOR_JSON. Neither project references the other.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>Teams.Emulator</RootNamespace>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Teams.Emulator.Tests" />
+  </ItemGroup>
+</Project>

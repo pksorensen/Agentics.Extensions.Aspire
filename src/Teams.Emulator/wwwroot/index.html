@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chat · Teams emulator</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/vendor/adaptivecards.min.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Teams emulator</div>
+    <div class="search"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M13 13l4.5 4.5"/></svg><input placeholder="Search" aria-label="Search" disabled></div>
+    <div class="me">
+      <span class="emu-pill" id="emu-name"></span>
+      <button class="avatar me-avatar" id="me" title="" aria-haspopup="menu"></button>
+      <div class="menu" id="me-menu" hidden>
+        <div class="menu-head"><strong id="me-name"></strong><span id="me-upn"></span></div>
+        <a href="/signout">Sign out</a>
+      </div>
+    </div>
+  </header>
+
+  <nav class="rail" aria-label="App bar">
+    <button class="rail-item" title="Activity" disabled><svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0112 0v5l1.5 2h-15z"/><path d="M10 20a2 2 0 004 0"/></svg><span>Activity</span></button>
+    <button class="rail-item active" title="Chat"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg><span>Chat</span></button>
+    <button class="rail-item" title="Apps" id="rail-apps"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg><span>Apps</span></button>
+  </nav>
+
+  <aside class="chatlist">
+    <div class="chatlist-head"><h1>Chat</h1></div>
+    <div class="chatlist-section">Recent</div>
+    <ul id="chats" role="listbox" aria-label="Chats"></ul>
+  </aside>
+
+  <main class="conversation" id="conversation">
+    <div class="empty" id="empty">No chats yet.</div>
+    <section class="pane" id="pane" hidden>
+      <div class="pane-head">
+        <span class="avatar bot" id="head-avatar"></span>
+        <div class="pane-title"><strong id="head-name"></strong><span class="badge">App</span></div>
+        <div class="tabs" role="tablist">
+          <button role="tab" class="tab active" data-tab="chat">Chat</button>
+          <button role="tab" class="tab" data-tab="about">About</button>
+        </div>
+      </div>
+      <div class="messages" id="messages" aria-live="polite"></div>
+      <div class="about" id="about" hidden></div>
+      <div class="typing" id="typing" hidden><span class="dots"><i></i><i></i><i></i></span><span id="typing-text"></span></div>
+      <form class="compose" id="compose" autocomplete="off">
+        <div class="commands" id="commands" hidden></div>
+        <div class="compose-box">
+          <textarea id="input" rows="1" placeholder="Type a message"></textarea>
+          <div class="compose-actions">
+            <button type="button" class="icon-btn" id="commands-btn" title="Commands" hidden><svg viewBox="0 0 20 20"><path d="M4 6h12M4 10h12M4 14h8"/></svg></button>
+            <button type="submit" class="icon-btn send" id="send" title="Send" disabled><svg viewBox="0 0 20 20"><path d="M3 10l14-6-5 14-2.5-5.5z"/></svg></button>
+          </div>
+        </div>
+      </form>
+      <div class="notify-only" id="notify-only" hidden>This app only sends notifications. You can't reply to it.</div>
+    </section>
+  </main>
+
+  <script src="/markdown.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
