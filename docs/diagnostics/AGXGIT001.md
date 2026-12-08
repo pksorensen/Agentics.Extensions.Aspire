@@ -3,7 +3,7 @@
 `AddGitHost(...).RunAsEmulator()` and the shorthand `AddAIGateway(...).WithGit(o => ...)` start a local
 git server for `aspire start`. That server is **pks-agent-git**, a git Smart-HTTP server written in Go on
 go-git (no native `git` binary, no hooks, no submodule fetching). Its image is public
-(`ghcr.io/pksorensen/agent-git`), but its **source code is not**.
+(`registry.agentics.dk/agentics/pks-agent-git`, pullable without login), but its **source code is not**.
 
 Because of that, these APIs are marked experimental with the diagnostic id `AGXGIT001`, and your build
 fails until you say, in your own project, that you accept it.

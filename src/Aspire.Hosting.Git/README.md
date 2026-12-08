@@ -45,9 +45,9 @@ builder.AddProject<Projects.Api>("api")
 
 ### Image
 
-`RunAsEmulator` builds the server from a pks-agent-git checkout (`o.DockerfileContext`) or pulls
-`o.Image`. The default image name `ghcr.io/pksorensen/agent-git` is **reserved, not published**: until
-it is, leaving both unset fails with a message saying so.
+`RunAsEmulator` pulls `registry.agentics.dk/agentics/pks-agent-git:1.1.0` by default (public, no login;
+linux/amd64), or `o.Image`/`o.Tag`, or builds from a pks-agent-git checkout (`o.DockerfileContext`).
+The image is built from closed source, hence AGXGIT001.
 
 ## What an app gets — `WithReference(git, envPrefix = "GIT")`
 

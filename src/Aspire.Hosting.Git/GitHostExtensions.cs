@@ -20,7 +20,7 @@ public static class GitHostExtensions
 {
     /// <summary>The image <see cref="RunAsEmulator"/> pulls by default: pks-agent-git, published as a public
     /// image from closed source (diagnostic AGXGIT001).</summary>
-    public const string DefaultImage = "ghcr.io/pksorensen/agent-git";
+    public const string DefaultImage = "registry.agentics.dk/agentics/pks-agent-git";
 
     /// <summary>The tag pulled when <see cref="GitEmulatorOptions.Tag"/> is not set.</summary>
     public const string DefaultTag = "1.1.0";
