@@ -87,6 +87,9 @@ public sealed class DiscoveryAndSignInTests(PlatformFixture fx)
         var page = await _c.GetStringAsync("/idp/device?user_code=" + code.Body["user_code"]!.GetValue<string>(), Ct);
         Assert.Contains("Demo sign-in, fictional people only", page);
         Assert.Contains("Mikkel Lund", page);
+        // The fallback picker is always light, also in a browser set to dark mode.
+        Assert.Contains("color-scheme: light", page);
+        Assert.DoesNotContain("prefers-color-scheme: dark", page);
 
         var approve = await _c.PostAsJsonAsync("/x/agentics/demo/device/approve", new { userCode = code.Body["user_code"]!.GetValue<string>().ToLowerInvariant(), username = Mikkel }, Ct);
         Assert.Equal(HttpStatusCode.NoContent, approve.StatusCode);

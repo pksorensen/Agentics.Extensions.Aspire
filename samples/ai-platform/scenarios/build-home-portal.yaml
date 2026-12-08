@@ -66,7 +66,10 @@ steps:
             ## Sign-in
 
             Authorization code with PKCE against the issuer named in discovery (`auth.issuer`), with client
-            `aip-portal`, redirect `{portal}/callback`, scope `ai.develop` and `resource={platform.id}`. The tokens
+            `aip-portal` (or `AIP_PORTAL_CLIENT_ID` when the AppHost sets it), redirect `{portal}/callback`, scope
+            `ai.develop` and `resource={platform.id}`. When the platform brokers sign-in (`auth.brokered: true`,
+            an Entra-style tenant), the portal still signs in at the issuer directly and adds
+            `openid profile offline_access` to the scope, since such an issuer gives a refresh token only then. The tokens
             stay in the tab's `sessionStorage` and are refreshed with the refresh token. Control-plane calls go
             straight to the platform with `Authorization: Bearer`. If the issuer's metadata cannot be read
             cross-origin, the portal's own server reads it (`/issuer-metadata.json`), taking the issuer from the
