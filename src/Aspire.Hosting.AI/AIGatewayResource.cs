@@ -59,6 +59,9 @@ public sealed class AIGatewayResource : Resource
 
     internal GitHost? Git { get; set; }
 
+    /// <summary>The MCP card theme from <c>WithMcp</c>.</summary>
+    internal AIMcpCardTheme? CardTheme { get; set; }
+
     /// <summary>project → DEMO/PROD addresses from <c>WithPipeline</c>.</summary>
     internal Dictionary<string, AIPipelineBuilder> Pipelines { get; } = new(StringComparer.Ordinal);
 

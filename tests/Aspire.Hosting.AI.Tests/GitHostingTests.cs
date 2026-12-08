@@ -199,4 +199,83 @@ public sealed class GitHostingTests
         Assert.NotEqual(secret, await ResolveAsync(env["AIPLATFORM_GIT_ADMIN_TOKEN"]));
         Assert.False(env.ContainsKey("AIPLATFORM_PIPELINE_JSON"));
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_foundry_upstream_reads_git_with_R_through_git_config(bool foundryContainer)
+    {
+        var (builder, ai) = Platform(gitFirst: false);
+        IResourceBuilder<IResourceWithEndpoints> foundry = foundryContainer
+            ? builder.AddContainer("foundry", "registry.example.test/foundry").WithHttpEndpoint(port: 7381, targetPort: 8080, name: "http")
+            : builder.AddExecutable("foundry", "true", ".").WithHttpEndpoint(port: 7381, name: "http");
+        ai.WithFoundry(foundry.GetEndpoint("http"), "tangkraft-se", "tangkraft-local-account-key", m => m.Model("chat-eu", "gpt-5.1", "gpt-5.1", ["SE"]));
+        Allocate(ai.Resource.Emulator!, 7300);
+        Allocate(foundry.Resource, 7381);
+        Allocate(builder.Resources.Single(r => r.Name == "ai-git"), 7391);
+        var reader = await ResolveAsync((await RunEnvironmentAsync(ai.Resource.Emulator!))["AIPLATFORM_GIT_READER"]);
+
+        var env = await RunEnvironmentAsync(foundry.Resource);
+        var platform = foundryContainer ? "http://host.docker.internal:7300" : "http://localhost:7300";
+        Assert.Equal($"http.{platform}/x/agentics/git/.extraHeader", await ResolveAsync(env["GIT_CONFIG_KEY_0"]));
+        Assert.Equal($"Authorization: Bearer {reader}", await ResolveAsync(env["GIT_CONFIG_VALUE_0"]));
+        if (foundryContainer)
+        {
+            Assert.Equal("2", await ResolveAsync(env["GIT_CONFIG_COUNT"]));
+            Assert.Equal("url.http://host.docker.internal:7300/x/agentics/git/.insteadOf", await ResolveAsync(env["GIT_CONFIG_KEY_1"]));
+            Assert.Equal("http://localhost:7300/x/agentics/git/", await ResolveAsync(env["GIT_CONFIG_VALUE_1"]));
+        }
+        else
+        {
+            Assert.Equal("1", await ResolveAsync(env["GIT_CONFIG_COUNT"]));
+            Assert.False(env.ContainsKey("GIT_CONFIG_KEY_1"));
+        }
+
+        // The mirror's pipelineUrl base: the address the upstream reaches the platform at.
+        var config = JsonNode.Parse((await ResolveAsync((await RunEnvironmentAsync(ai.Resource.Emulator!))[AIGatewayHostingExtensions.EnvConfig]))!)!;
+        var upstream = config["upstreams"]![0]!;
+        if (foundryContainer) Assert.Equal("http://host.docker.internal:7300", upstream["platformUrl"]!.GetValue<string>());
+        else Assert.Null(upstream["platformUrl"]);
+    }
+
+    [Fact]
+    public async Task Without_WithGit_the_foundry_upstream_gets_no_git_config()
+    {
+        var builder = DistributedApplication.CreateBuilder(new DistributedApplicationOptions { DisableDashboard = true });
+        var foundry = builder.AddExecutable("foundry", "true", ".").WithHttpEndpoint(port: 7381, name: "http");
+        var ai = builder.AddAIGateway("ai")
+            .RunAsEmulator(o => { o.HostPort = 7300; o.SourceProject = FakeEmulatorProject(); })
+            .WithFoundry(foundry.GetEndpoint("http"), "tangkraft-se", "k", m => m.Model("chat-eu", "gpt-5.1", "gpt-5.1", ["SE"]));
+        Allocate(foundry.Resource, 7381);
+        var env = await RunEnvironmentAsync(foundry.Resource);
+        Assert.DoesNotContain(env.Keys, k => k.StartsWith("GIT_CONFIG", StringComparison.Ordinal));
+        Assert.Single(foundry.Resource.Annotations.OfType<EnvironmentCallbackAnnotation>());
+    }
+
+    [Fact]
+    public async Task WithMcp_puts_the_card_theme_into_the_emulator_config()
+    {
+        var (_, ai) = Platform(gitFirst: true);
+        var file = Path.Combine(AppContext.BaseDirectory, ".local", "tangkraft-card-theme.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, """
+            { // Tangkraft green
+              "cssVars": { "--accent": "#1f6f5c" }, "dark": { "--accent": "#7fd1b9" },
+              "mark": { "bg": "#0b2e26", "fg": "#f4c95d" }, "words": { "Repository klar": "Repo klar" }, }
+            """);
+        ai.WithMcp(o => o.CardTheme = AIMcpCardTheme.Load(file));
+        Allocate(ai.Resource.Emulator!, 7300);
+        var env = await RunEnvironmentAsync(ai.Resource.Emulator!);
+        var theme = JsonNode.Parse((await ResolveAsync(env[AIGatewayHostingExtensions.EnvConfig]))!)!["mcp"]!["cardTheme"]!;
+        Assert.Equal("#1f6f5c", theme["cssVars"]!["--accent"]!.GetValue<string>());
+        Assert.Equal("#7fd1b9", theme["dark"]!["--accent"]!.GetValue<string>());
+        Assert.Equal("#0b2e26", theme["mark"]!["bg"]!.GetValue<string>());
+        Assert.Equal("#f4c95d", theme["mark"]!["fg"]!.GetValue<string>());
+        Assert.Equal("Repo klar", theme["words"]!["Repository klar"]!.GetValue<string>());
+
+        var (_, bare) = Platform(gitFirst: true);
+        Allocate(bare.Resource.Emulator!, 7300);
+        var bareConfig = JsonNode.Parse((await ResolveAsync((await RunEnvironmentAsync(bare.Resource.Emulator!))[AIGatewayHostingExtensions.EnvConfig]))!)!;
+        Assert.Null(bareConfig["mcp"]);
+    }
 }

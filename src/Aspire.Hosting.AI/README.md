@@ -193,6 +193,36 @@ curl -fsS -X POST -H "Authorization: Bearer $AIPLATFORM_GIT_READER" -H 'content-
   -d "{\"commit\":\"$(git -C app rev-parse HEAD)\"}" "${AIPLATFORM_GIT_URL_BASE%/git}/projects/service-answers/pipeline/environments/demo/deployed"
 ```
 
+## The portal MCP server: `/x/agentics/mcp`
+
+With a Foundry emulator as the upstream, the platform serves the Foundry emulator's MCP server
+`home` (tools `choose_project` and `show_pipeline`, both MCP apps) at `{platform}/x/agentics/mcp`,
+behind the project key. It is listed in discovery under `extensions.agentics.mcp`. A client
+configures it under the name `home`, with the bare `aip_` key in an `api-key` header (Bearer and
+`x-api-key` work too). The platform swaps the key for the mirrored upstream key, so the picker lists
+the projects that person holds a key for, with the key's own project first. Nothing is metered.
+
+```toml
+[mcp_servers.home]
+url = "http://localhost:7300/x/agentics/mcp"
+env_http_headers = { "api-key" = "AI_KEY_SERVICE_ANSWERS" }
+```
+
+`show_pipeline` reads the project's commits with git and PROD from `pipeline.json`. With `WithGit`,
+the Foundry resource gets `GIT_CONFIG_*` variables that send R on fetches from the platform's git
+proxy (and, for a Foundry container, rewrite `localhost` to `host.docker.internal`). Nothing to call.
+
+`WithMcp` colours and rewords the `ui://home/*` cards:
+
+```csharp
+ai.WithMcp(o => o.CardTheme = AIMcpCardTheme.Load(Path.Combine(builder.AppHostDirectory, "seed/mcp-card-theme.json")));
+// { "cssVars": {"--accent": "#0f5c4d"}, "dark": {"--accent": "#7fd1b9"}, "mark": {"bg": "#0f5c4d", "fg": "#fff"},
+//   "words": {"Repository klar": "Git-repo klar"} }
+```
+
+A scenario sets the chat words around its project question with
+`picker: { lead: "…", otherwise: "…" }`; the defaults are Danish.
+
 ## Emulator modes
 
 - `o.SourceProject = ".../AIPlatform.Emulator.csproj"` runs it from source as a .NET project, on a

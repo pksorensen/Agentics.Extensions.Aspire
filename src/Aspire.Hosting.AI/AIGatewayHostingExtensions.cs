@@ -158,6 +158,7 @@ public static class AIGatewayHostingExtensions
 
         gateway.Resource.Dependencies.Add(endpoint.Resource);
         if (gateway.Resource.Emulator is { } emulator) AddWait(emulator, gateway.ApplicationBuilder, endpoint.Resource);
+        AIGatewayGitExtensions.AddUpstreamGitRead(gateway.Resource, endpoint.Resource);
         return gateway;
     }
 
@@ -401,7 +402,9 @@ public static class AIGatewayHostingExtensions
         {
             var token = $"__AIP_UPSTREAM_{i}__";
             tokens.Add((token, u.Endpoint));
-            return new AIPlatformUpstream(u.Id, "foundry-emulator", token, u.Account, u.AccountKey());
+            // A Foundry container reaches a host-side platform at host.docker.internal (P§4.5 pipelineUrl).
+            return new AIPlatformUpstream(u.Id, "foundry-emulator", token, u.Account, u.AccountKey(),
+                u.Endpoint.Resource.IsContainer() ? AIPlatformBinding.ForContainer(publicUrl) : null);
         }).ToList();
 
         var config = new AIPlatformEmulatorConfig
@@ -429,6 +432,7 @@ public static class AIGatewayHostingExtensions
                 ? bound.ToConfig() with { Backchannel = BackchannelToken(tokens, bound.Tenant) }
                 : gateway.SignIn?.ToConfig(),
             Branding = PageBranding(gateway, options),
+            Mcp = gateway.CardTheme is { } theme ? new AIPlatformMcp(theme) : null,
         };
         var json = JsonSerializer.Serialize(config, AIPlatformEmulatorConfig.JsonOptions);
         ctx.EnvironmentVariables[EnvConfig] = tokens.Count == 0 ? json : Splice(json, tokens);

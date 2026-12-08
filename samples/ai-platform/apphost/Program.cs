@@ -101,7 +101,14 @@ var ai = builder.AddAIGateway("ai")
         .Model("code-eu", "gpt-5.1-codex", "gpt-5.1-codex", ["SE"])
         .Model("chat-global", "gpt-5.1-global", "gpt-5.1", ["global"])
         .Default("chat", "chat-eu").Default("chat-small", "chat-small-eu").Default("code", "code-eu"))
-    .WithSignIn(tenant, o => o.DisplayName = "Tangkraft sign-in");
+    .WithSignIn(tenant, o => o.DisplayName = "Tangkraft sign-in")
+    // The portal's MCP cards (choose_project, show_pipeline) in Tangkraft green, served at /x/agentics/mcp.
+    .WithMcp(o => o.CardTheme = new AIMcpCardTheme
+    {
+        CssVars = new Dictionary<string, string> { ["--accent"] = "#0f5c4d", ["--accent-soft"] = "#d9ece6" },
+        Dark = new Dictionary<string, string> { ["--accent"] = "#7fd1b9", ["--accent-soft"] = "#14302a" },
+        Mark = new AIMcpCardMark("#0f5c4d", "#ffffff"),
+    });
 
 // The Home portal is the first consumer: it waits for its own registration in project "home".
 var mode = builder.Configuration["HomePortal:Mode"] ?? "ready";   // ready | codex

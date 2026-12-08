@@ -126,6 +126,62 @@ public static class AIGatewayGitExtensions
         return gateway;
     }
 
+    /// <summary>
+    /// The upstream's git read (port contract P§4.5): the Foundry emulator's <c>show_pipeline</c> fetches the
+    /// project's <c>gitRemote</c> (the Codex-facing <c>{platform}/x/agentics/git/{p}.git</c>) with R, through
+    /// <c>GIT_CONFIG_*</c> variables. A Foundry container gets an <c>insteadOf</c> rewrite to
+    /// <c>host.docker.internal</c>, and the header is written for the rewritten prefix: git matches
+    /// <c>http.&lt;url&gt;.extraHeader</c> after the rewrite (O-24, checked with git 2.39). Added once per
+    /// upstream resource, from either <c>WithFoundry</c> overload; a no-op until <see cref="WithGit"/> is called.
+    /// </summary>
+    internal static void AddUpstreamGitRead(AIGatewayResource gateway, IResource upstream)
+    {
+        if (upstream is not IResourceWithEnvironment) return;
+        if (upstream.Annotations.OfType<UpstreamGitReadAnnotation>().Any(a => ReferenceEquals(a.Gateway, gateway))) return;
+        upstream.Annotations.Add(new UpstreamGitReadAnnotation(gateway));
+        var container = upstream.IsContainer();
+        upstream.Annotations.Add(new EnvironmentCallbackAnnotation(async ctx =>
+        {
+            if (gateway.Git is not { } git) return;
+            var url = gateway.FixedPlatformUrl
+                ?? AIPlatformTokenCache.Canonicalize((await gateway.Endpoint.GetValueAsync(ctx.CancellationToken).ConfigureAwait(false))!);
+            var reach = container ? AIPlatformBinding.ForContainer(url) : url;
+            ctx.EnvironmentVariables["GIT_CONFIG_KEY_0"] = $"http.{reach}/x/agentics/git/.extraHeader";
+            ctx.EnvironmentVariables["GIT_CONFIG_VALUE_0"] = ReferenceExpression.Create($"Authorization: Bearer {git.ReaderValue}");
+            if (reach != url)
+            {
+                ctx.EnvironmentVariables["GIT_CONFIG_KEY_1"] = $"url.{reach}/x/agentics/git/.insteadOf";
+                ctx.EnvironmentVariables["GIT_CONFIG_VALUE_1"] = $"{url}/x/agentics/git/";
+                ctx.EnvironmentVariables["GIT_CONFIG_COUNT"] = "2";
+            }
+            else
+            {
+                ctx.EnvironmentVariables["GIT_CONFIG_COUNT"] = "1";
+            }
+        }));
+    }
+
+    private sealed class UpstreamGitReadAnnotation(AIGatewayResource gateway) : IResourceAnnotation
+    {
+        public AIGatewayResource Gateway { get; } = gateway;
+    }
+
+    /// <summary>
+    /// The portal MCP server's card theme (port contract P§4.4, P§7.2): colours and words for the
+    /// <c>ui://home/*</c> cards the platform proxies from the Foundry emulator at <c>/x/agentics/mcp</c>.
+    /// <code>ai.WithMcp(o => o.CardTheme = AIMcpCardTheme.Load("seed/mcp-card-theme.json"));</code>
+    /// </summary>
+    public static IResourceBuilder<AIGatewayResource> WithMcp(this IResourceBuilder<AIGatewayResource> gateway,
+        Action<AIMcpOptions> configure)
+    {
+        ArgumentNullException.ThrowIfNull(gateway);
+        ArgumentNullException.ThrowIfNull(configure);
+        var options = new AIMcpOptions { CardTheme = gateway.Resource.CardTheme };
+        configure(options);
+        gateway.Resource.CardTheme = options.CardTheme;
+        return gateway;
+    }
+
     /// <summary>The emulator's half: where the git host is and the secrets it shares with it.</summary>
     internal static async Task AddEmulatorEnvironmentAsync(AIGatewayResource gateway, EnvironmentCallbackContext ctx, bool container)
     {
@@ -173,6 +229,40 @@ public sealed class AIPipelineBuilder
         _ => null,
     };
 }
+
+/// <summary>Options for <see cref="AIGatewayGitExtensions.WithMcp"/>.</summary>
+public sealed class AIMcpOptions
+{
+    /// <summary>The card theme; null leaves the cards as the Foundry emulator serves them.</summary>
+    public AIMcpCardTheme? CardTheme { get; set; }
+}
+
+/// <summary>
+/// The MCP card theme (P§8.2): CSS custom properties for light and dark, the mark's colours, and literal
+/// text replacements (<c>from → to</c>) applied to the card HTML.
+/// </summary>
+public sealed record AIMcpCardTheme
+{
+    public IReadOnlyDictionary<string, string> CssVars { get; init; } = new Dictionary<string, string>();
+    public IReadOnlyDictionary<string, string> Dark { get; init; } = new Dictionary<string, string>();
+    public AIMcpCardMark? Mark { get; init; }
+    public IReadOnlyDictionary<string, string> Words { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>Reads a theme from a JSON file in the P§8.2 shape (<c>{cssVars, dark, mark: {bg, fg}, words}</c>).
+    /// A relative path is resolved against the current directory, which is the AppHost's under Aspire.</summary>
+    public static AIMcpCardTheme Load(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        var json = File.ReadAllText(path);
+        return System.Text.Json.JsonSerializer.Deserialize<AIMcpCardTheme>(json, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)
+        {
+            ReadCommentHandling = System.Text.Json.JsonCommentHandling.Skip,
+            AllowTrailingCommas = true,
+        }) ?? throw new DistributedApplicationException($"'{path}' holds no card theme.");
+    }
+}
+
+public sealed record AIMcpCardMark(string? Bg, string? Fg);
 
 /// <summary>Options for <see cref="AIGatewayGitExtensions.WithGit"/>.</summary>
 public sealed class AIGitOptions

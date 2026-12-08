@@ -33,6 +33,9 @@ public sealed record AIPlatformEmulatorConfig
     /// <summary>The look of the platform's own pages (contracts C§3.4); null keeps the neutral look.</summary>
     public AIPlatformPageBranding? Branding { get; init; }
 
+    /// <summary>The portal MCP server behind <c>/x/agentics/mcp</c> (port contract P§8.2); null leaves the defaults.</summary>
+    public AIPlatformMcp? Mcp { get; init; }
+
     public static JsonSerializerOptions JsonOptions { get; } = new(JsonSerializerDefaults.Web)
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -54,7 +57,12 @@ public sealed record AIPlatformClient(string ClientId, IReadOnlyList<string> Gra
 
 public sealed record AIPlatformTier(long TokensPerMinute, long TokensPerMonth);
 
-public sealed record AIPlatformUpstream(string Id, string Kind, string BaseUrl, string Account, string AccountKey);
+/// <param name="PlatformUrl">Where the upstream reaches the platform, when that is not the public URL
+/// (a Foundry container reaches a host-side platform at <c>host.docker.internal</c>).</param>
+public sealed record AIPlatformUpstream(string Id, string Kind, string BaseUrl, string Account, string AccountKey, string? PlatformUrl = null);
+
+/// <summary><c>mcp</c> in the emulator config (P§8.2).</summary>
+public sealed record AIPlatformMcp(AIMcpCardTheme? CardTheme);
 
 public sealed record AIPlatformModel(
     string Id,
