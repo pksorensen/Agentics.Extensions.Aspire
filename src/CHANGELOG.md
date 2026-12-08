@@ -1,5 +1,48 @@
 # Changelog
 
+## [0.3.0](https://github.com/pksorensen/Agentics.Extensions.Aspire/compare/v0.2.15...v0.3.0) (2026-12-08)
+
+
+### ⚠ BREAKING CHANGES
+
+* the packages now require Aspire.Hosting 17.0.1. An AppHost still on Aspire 13.x stays on 0.2.x. A 13.x AppHost that project-references this repository's source is lifted to Aspire.Hosting 17 on its next build; upgrade that AppHost to 17 first.
+
+### Features
+
+* **ai-emulator:** provider-aware git — GitHub repos through its API, no proxy ([fb3f9fc](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/fb3f9fc4afb0dbc801434e913f6ed4266cc8e106))
+* **ai-platform:** ai-platform/1 emulator (discovery, identity source, control plane, data plane) ([78a7579](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/78a75793e9ff57fed74c7c6ea413088e4e537a18))
+* **ai:** add Aspire.Hosting.AI, an ai-platform/1 gateway and WithAIPlatform ([aa4bf6c](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/aa4bf6c107ede90ada0f7731dcfedbe9dde15863))
+* **ai:** brokered sign-in at the Microsoft tenant emulator (WithSignIn) ([7558fc3](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/7558fc3cea2354f4905cd0c917326b0a623692f6))
+* **ai:** DEMO to PROD pipeline per project behind the platform ([09d129f](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/09d129fca58d31fd7ba9a30f5f962b6767737bf0))
+* **ai:** hosting verbs for departments, profiles, catalogue, data products and seeded usage ([f6b7041](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/f6b70419665c7e9c0fb5968f146cbdd2dd1f3e1c))
+* **ai:** one git repo per project behind the platform ([1179c8f](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/1179c8f2034bad2ec23a2907663d9d031460b419))
+* **ai:** portal MCP server behind the platform key at /x/agentics/mcp ([cab2a19](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/cab2a19d34e5e37fda21ad2eb6c11b6b1941fb62))
+* **ai:** the platform's own pages wear the sign-in tenant's branding and a page note ([55f6f40](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/55f6f40971d8a7a43104f3dfe47a89e0e8d33309))
+* **ai:** WithMcp card theme and the Foundry upstream reads git with R ([fc92e6d](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/fc92e6dc87c1fa3d58764d868364ac3c9bb31aa2))
+* **azure-resource-manager:** pass the query string to ARM providers ([ebda877](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/ebda87766fd7c914b52f004ffb5f045d4f0abdd0))
+* build the hosting extensions against Aspire 17.0.1 ([f326623](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/f326623f3e4c53a6c79561f828d9b22ef550961d))
+* **emulator:** agentics domain extensions — attributes, members, directory, catalogue, data snapshots, access requests, activity, extended usage and limits ([564c6c5](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/564c6c58314424909a794c8c40172c0f2d72eb80))
+* **foundry:** a read-only web view of the emulator on GET / ([3541a6c](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/3541a6c6e22544e6a719da0564bb1a92b3a405e9))
+* **foundry:** a scenario's picker words replace the Danish defaults ([f4f1e46](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/f4f1e46bd343c429559afd485b5e6ed123031f3a))
+* **foundry:** Foundry emulator and Aspire.Hosting.Foundry ([a09c33b](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/a09c33bd7b6b1918ce374a64a181ff9cad320033))
+* **git:** AddGitHost — GitHub/Azure DevOps for deploy, RunAsEmulator for local ([6e7a7d6](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/6e7a7d628f7ad3743ca22fe39191d6b7739bc0b5))
+* **microsoft-tenant:** Entra-style "Pick an account" sign-in page with branding layers ([beb19b7](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/beb19b72b12e4443c9917438231771962de41004))
+* **teams-bot:** RunAsEmulator — a local Teams emulator for AddTeamsBot ([08347d4](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/08347d41fd11f13f3542ec47c4c754b5d9665d0d))
+
+
+### Bug Fixes
+
+* **ai:** a platform in a container reaches the sign-in tenant by its container address ([25ae9ca](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/25ae9ca6fee09db1df6d1136ef18ba61c7f6a61d))
+* **ai:** activity.jsonl is written without a byte order mark ([81c0ed1](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/81c0ed1c29fcaab1669001c1ab596b84c934e7f4))
+* **ai:** approving a project without a repo is 409 nothing_to_approve ([df948c5](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/df948c56467c57d0d9c3cacd87b8ae235890820e))
+* **ai:** close the review findings on the platform emulator, hosting and sample ([d5962c5](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/d5962c535a7cfcaf0625f2c4b713319e8f33fe41))
+* **ai:** copy data-product snapshots only in run mode; test seed data grants ([04c6b7a](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/04c6b7a0e28f2b82020f9219f581750fec5b9bed))
+* **ai:** let retry-login recover a denied registration, and show the gateway's URLs ([87b4546](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/87b45467b33e6599e2f2de3c9928d042f8df322d))
+* **foundry:** the emulator image carries git, so show_pipeline works in a container ([1c40016](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/1c40016f551ba0e05a1ae67d7e767209005a6e46))
+* **foundry:** web view says 'bearer token', and code wraps at word boundaries ([d11e1d8](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/d11e1d8ace4ef0efd5b9922ec923dfe954bad7b7))
+* **git:** RunAsEmulator drops the generated provider credential from the run model ([002bd24](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/002bd24f23716d4e1f876c95123b4c2606305eb2))
+* **tenant:** a long account list scrolls inside the sign-in box ([5963424](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/5963424f926842438327d8dcb4491aac1fd76ecc))
+
 ## [0.2.15](https://github.com/pksorensen/Agentics.Extensions.Aspire/compare/v0.2.14...v0.2.15) (2026-11-25)
 
 
