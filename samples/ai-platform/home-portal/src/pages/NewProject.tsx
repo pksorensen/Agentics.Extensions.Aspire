@@ -180,7 +180,7 @@ export function NewProject({ boot }: { boot: Boot }) {
               {grant.status === 'active' && (
                 <>
                   <p>Next, from a terminal:</p>
-                  <CopyBlock label="See the project" text={`pks ai project show ${grant.project}`} />
+                  <CopyBlock label="Join it with Codex" text={`pks ai project create "${name.trim().replace(/"/g, '\\"')}" --id ${grant.project}`} />
                   <CopyBlock label="Point Codex at it" text={`pks ai codex config --project ${grant.project}`} />
                   <p>
                     <a href={`#/projects/${encodeURIComponent(grant.project)}`}>Open the project</a>
