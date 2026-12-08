@@ -10,6 +10,10 @@ Home is a small Vite + React portal for the people on an AI platform that speaks
 - **Usage**: this month's tokens by project, app, platform model and person;
 - **Start a project**: creates a project, registers its first app and asks for a dev grant, all
   through the protocol.
+- **The assistant**: a chat in the bottom-right corner of every page. The browser posts the
+  conversation to `/assistant`; the dev server adds the portal's key and streams the answer from
+  role `chat`. Each question goes up as `[<AI_APP>] <question>` with the earlier turns folded into
+  the system message, so the recorded `ask-home-*` scenarios answer it (see `../apphost/README.md`).
 
 It is an ordinary consumer app on the platform. It only uses the protocol's own endpoints
 (`/.well-known/ai-platform`, the issuer's OpenID metadata, `/api/v1/*`), and its own AI calls go

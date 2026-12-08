@@ -78,12 +78,13 @@ there is one, which may be another AppHost entirely. This folder's `aspire.confi
 5. Open http://localhost:7373, click **Sign in** and pick **Mikkel Lund** on the same Tangkraft
    sign-in page. The portal has four
    pages:
-   - **Overview**: your projects, tokens this month, and an *Ask the platform* box (the portal's
-     own registration, role `chat`; try "What can I build on this platform?");
+   - **Overview**: your projects and tokens this month;
    - **My access**: who you are, the scopes on your sign-in, your memberships, the model catalogue;
    - **Projects**: each project's apps, their dev grant (role → platform model, where it is served,
      limits) and masked keys;
    - **Usage**: tokens and requests by project, app and person.
+   - and on every page, the **assistant** in the bottom-right corner (the portal's own
+     registration, role `chat`; try one of its suggested questions, then a follow-up).
 6. Start a second project from the portal: **Start a project**, name it *Kundeservice*, keep the
    role `chat`, **Start the project**. The three steps turn done, and the grant shows
    `chat → chat-eu` (SE), active. *Next, from a terminal* then gives the commands to work in it
@@ -156,6 +157,9 @@ rm -rf .local                     # platform state, PKS_AI_HOME, CODEX_HOME and 
   builds a container image from this checkout, which takes a minute. It keeps its signing key in
   memory: after restarting it, run `pks ai logout` and sign in again. Without a tenant
   (`ai.WithUser(...)` instead), the platform serves its own simple picker at `/idp`.
-- **Scenarios.** Foundry plays scripted replies from `../scenarios`: the portal build for Codex,
-  and `ask-anything.yaml` for any question on the chat role, so the Ask box never shows the
-  emulator's echo.
+- **Scenarios.** Foundry plays scripted replies from `../scenarios`: the portal build for Codex;
+  `ask-home-*.yaml` for the assistant's questions, which arrive tagged `[home]`, with
+  `ask-y-home-fallback.yaml` answering anything else it is asked; and `ask-anything.yaml` for any
+  untagged question on the chat role. So the assistant never shows the emulator's echo.
+  Playback pins a scenario on the *first* user message that matches, so the assistant sends one
+  user message (the latest question) and folds the earlier turns into the system message.

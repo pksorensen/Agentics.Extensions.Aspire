@@ -10,6 +10,7 @@ import { Projects, ProjectPage } from './pages/Projects';
 import { UsagePage } from './pages/Usage';
 import { NewProject } from './pages/NewProject';
 import { SignIn } from './pages/SignIn';
+import { Assistant } from './assistant';
 
 type State =
   | { s: 'loading' }
@@ -214,6 +215,7 @@ function Shell({ boot, me, marker, onSignOut }: { boot: Boot; me: Me; marker: st
           <span>Usage is shown in tokens only.</span>
         </footer>
       </div>
+      <Assistant name={`${product} assistant`} platform={platform.name} />
     </div>
   );
 }

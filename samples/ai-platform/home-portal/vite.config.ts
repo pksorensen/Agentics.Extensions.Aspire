@@ -116,20 +116,129 @@ function runtime(): Plugin {
     void req;
   };
 
+  const mount = (m: Connect.Server) => {
+    m.use('/config.json', config);
+    m.use('/issuer-metadata.json', issuerMetadata);
+    m.use('/assistant', assistant);
+    m.use('/ai', noKey);
+  };
   return {
     name: 'home-portal-runtime',
-    configureServer(server) {
-      server.middlewares.use('/config.json', config);
-      server.middlewares.use('/issuer-metadata.json', issuerMetadata);
-      server.middlewares.use('/ai', noKey);
-    },
-    configurePreviewServer(server) {
-      server.middlewares.use('/config.json', config);
-      server.middlewares.use('/issuer-metadata.json', issuerMetadata);
-      server.middlewares.use('/ai', noKey);
-    },
+    configureServer: (server) => mount(server.middlewares),
+    configurePreviewServer: (server) => mount(server.middlewares),
   };
 }
+
+// ---- The assistant (the chat in the corner) ------------------------------------------------------
+// GET  /assistant  what the footnote says: the role, and where the platform serves it (from /models)
+// POST /assistant  { messages: [{ role: 'user' | 'assistant', content }] }, the conversation so far,
+//                  ending on the person's question. Streams the answer back (text/event-stream).
+// The key is added here, as for /ai. The question travels as the one user message, tagged with the
+// app's id; earlier turns go in the system message. The platform's recorded demo answers are picked
+// by that question (the Foundry emulator matches a scenario on the user message), so every turn,
+// not only the first, gets the answer recorded for it.
+const ASSISTANT_ROLE = 'chat';
+const MAX_TURNS = 24;
+const MAX_CHARS = 2000;
+
+function assistantSystem(): string {
+  const t = theme() as { product?: string; wordmark?: string };
+  const product = t.product || 'Home';
+  return [
+    `You are the ${product} assistant in ${t.wordmark || 'the'} ${product} portal on an AI platform that speaks ai-platform/1.`,
+    'You answer questions about the platform: what a person can build on it, which models a project can use, how to start a project, and how token usage is counted.',
+    'Answer in at most three short paragraphs or bullets. Light Markdown only (bold, bullets, inline code). Usage is in tokens, never money.',
+    'For anything else, say briefly what you can help with.',
+  ].join(' ');
+}
+
+async function readJson(req: Connect.IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const c of req) {
+    size += (c as Buffer).length;
+    if (size > 64 * 1024) throw new Error('The conversation is too long.');
+    chunks.push(c as Buffer);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+}
+
+type Turn = { role: 'user' | 'assistant'; content: string };
+
+function turnsOf(body: unknown): Turn[] | string {
+  const list = (body as { messages?: unknown })?.messages;
+  if (!Array.isArray(list) || list.length === 0) return 'Send the conversation as messages.';
+  const turns = list.slice(-MAX_TURNS).map((m) => m as Turn);
+  for (const t of turns) {
+    if ((t.role !== 'user' && t.role !== 'assistant') || typeof t.content !== 'string') return 'Each message needs a role (user or assistant) and text.';
+  }
+  const last = turns[turns.length - 1];
+  if (last.role !== 'user' || !last.content.trim()) return 'The conversation must end on a question.';
+  if (last.content.length > MAX_CHARS) return `Keep the question under ${MAX_CHARS} characters.`;
+  return turns.map((t) => ({ role: t.role, content: t.content.slice(0, MAX_CHARS) }));
+}
+
+const assistant: Connect.NextHandleFunction = async (req, res) => {
+  if (!env.AI_KEY) return send(res, 503, { error: { message: 'The assistant has no key for its registration yet (AI_KEY is not set).' } });
+  const headers = { authorization: `Bearer ${env.AI_KEY}`, 'content-type': 'application/json' };
+
+  if (req.method === 'GET') {
+    try {
+      const r = await fetch(`${aiUri}/models`, { headers });
+      const geography = (r.headers.get('ai-platform-geography') ?? '').split(',').map((g) => g.trim()).filter(Boolean);
+      return send(res, r.ok ? 200 : r.status, { role: ASSISTANT_ROLE, app: env.AI_APP || 'home', geography });
+    } catch (error) {
+      return send(res, 502, { error: { message: `The platform did not answer: ${(error as Error).message}` } });
+    }
+  }
+  if (req.method !== 'POST') return send(res, 405, { error: { message: 'Use GET or POST.' } });
+
+  let turns: Turn[] | string;
+  try {
+    turns = turnsOf(await readJson(req));
+  } catch (error) {
+    return send(res, 400, { error: { message: (error as Error).message } });
+  }
+  if (typeof turns === 'string') return send(res, 400, { error: { message: turns } });
+
+  const earlier = turns.slice(0, -1);
+  const question = turns[turns.length - 1].content.trim();
+  const system = assistantSystem() + (earlier.length
+    ? '\n\nThe conversation so far:\n' + earlier.map((t) => `${t.role === 'user' ? 'Person' : 'Assistant'}: ${t.content}`).join('\n')
+    : '');
+  const abort = new AbortController();
+  res.on('close', () => abort.abort());
+  let upstream: Response;
+  try {
+    upstream = await fetch(`${aiUri}/chat/completions`, {
+      method: 'POST',
+      headers,
+      signal: abort.signal,
+      body: JSON.stringify({
+        model: ASSISTANT_ROLE,
+        stream: true,
+        messages: [
+          { role: 'system', content: system },
+          { role: 'user', content: `[${env.AI_APP || 'home'}] ${question}` },
+        ],
+      }),
+    });
+  } catch (error) {
+    return send(res, 502, { error: { message: `The platform did not answer: ${(error as Error).message}` } });
+  }
+  res.statusCode = upstream.status;
+  res.setHeader('content-type', upstream.headers.get('content-type') ?? 'application/json');
+  res.setHeader('cache-control', 'no-store');
+  const geography = upstream.headers.get('ai-platform-geography');
+  if (geography) res.setHeader('ai-platform-geography', geography);
+  res.flushHeaders();
+  try {
+    if (upstream.body) for await (const chunk of upstream.body as unknown as AsyncIterable<Uint8Array>) res.write(chunk);
+  } catch {
+    /* the person closed the panel, or the platform went away mid-answer */
+  }
+  res.end();
+};
 
 const aiProxy = {
   '/ai': {

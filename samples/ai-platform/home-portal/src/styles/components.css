@@ -262,8 +262,7 @@
 }
 
 .form input[type='text'],
-.form input:not([type]),
-.ask input {
+.form input:not([type]) {
   font: inherit;
   padding: 0.55rem 0.7rem;
   border: 1px solid var(--color-border);
@@ -287,22 +286,6 @@
 .form .check {
   flex-direction: row;
   align-items: center;
-}
-
-.ask {
-  display: flex;
-  gap: 0.5rem;
-}
-
-.ask input {
-  flex: 1;
-}
-
-.answer {
-  background: var(--color-surface-warm);
-  border-radius: calc(var(--radius) - 2px);
-  padding: 0.75rem 0.9rem;
-  white-space: pre-wrap;
 }
 
 .steps {

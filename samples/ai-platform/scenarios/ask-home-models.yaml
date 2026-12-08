@@ -1,0 +1,24 @@
+# The Home assistant (the chat in the portal's corner, role chat). The portal's server sends the
+# person's latest question as the one user message, tagged "[home]", so each turn is matched on its
+# own question. Scenarios are tried in name order: ask-home-* first, then ask-y-home-fallback for any
+# other question to Home, then ask-anything for untagged questions.
+#
+# The Home assistant on "Which models can my project use?"
+name: ask-home-models
+description: "Role chat: the Home assistant on \"Which models can my project use?\""
+onExhausted: last
+trigger:
+  promptRegex: '(?i)^\[home\].*\b(models?|gpt|llms?)\b'
+  deployments: [gpt-5.1, gpt-5-mini]
+steps:
+  - chunkSize: 6
+    delayMs: 22
+    text: |
+      Your project asks for **roles**, and the platform picks the model behind each one:
+
+      - `chat` → **chat-eu** (gpt-5.1), served in Sweden Central
+      - `chat-small` → **chat-small-eu** (gpt-5-mini), Sweden Central
+      - `code` → **code-eu** (gpt-5.1-codex), Sweden Central
+
+      **chat-global** runs outside the EU, for a project whose data boundary allows it. A project's page shows the roles each app has been granted, and **My access** lists the whole catalogue.
+    usage: { inputTokens: 150, outputTokens: 130, cachedTokens: 0 }

@@ -1,0 +1,24 @@
+# The Home assistant (the chat in the portal's corner, role chat). The portal's server sends the
+# person's latest question as the one user message, tagged "[home]", so each turn is matched on its
+# own question. Scenarios are tried in name order: ask-home-* first, then ask-y-home-fallback for any
+# other question to Home, then ask-anything for untagged questions.
+#
+# The Home assistant on "How is my token usage counted?"
+name: ask-home-tokens
+description: "Role chat: the Home assistant on \"How is my token usage counted?\""
+onExhausted: last
+trigger:
+  promptRegex: '(?i)^\[home\].*\b(tokens?|usage|counted|cost)'
+  deployments: [gpt-5.1, gpt-5-mini]
+steps:
+  - chunkSize: 6
+    delayMs: 22
+    text: |
+      Every call through the platform counts the tokens the model reports: **input**, **cached input** and **output**.
+
+      - Each call is booked to the **project**, the **app** and the **person** whose key made it.
+      - The **Usage** page shows this month by project, by app and model, and your own share.
+      - Each app's grant has a tokens-per-minute limit, shown on the project's page.
+
+      Usage is counted in tokens, never in money.
+    usage: { inputTokens: 150, outputTokens: 130, cachedTokens: 0 }

@@ -1,0 +1,23 @@
+# The Home assistant (the chat in the portal's corner, role chat). The portal's server sends the
+# person's latest question as the one user message, tagged "[home]", so each turn is matched on its
+# own question. Scenarios are tried in name order: ask-home-* first, then ask-y-home-fallback for any
+# other question to Home, then ask-anything for untagged questions.
+#
+# The Home assistant on how to start a project
+name: ask-home-start
+description: "Role chat: the Home assistant on how to start a project"
+onExhausted: last
+trigger:
+  promptRegex: '(?i)^\[home\].*\b(start|create|set up|new project)\b'
+  deployments: [gpt-5.1, gpt-5-mini]
+steps:
+  - chunkSize: 6
+    delayMs: 22
+    text: |
+      Two ways, both through the platform:
+
+      - **In Home:** click **Start a project** and give it a name. Home creates the project, registers its first app and asks for a dev grant with the `chat` role.
+      - **From a terminal:** `pks ai project create "<name>"`, then `pks ai codex config --project <id>` if Codex should build in it.
+
+      The new app's key stays with the tools. The browser never sees it.
+    usage: { inputTokens: 150, outputTokens: 130, cachedTokens: 0 }

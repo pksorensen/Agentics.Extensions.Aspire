@@ -1,0 +1,24 @@
+# The Home assistant (the chat in the portal's corner, role chat). The portal's server sends the
+# person's latest question as the one user message, tagged "[home]", so each turn is matched on its
+# own question. Scenarios are tried in name order: ask-home-* first, then ask-y-home-fallback for any
+# other question to Home, then ask-anything for untagged questions.
+#
+# The Home assistant's answer to any other question, instead of the emulator's echo
+name: ask-y-home-fallback
+description: "Role chat: the Home assistant's answer to any other question, instead of the emulator's echo"
+onExhausted: last
+trigger:
+  promptRegex: '(?i)^\[home\]'
+  deployments: [gpt-5.1, gpt-5-mini]
+steps:
+  - chunkSize: 6
+    delayMs: 22
+    text: |
+      That is outside what I can answer here. I can help with this platform:
+
+      - what you can build on Tangkraft AI,
+      - which models your projects can use,
+      - how token usage is counted, and how to start a project.
+
+      For your own numbers, open **My access** and **Usage**.
+    usage: { inputTokens: 120, outputTokens: 70, cachedTokens: 0 }

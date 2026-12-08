@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { api, loadUsage, useLoad, type Me } from '../api';
 import type { Boot } from '../config';
 import { compact, firstName, greeting, monthName, n, tokens } from '../format';
@@ -47,90 +46,31 @@ export function Overview({ boot, me }: { boot: Boot; me: Me }) {
         </Loaded>
       </div>
 
-      <div className="grid-2">
-        <Card title="My projects" meta={<a href="#/projects">All projects</a>}>
-          <Loaded load={projects}>
-            {(p) =>
-              p.projects.length === 0 ? (
-                <Empty title="No projects yet">
-                  <a href="#/projects/new">Start your first project</a>, or run <code>pks ai project create "Home"</code>.
-                </Empty>
-              ) : (
-                <ul className="list">
-                  {p.projects.map((x) => (
-                    <li key={x.id} data-project-id={x.id}>
-                      <a href={`#/projects/${encodeURIComponent(x.id)}`}>
-                        <strong>{x.displayName}</strong>
-                      </a>
-                      <span className="muted">
-                        <code>{x.id}</code> · tier {x.tier}
-                      </span>
-                      <Tag>{me.projects.find((m) => m.id === x.id)?.membership ?? 'member'}</Tag>
-                    </li>
-                  ))}
-                </ul>
-              )
-            }
-          </Loaded>
-        </Card>
-        <Ask />
-      </div>
+      <Card title="My projects" meta={<a href="#/projects">All projects</a>}>
+        <Loaded load={projects}>
+          {(p) =>
+            p.projects.length === 0 ? (
+              <Empty title="No projects yet">
+                <a href="#/projects/new">Start your first project</a>, or run <code>pks ai project create "Home"</code>.
+              </Empty>
+            ) : (
+              <ul className="list">
+                {p.projects.map((x) => (
+                  <li key={x.id} data-project-id={x.id}>
+                    <a href={`#/projects/${encodeURIComponent(x.id)}`}>
+                      <strong>{x.displayName}</strong>
+                    </a>
+                    <span className="muted">
+                      <code>{x.id}</code> · tier {x.tier}
+                    </span>
+                    <Tag>{me.projects.find((m) => m.id === x.id)?.membership ?? 'member'}</Tag>
+                  </li>
+                ))}
+              </ul>
+            )
+          }
+        </Loaded>
+      </Card>
     </>
-  );
-}
-
-const SUGGESTED = 'What can I build on this platform?';
-
-/** The portal's own AI: its registration's key stays on the portal's server, behind /ai. An empty box
- * asks the suggested question shown as its placeholder. */
-function Ask() {
-  const [question, setQuestion] = useState('');
-  const [answer, setAnswer] = useState<{ text: string; model?: string } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const ask = async () => {
-    const q = question.trim() || SUGGESTED;
-    setBusy(true);
-    setError(null);
-    setAnswer(null);
-    try {
-      const res = await fetch('/ai/chat/completions', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ model: 'chat', messages: [{ role: 'user', content: q }] }),
-      });
-      const body = await res.json();
-      if (!res.ok) throw new Error(body?.error?.message ?? `HTTP ${res.status}`);
-      setAnswer({ text: body.choices?.[0]?.message?.content ?? '', model: body.model });
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Card title="Ask" meta={<span className="muted">Home's own registration, role chat</span>}>
-      <form
-        className="ask"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void ask();
-        }}
-      >
-        <input value={question} onChange={(e) => setQuestion(e.target.value)} placeholder={SUGGESTED} aria-label="Question" />
-        <button type="submit" className="button" disabled={busy}>
-          {busy ? 'Asking…' : 'Ask'}
-        </button>
-      </form>
-      {error && <p className="problem">{error}</p>}
-      {answer && (
-        <div className="answer">
-          <p>{answer.text}</p>
-          <span className="muted">{answer.model && answer.model !== 'chat' ? `Answered through role chat → ${answer.model}` : 'Answered through role chat'}</span>
-        </div>
-      )}
-    </Card>
   );
 }

@@ -1,0 +1,431 @@
+/* The assistant in the bottom-right corner. Every colour is a theme token (tokens.css). */
+
+.assistant-fab {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 40;
+  width: 56px;
+  height: 56px;
+  border: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.18), 0 1px 3px rgb(0 0 0 / 0.12);
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.15s ease;
+}
+
+.assistant-fab:hover {
+  background: var(--color-primary-dark);
+  transform: translateY(-1px);
+}
+
+.assistant-fab:focus-visible {
+  outline: 3px solid var(--color-primary-dark);
+  outline-offset: 3px;
+}
+
+.assistant-fab[hidden] {
+  display: none;
+}
+
+.assistant-panel {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 41;
+  width: 380px;
+  height: min(560px, calc(100vh - 48px));
+  display: flex;
+  flex-direction: column;
+  background: var(--color-surface);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  border-radius: calc(var(--radius) + 4px);
+  box-shadow: 0 18px 48px rgb(0 0 0 / 0.18), 0 2px 6px rgb(0 0 0 / 0.08);
+  overflow: hidden;
+  font-family: var(--font-ui);
+  animation: assistant-in 0.16s ease-out;
+}
+
+@keyframes assistant-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .assistant-panel,
+  .assistant-fab {
+    animation: none;
+    transition: none;
+  }
+  .assistant-msg.typing span {
+    animation: none;
+  }
+}
+
+.assistant-head {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.7rem 0.6rem 0.7rem 0.9rem;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.assistant-head h2 {
+  margin: 0;
+  flex: 1;
+  font-size: 0.98rem;
+  font-weight: 650;
+  letter-spacing: -0.005em;
+}
+
+.assistant-avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  flex: none;
+}
+
+.assistant-avatar svg {
+  width: 17px;
+  height: 17px;
+}
+
+.assistant-icon-button,
+.assistant-text-button {
+  font: inherit;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-muted);
+  border-radius: calc(var(--radius) - 2px);
+  cursor: pointer;
+}
+
+.assistant-icon-button {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+}
+
+.assistant-text-button {
+  padding: 0.35rem 0.55rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--color-primary-dark);
+}
+
+.assistant-icon-button:hover,
+.assistant-text-button:hover {
+  background: var(--color-surface-sunken);
+  color: var(--color-text);
+}
+
+.assistant-log {
+  flex: 1;
+  overflow-y: auto;
+  padding: 1rem 0.9rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  background: var(--color-surface-warm);
+  overscroll-behavior: contain;
+}
+
+.assistant-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.assistant-intro {
+  margin: auto 0;
+  padding: 0.5rem 0.75rem 1rem;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.assistant-intro-mark {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  color: var(--color-primary);
+  margin-bottom: 0.25rem;
+}
+
+.assistant-intro-title {
+  margin: 0;
+  font-size: 1.02rem;
+  font-weight: 650;
+}
+
+.assistant-hello {
+  margin: 0;
+  max-width: 30ch;
+  color: var(--color-text-muted);
+  font-size: 0.88rem;
+  line-height: 1.45;
+}
+
+.assistant-try {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.assistant-suggestions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.assistant-suggestions button {
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  font-size: 0.92rem;
+  line-height: 1.35;
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.assistant-suggestions button:hover {
+  border-color: var(--color-primary);
+  color: var(--color-primary-dark);
+}
+
+.assistant-msg {
+  max-width: 88%;
+  padding: 0.6rem 0.8rem;
+  border-radius: 14px;
+  font-size: 0.92rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.assistant-msg p,
+.assistant-msg ul {
+  margin: 0;
+}
+
+.assistant-msg p + p,
+.assistant-msg p + ul,
+.assistant-msg ul + p,
+.assistant-msg ul + ul {
+  margin-top: 0.55rem;
+}
+
+.assistant-msg ul {
+  padding-left: 1.1rem;
+}
+
+.assistant-msg li + li {
+  margin-top: 0.3rem;
+}
+
+.assistant-msg code {
+  font-family: var(--font-code);
+  font-size: 0.86em;
+  padding: 0.05rem 0.3rem;
+  border-radius: 4px;
+  background: var(--color-surface-sunken);
+}
+
+.assistant-msg.user {
+  align-self: flex-end;
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  border-bottom-right-radius: 4px;
+  white-space: pre-wrap;
+}
+
+.assistant-msg.assistant {
+  align-self: flex-start;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-bottom-left-radius: 4px;
+}
+
+.assistant-msg.typing {
+  display: flex;
+  gap: 5px;
+  padding: 0.75rem 0.85rem;
+}
+
+.assistant-msg.typing span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-text-muted);
+  animation: assistant-dot 1.1s infinite ease-in-out;
+}
+
+.assistant-msg.typing span:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.assistant-msg.typing span:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+@keyframes assistant-dot {
+  0%,
+  80%,
+  100% {
+    opacity: 0.3;
+  }
+  40% {
+    opacity: 1;
+  }
+}
+
+.assistant-error {
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--color-alert);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  color: var(--color-alert);
+  font-size: 0.88rem;
+}
+
+.assistant-error p {
+  margin: 0;
+  flex: 1;
+}
+
+.assistant-compose {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.5rem;
+  padding: 0.7rem 0.75rem 0.35rem;
+  border-top: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.assistant-compose textarea {
+  flex: 1;
+  resize: none;
+  font: inherit;
+  font-size: 0.93rem;
+  line-height: 1.4;
+  min-height: 42px;
+  max-height: 120px;
+  field-sizing: content;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+
+.assistant-compose textarea::placeholder {
+  color: var(--color-text-muted);
+}
+
+.assistant-compose textarea:focus-visible {
+  outline: none;
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 1px var(--color-primary);
+}
+
+.assistant-compose textarea:disabled {
+  background: var(--color-surface-warm);
+}
+
+.assistant-send {
+  flex: none;
+  width: 42px;
+  height: 42px;
+  border: 0;
+  border-radius: var(--radius);
+  display: grid;
+  place-items: center;
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  cursor: pointer;
+}
+
+.assistant-send:hover:not(:disabled) {
+  background: var(--color-primary-dark);
+}
+
+.assistant-send:disabled {
+  background: var(--color-surface-sunken);
+  color: var(--color-text-muted);
+  cursor: default;
+}
+
+.assistant-foot {
+  margin: 0;
+  padding: 0 0.9rem 0.6rem;
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  font-size: 0.76rem;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* Narrow screens: the panel becomes a full-screen sheet. */
+@media (max-width: 560px) {
+  .assistant-fab {
+    right: 16px;
+    bottom: 16px;
+  }
+  .assistant-panel {
+    inset: 0;
+    width: auto;
+    height: auto;
+    border-radius: 0;
+    border: 0;
+  }
+  .assistant-msg {
+    max-width: 92%;
+  }
+}
+
+/* Room at the end of the page for the button, so it never covers the footer's last words. */
+@media (min-width: 561px) {
+  .main > .footer {
+    padding-right: 104px;
+  }
+}

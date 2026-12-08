@@ -1,13 +1,12 @@
-# Chat answers for the Home portal's "Ask the platform" box (role chat → chat-eu / chat-small-eu).
-# A catch-all: any question on the chat deployments that no other scenario takes gets this reply,
-# so the demo never shows the emulator's echo. Codex (role code → gpt-5.1-codex) is not affected.
-#
-# Try it in the portal's Overview: "What can I build on this platform?"
+# A catch-all for role chat (chat-eu / chat-small-eu): any untagged question that no other scenario
+# takes gets this reply, so the demo never shows the emulator's echo. Questions from the Home
+# assistant arrive tagged "[home]" and are answered by ask-home-* and ask-y-home-fallback instead.
+# Codex (role code -> gpt-5.1-codex) is not affected.
 name: ask-anything
-description: "Role chat: a plausible answer for the Home portal's Ask box, instead of the emulator's echo."
+description: "Role chat: a plausible answer to an untagged question, instead of the emulator's echo."
 onExhausted: last
 trigger:
-  promptRegex: '(?s)\S'
+  promptRegex: '(?s)^(?!\[[\w-]+\] )\s*\S'
   deployments: [gpt-5.1, gpt-5-mini]
 steps:
   - text: |

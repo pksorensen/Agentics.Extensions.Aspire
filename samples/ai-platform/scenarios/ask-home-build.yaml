@@ -1,0 +1,24 @@
+# The Home assistant (the chat in the portal's corner, role chat). The portal's server sends the
+# person's latest question as the one user message, tagged "[home]", so each turn is matched on its
+# own question. Scenarios are tried in name order: ask-home-* first, then ask-y-home-fallback for any
+# other question to Home, then ask-anything for untagged questions.
+#
+# The Home assistant on "What can I build on this platform?"
+name: ask-home-build
+description: "Role chat: the Home assistant on \"What can I build on this platform?\""
+onExhausted: last
+trigger:
+  promptRegex: '(?i)^\[home\].*\bbuild'
+  deployments: [gpt-5.1, gpt-5-mini]
+steps:
+  - chunkSize: 6
+    delayMs: 22
+    text: |
+      Anything that needs a model behind it. Three that fit Tangkraft AI well:
+
+      - **A chat assistant** like this one, for a team's own questions.
+      - **A data page** that explains a dataset in plain words, next to the numbers.
+      - **A drafting tool** for replies, summaries or reports, with a person checking before anything is sent.
+
+      Click **Start a project** and give its first app the `chat` role. The platform picks a model that runs inside the EU.
+    usage: { inputTokens: 150, outputTokens: 130, cachedTokens: 0 }
