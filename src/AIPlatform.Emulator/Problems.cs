@@ -41,6 +41,16 @@ internal static class Problem
         {
             var config = context.RequestServices.GetRequiredService<EmulatorConfig>();
             body["login"] = config.LoginHint;
+            // RFC 6750 §3 (spec §5.6): a 401 carries a Bearer challenge; error only when a token was sent.
+            var sent = context.Request.Headers.Authorization.ToString().StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase);
+            context.Response.Headers.WWWAuthenticate = sent
+                ? $"Bearer realm=\"{config.PublicUrl}\", error=\"invalid_token\""
+                : $"Bearer realm=\"{config.PublicUrl}\"";
+        }
+        else if (status == 403 && code == "scope_required")
+        {
+            var config = context.RequestServices.GetRequiredService<EmulatorConfig>();
+            context.Response.Headers.WWWAuthenticate = $"Bearer realm=\"{config.PublicUrl}\", error=\"insufficient_scope\"";
         }
         extend?.Invoke(body);
         return Results.Content(body.ToJsonString(Wire.Options), "application/problem+json", statusCode: status);

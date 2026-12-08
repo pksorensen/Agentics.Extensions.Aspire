@@ -12,24 +12,59 @@ exist, and every key in `Program.cs` is a local constant, not a secret.
 
 The dashboard is on http://localhost:17300.
 
-## Run the demo yourself
+## What you need
 
-You need the .NET 10 SDK, the Aspire 17 CLI, Node 22 and the `pks` CLI.
+- the .NET 10 SDK, the Aspire 17 CLI and Node 22;
+- `pks` with the `ai` command group (below);
+- for the Codex variant only: Codex CLI (tested with `codex-cli 0.170.0`).
+
+### Get `pks ai`
+
+No released `pks` has `pks ai` yet. Until it ships, build it from a
+[pks-cli](https://github.com/pksorensen/pks-cli) checkout that has the `ai` command group (the
+`feat/pks-ai` branch) and use a shell function (about 15 seconds):
+
+```bash
+# ~/src/pks-cli: a pks-cli checkout of the branch with `pks ai`
+dotnet build ~/src/pks-cli/src/pks-cli.csproj
+pks() { dotnet run --project ~/src/pks-cli/src/pks-cli.csproj --no-build --no-launch-profile -- "$@"; }
+pks ai --help        # must list login, project, codex; an older pks says "Unknown command 'ai'"
+```
+
+`--no-launch-profile` matters: without it `dotnet run` prints a "Using launch settings…" line that
+breaks every `--json` read.
+
+### Keep the demo out of your own settings
+
+The demo writes a sign-in, developer keys and (in the Codex variant) a Codex profile. Point both at
+the sample folder, in every terminal you use for it:
 
 ```bash
 cd samples/ai-platform/apphost
-aspire start
+export PKS_AI_HOME=$PWD/.local/pks-ai CODEX_HOME=$PWD/.local/codex
 ```
+
+## Run the demo yourself
+
+```bash
+aspire start --apphost apphost.csproj
+```
+
+Always name the AppHost: `aspire start` alone picks the nearest *parent* Aspire configuration if
+there is one, which may be another AppHost entirely. This folder's `aspire.config.json` names
+`apphost.csproj` too.
 
 1. Open the dashboard. `ai`, `ai-emulator` and `foundry` turn `Running`. `home-ai` shows
    **Login required** with the exact command, and `home` waits.
-2. Sign in, in any terminal:
+2. Sign in, in a terminal (`pks ai login` needs a person at a terminal; it refuses to run from a
+   script):
 
    ```bash
    pks ai login http://localhost:7300
    ```
 
-   Open the link, pick **Mikkel Lund**, approve. Within a few seconds `home-ai` moves on.
+   Open the link and click **Mikkel Lund**; picking the person is the approval. Within a few
+   seconds `home-ai` moves on.
 3. It now asks for the project:
 
    ```bash
@@ -37,28 +72,82 @@ aspire start
    ```
 
 4. `home-ai` turns `Running` with `home/home (dev): chat → chat-eu`, and `home` starts with
-   `AI_URI`, `AI_KEY`, `AI_MODELNAME=chat` and the `OPENAI_*` variables. Open
-   http://localhost:7373.
+   `AI_URI`, `AI_KEY`, `AI_MODELNAME=chat` and the `OPENAI_*` variables.
+5. Open http://localhost:7373, click **Sign in** and pick **Mikkel Lund**. The portal has four
+   pages:
+   - **Overview**: your projects, tokens this month, and an *Ask the platform* box (the portal's
+     own registration, role `chat`; try "What can I build on this platform?");
+   - **My access**: who you are, the scopes on your sign-in, your memberships, the model catalogue;
+   - **Projects**: each project's apps, their dev grant (role → platform model, where it is served,
+     limits) and masked keys;
+   - **Usage**: tokens and requests by project, app and person.
+6. Start a second project from the portal: **Start a project**, name it *Kundeservice*, keep the
+   role `chat`, **Start the project**. The three steps turn done, and the grant shows
+   `chat → chat-eu` (SE), active. *Next, from a terminal* then gives the commands to work in it
+   with Codex:
+
+   ```bash
+   pks ai codex config --project kundeservice       # registers the app codex in the project
+   source "$PKS_AI_HOME/env.sh" && codex -p aip-kundeservice
+   ```
 
 Nothing needs a restart: the registration polls every 3 seconds and watches the sign-in file.
 The `retry-login` command on `home-ai` does it at once.
 
-Try it from a shell with the same key:
+Try the platform from a shell with your own developer key:
 
 ```bash
-curl -s http://localhost:7300/openai/v1/chat/completions \
+eval "$(pks ai env --project home --app codex)"
+curl -s "$AI_URI/chat/completions" \
   -H "authorization: Bearer $AI_KEY" -H 'content-type: application/json' \
   -d '{"model":"chat","messages":[{"role":"user","content":"Hej"}]}'
+```
+
+## Variant: Codex builds the portal
+
+The same demo, but the portal does not exist yet: Codex writes it, file by file, through the
+platform, from the recorded scenario in `../scenarios/build-home-portal.yaml`. The result is
+byte-identical to `../home-portal` (30 files), and `home` starts by itself once `package.json`
+exists.
+
+```bash
+aspire start --apphost apphost.csproj -- --HomePortal:Mode=codex
+pks ai login http://localhost:7300                    # click Mikkel Lund
+pks ai project create "Home" --id home
+pks ai codex config --project home --default          # CODEX_HOME is the sample's own, see above
+source "$PKS_AI_HOME/env.sh"
+codex exec --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox \
+  -C .local/home-built \
+  "Build the Home portal: my access, my projects and my token usage, and a button to start a new project." \
+  </dev/null
+```
+
+About fifteen seconds later http://localhost:7373 answers; continue at step 5.
+
+- `</dev/null` is required: without it `codex exec` waits for stdin.
+- `--dangerously-bypass-approvals-and-sandbox` is what was tested. `-s workspace-write` fails in
+  containers without bubblewrap.
+- `pks ai codex config` without `--default` only adds a profile (`codex -p aip-home`) and leaves
+  your Codex default alone. `--default` changes the top-level `model`/`model_provider`; with the
+  sample's own `CODEX_HOME` that is harmless, and `pks ai logout` puts the old values back.
+- Both portal folders install with `npm ci --prefer-offline` from the lockfile. The first run
+  needs the npm registry (and NuGet for the AppHost); after that the caches are enough.
+
+## Stop and clean up
+
+```bash
+aspire stop --apphost apphost.csproj
+pks ai logout                     # also removes the Codex profile it added
+rm -rf .local                     # platform state, PKS_AI_HOME, CODEX_HOME and the Codex-built portal
 ```
 
 ## Things to know
 
 - **State survives restarts.** Logins, projects and keys live in `.local/ai-platform/ai`; the
-  sign-in and developer keys live in `~/.pks-cli/ai` (or `$PKS_AI_HOME`). After a restart the
-  cached key is reused. Delete `.local/` for a clean demo.
+  sign-in and developer keys live in `$PKS_AI_HOME` (default `~/.pks-cli/ai`). After a restart
+  the cached key is reused. Delete `.local/` for a clean demo.
 - **Ports** are in `appsettings.json` (`Ports:Platform`, `Ports:Foundry`, `Ports:Portal`). The
   platform's address is its identity, so changing the port means signing in again.
-- **Scenarios.** Foundry plays scripted replies from `../scenarios`. A message no scenario
-  matches gets an echo.
-- `HomePortal:Mode=codex` serves the portal from `.local/home-built` instead of the source tree,
-  for the "Codex builds the portal" variant.
+- **Scenarios.** Foundry plays scripted replies from `../scenarios`: the portal build for Codex,
+  and `ask-anything.yaml` for any question on the chat role, so the Ask box never shows the
+  emulator's echo.

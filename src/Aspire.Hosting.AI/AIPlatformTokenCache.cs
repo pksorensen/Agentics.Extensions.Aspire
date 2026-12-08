@@ -38,6 +38,26 @@ internal sealed class AIPlatformTokenCache
             : $"{uri.Scheme.ToLowerInvariant()}://{host}:{uri.Port.ToString(CultureInfo.InvariantCulture)}";
     }
 
+    /// <summary>
+    /// spec §5.1: a client MUST refuse <c>http</c> for any host that is not loopback
+    /// (<c>localhost</c>, 127.0.0.0/8, ::1). Tokens and keys would otherwise travel in cleartext.
+    /// </summary>
+    public static string RequireSecureOrLoopback(string url)
+    {
+        var canonical = Canonicalize(url);
+        var uri = new Uri(canonical);
+        if (uri.Scheme == Uri.UriSchemeHttp && !IsLoopbackHost(uri.Host))
+            throw new ArgumentException($"'{url}': http is only allowed for loopback; use https.", nameof(url));
+        return canonical;
+    }
+
+    public static bool IsLoopbackHost(string host)
+    {
+        host = host.Trim('[', ']');
+        if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)) return true;
+        return System.Net.IPAddress.TryParse(host, out var ip) && System.Net.IPAddress.IsLoopback(ip);
+    }
+
     /// <summary>Lower-case hex of the first 8 bytes of SHA-256 of the canonical platform id.</summary>
     public static string KeyFor(string platformUrl)
     {

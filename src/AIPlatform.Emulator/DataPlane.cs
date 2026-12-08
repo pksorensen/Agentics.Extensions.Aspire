@@ -24,15 +24,20 @@ internal static class DataPlane
     };
 
     /// <summary>Credential headers of every convention, so none reaches the upstream.</summary>
-    private static readonly HashSet<string> CredentialHeaders = new(StringComparer.OrdinalIgnoreCase)
+    internal static readonly HashSet<string> CredentialHeaders = new(StringComparer.OrdinalIgnoreCase)
     {
-        "Authorization", "x-api-key", "api-key", "Cookie",
+        // Every header of the §9.2 table, accepted or not (gap G-21): an APIM-configured SDK may
+        // still send its real key in Ocp-Apim-Subscription-Key, and that must never reach the upstream.
+        "Authorization", "x-api-key", "api-key", "Ocp-Apim-Subscription-Key", "anthropic-api-key", "Cookie",
     };
 
     private static bool UpstreamOnly(string name) =>
         name.StartsWith("x-foundry-", StringComparison.OrdinalIgnoreCase)
         || name.StartsWith("x-gateway-", StringComparison.OrdinalIgnoreCase)
         || name.StartsWith("x-ms-", StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("x-envoy-", StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("azureml-", StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("apim-", StringComparison.OrdinalIgnoreCase) // §9.8: upstream identifiers stay upstream
         || name.Equals("Set-Cookie", StringComparison.OrdinalIgnoreCase)
         || name.Equals("WWW-Authenticate", StringComparison.OrdinalIgnoreCase);
 
@@ -42,7 +47,7 @@ internal static class DataPlane
         app.MapPost("/openai/v1/responses", (HttpContext c) => Inference(c, "responses", "openai.responses"));
         app.MapGet("/openai/v1/models", Models);
         app.Map("/openai/{**rest}", (HttpContext c) =>
-            OpenAIError(c, 404, "not_found", $"Unknown path {c.Request.Path}. This platform serves {string.Join(", ", ServedOpenAI)}.", "invalid_request_error", null));
+            OpenAIError(c, 404, null, $"Unknown path {c.Request.Path}. This platform serves {string.Join(", ", ServedOpenAI)}.", "invalid_request_error", null));
         app.Map("/anthropic/{**rest}", (HttpContext c) => Results.Json(new JsonObject
         {
             ["type"] = "error",
@@ -55,7 +60,9 @@ internal static class DataPlane
 
     // ---- errors (spec §9.8) ----
 
-    private static IResult OpenAIError(HttpContext context, int status, string code, string message, string type, string? param, int? retryAfter = null, string? limit = null)
+    // `code` is a §19.3 protocol code, or null for native OpenAI errors the registry does not cover
+    // (malformed body, unknown path, upstream failure), as the OpenAI API itself answers them.
+    private static IResult OpenAIError(HttpContext context, int status, string? code, string message, string type, string? param, int? retryAfter = null, string? limit = null)
     {
         if (retryAfter is not null) context.Response.Headers.RetryAfter = retryAfter.Value.ToString();
         if (limit is not null) context.Response.Headers[ContextPrefix + "limit"] = limit;
@@ -108,6 +115,20 @@ internal static class DataPlane
         var holder = Authenticate(context);
         if (holder is null) return Invalid(context);
         var config = context.RequestServices.GetRequiredService<EmulatorConfig>();
+        // §8.10: a suspended registration is not served, and the models list is no exception — a
+        // client probing access with this "standard call" (§9.3) must see the same answer as inference.
+        if (holder.Registration.Suspended) return Forbidden(context, "registration_suspended", $"The registration {Name(holder)} is suspended.");
+        if (holder.Registration.Status == "pending") return Forbidden(context, "registration_pending", $"The registration {Name(holder)} is waiting for approval.");
+        var reg = holder.Registration;
+        // §9.6: every successful L3 response carries the caller context and the served geography;
+        // for the list that is the union of the granted models' geographies.
+        var geographies = reg.Status == "active"
+            ? reg.Roles.Values.Select(r => config.FindModel(r.Model)).Where(m => m is not null).SelectMany(m => m!.Geography).Distinct().Order(StringComparer.Ordinal).ToArray()
+            : [];
+        context.Response.Headers[GeographyHeader] = string.Join(",", geographies);
+        context.Response.Headers[ContextPrefix + "project"] = reg.Project;
+        context.Response.Headers[ContextPrefix + "app"] = reg.App;
+        context.Response.Headers[ContextPrefix + "stage"] = reg.Stage;
         var created = holder.Registration.CreatedAt.ToUnixTimeSeconds();
         var ids = holder.Registration.Status == "active"
             ? holder.Registration.Roles.Keys.Order(StringComparer.Ordinal)
@@ -165,7 +186,7 @@ internal static class DataPlane
         catch (JsonException) { body = null; }
         if (body is null)
         {
-            await OpenAIError(context, 400, "invalid_request", "The request body must be a JSON object.", "invalid_request_error", null).ExecuteAsync(context);
+            await OpenAIError(context, 400, null, "The request body must be a JSON object.", "invalid_request_error", null).ExecuteAsync(context);
             return;
         }
         var callerModel = Grants.Str(body["model"]);
@@ -199,7 +220,7 @@ internal static class DataPlane
         var upstream = config.FindUpstream(model.Upstream);
         if (upstream is null || string.IsNullOrEmpty(upstream.BaseUrl))
         {
-            await OpenAIError(context, 502, "upstream_unavailable", "No upstream is configured for this model.", "api_error", null).ExecuteAsync(context);
+            await OpenAIError(context, 502, null, "No upstream is configured for this model.", "api_error", null).ExecuteAsync(context);
             return;
         }
 
@@ -265,7 +286,7 @@ internal static class DataPlane
         catch (HttpRequestException e)
         {
             log.LogWarning("Upstream unreachable for {Registration}: {Message}", reg.Key, e.Message);
-            await OpenAIError(context, 502, "upstream_unavailable", "The model service is not reachable.", "api_error", null).ExecuteAsync(context);
+            await OpenAIError(context, 502, null, "The model service is not reachable.", "api_error", null).ExecuteAsync(context);
             return;
         }
 

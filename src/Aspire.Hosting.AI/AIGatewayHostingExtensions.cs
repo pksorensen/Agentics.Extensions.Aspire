@@ -277,7 +277,7 @@ public static class AIGatewayHostingExtensions
         where T : IResourceWithEnvironment, IResourceWithWaitSupport
     {
         ArgumentNullException.ThrowIfNull(app);
-        var origin = AIPlatformTokenCache.Canonicalize(platformUrl);
+        var origin = AIPlatformTokenCache.RequireSecureOrLoopback(platformUrl);
         var forApp = app.Resource.IsContainer() ? AIPlatformBinding.ForContainer(origin) : origin;
         return AddRegistration(app, project, configure, _ => Task.FromResult(origin), waitFor: null, suffix => forApp + suffix);
     }

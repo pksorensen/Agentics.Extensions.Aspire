@@ -273,6 +273,17 @@ public sealed class ControlPlaneTests(PlatformFixture fx)
         Assert.Equal(HttpStatusCode.Unauthorized, key.Status);
         var forged = await SendAsync(_c, HttpMethod.Get, "/api/v1/me", "eyJhbGciOiJSUzI1NiJ9.e30.c2lnbmF0dXJl");
         Assert.Equal(HttpStatusCode.Unauthorized, forged.Status);
+        // RFC 6750 §3: a Bearer challenge; error="invalid_token" only when a token was sent.
+        Assert.Equal($"Bearer realm=\"{PlatformUrl}\"", response.Headers.WwwAuthenticate.ToString());
+        Assert.Contains("error=\"invalid_token\"", forged.Response.Headers.WwwAuthenticate.ToString());
+        // JSON that is not an object, or claims of the wrong type, are malformed — never a 500 (§5.5).
+        foreach (var odd in new[] { "W10.W10.x", "e30.eyJpc3MiOjF9.x", "eyJhbGciOjF9.e30.x", "e30.e30.!!" })
+        {
+            var malformed = await SendAsync(_c, HttpMethod.Get, "/api/v1/me", odd);
+            Assert.Equal(HttpStatusCode.Unauthorized, malformed.Status);
+            Assert.Equal("application/problem+json", malformed.Response.Content.Headers.ContentType!.MediaType);
+            Assert.Equal("invalid_credential", malformed.Body!["code"]!.GetValue<string>());
+        }
     }
 
     [Fact]
@@ -451,6 +462,10 @@ public sealed class ControlPlaneTests(PlatformFixture fx)
         var blocked = await ChatAsync(_c, key, "chat");
         Assert.Equal(HttpStatusCode.Forbidden, blocked.Status);
         Assert.Equal("registration_suspended", blocked.Body!["error"]!["code"]!.GetValue<string>());
+        // §8.10: the models list is not served while suspended either.
+        var models = await SendAsync(_c, HttpMethod.Get, "/openai/v1/models", key);
+        Assert.Equal(HttpStatusCode.Forbidden, models.Status);
+        Assert.Equal("registration_suspended", models.Body!["error"]!["code"]!.GetValue<string>());
 
         var approve = await SendAsync(_c, HttpMethod.Post, "/api/v1/projects/kill/apps/codex/stages/dev/approve", admin, new { reason = "ok" });
         Assert.Equal(HttpStatusCode.OK, approve.Status);
@@ -462,8 +477,17 @@ public sealed class ControlPlaneTests(PlatformFixture fx)
     [Fact]
     public async Task Deployers_are_stored_and_validated()
     {
-        var token = await TokenAsync(_c, Mikkel);
-        await SendAsync(_c, HttpMethod.Post, "/api/v1/projects", token, new { id = "deploy", displayName = "Deploy" });
+        var mikkel = await TokenAsync(_c, Mikkel);
+        await SendAsync(_c, HttpMethod.Post, "/api/v1/projects", mikkel, new { id = "deploy", displayName = "Deploy" });
+        // §8.11 / §7.5: the owner's day-to-day develop token cannot rebind deployers.
+        var refused = await SendAsync(_c, HttpMethod.Put, "/api/v1/projects/deploy/deployers", mikkel, new
+        {
+            bindings = new[] { new { issuer = "https://token.actions.githubusercontent.com", subject = "repo:tangkraft/deploy:*", stages = new[] { "dev" } } },
+        });
+        Assert.Equal(HttpStatusCode.Forbidden, refused.Status);
+        Assert.Equal("scope_required", refused.Body!["code"]!.GetValue<string>());
+        Assert.Contains("insufficient_scope", refused.Response.Headers.WwwAuthenticate.ToString());
+        var token = await TokenAsync(_c, Anders, "ai.develop ai.admin");
         var put = await SendAsync(_c, HttpMethod.Put, "/api/v1/projects/deploy/deployers", token, new
         {
             bindings = new[] { new { issuer = "https://token.actions.githubusercontent.com", subject = "repo:tangkraft/deploy:*", stages = new[] { "dev" } } },
@@ -484,6 +508,26 @@ public sealed class ControlPlaneTests(PlatformFixture fx)
 public sealed class DataPlaneTests(PlatformFixture fx)
 {
     private readonly HttpClient _c = fx.Client;
+
+    [Fact]
+    public async Task An_apim_subscription_header_is_not_a_credential_and_is_stripped()
+    {
+        var token = await TokenAsync(_c, Mikkel);
+        var (_, key, _) = await RegisterAsync(_c, token, "dp-apim", "codex");
+        var withApim = await SendAsync(_c, HttpMethod.Post, "/openai/v1/chat/completions", null,
+            new { model = "chat", messages = new[] { new { role = "user", content = "Say hello." } } },
+            r =>
+            {
+                r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+                r.Headers.TryAddWithoutValidation("Ocp-Apim-Subscription-Key", "real-upstream-key-must-not-leak");
+            });
+        Assert.Equal(HttpStatusCode.OK, withApim.Status);
+        // Alone, it is not accepted (gap G-21).
+        var alone = await SendAsync(_c, HttpMethod.Post, "/openai/v1/chat/completions", null,
+            new { model = "chat", messages = new[] { new { role = "user", content = "Say hello." } } },
+            r => r.Headers.TryAddWithoutValidation("Ocp-Apim-Subscription-Key", key));
+        Assert.Equal(HttpStatusCode.Unauthorized, alone.Status);
+    }
 
     [Fact]
     public async Task Chat_with_a_developer_key_echoes_the_role_and_attributes_the_call()
@@ -508,6 +552,19 @@ public sealed class DataPlaneTests(PlatformFixture fx)
         Assert.Equal("codex", response.Headers.GetValues("ai-platform-app").Single());
         Assert.Equal("dev", response.Headers.GetValues("ai-platform-stage").Single());
         Assert.DoesNotContain(response.Headers, h => h.Key.StartsWith("x-foundry", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(response.Headers, h => h.Key.StartsWith("apim-", StringComparison.OrdinalIgnoreCase));
+
+        // §9.6: the models list carries the caller context and a served geography too.
+        var list = await SendAsync(_c, HttpMethod.Get, "/openai/v1/models", key);
+        Assert.Equal(HttpStatusCode.OK, list.Status);
+        Assert.Equal("dp-home", list.Response.Headers.GetValues("ai-platform-project").Single());
+        Assert.Equal("codex", list.Response.Headers.GetValues("ai-platform-app").Single());
+        Assert.Equal("dev", list.Response.Headers.GetValues("ai-platform-stage").Single());
+        Assert.NotEmpty(list.Response.Headers.GetValues("ai-platform-geography").Single());
+
+        // §9.2: every credential header of the table is stripped before the upstream, accepted or not.
+        foreach (var h in new[] { "Authorization", "x-api-key", "api-key", "Ocp-Apim-Subscription-Key", "Cookie" })
+            Assert.Contains(h, AIPlatform.Emulator.DataPlane.CredentialHeaders);
 
         // Other key headers work too.
         Assert.Equal(HttpStatusCode.OK, (await ChatAsync(_c, key, "chat-eu", header: "api-key")).Status);

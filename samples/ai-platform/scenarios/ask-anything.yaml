@@ -1,0 +1,19 @@
+# Chat answers for the Home portal's "Ask the platform" box (role chat → chat-eu / chat-small-eu).
+# A catch-all: any question on the chat deployments that no other scenario takes gets this reply,
+# so the demo never shows the emulator's echo. Codex (role code → gpt-5.1-codex) is not affected.
+#
+# Try it in the portal's Overview: "What can I build on this platform?"
+name: ask-anything
+description: "Role chat: a plausible answer for the Home portal's Ask box, instead of the emulator's echo."
+onExhausted: last
+trigger:
+  promptRegex: '(?s)\S'
+  deployments: [gpt-5.1, gpt-5-mini]
+steps:
+  - text: |
+      Here is how to get going on Tangkraft AI:
+
+      - **Start small.** Create a project from Home, give its first app the `chat` role, and let the platform pick a model inside the EU.
+      - **Let the tools hold the key.** `pks ai` or an AppHost with `WithAIPlatform` gets the developer key; the browser never sees it.
+      - **Watch the usage page.** Every call is attributed to its project, app and person, so you can see what an idea costs in tokens before it grows.
+    usage: { inputTokens: 120, outputTokens: 110, cachedTokens: 0 }

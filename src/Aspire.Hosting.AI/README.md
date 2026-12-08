@@ -7,12 +7,25 @@ through an OAuth device flow, a control plane at `/api/v1` (projects, apps, stag
 OpenAI-compatible data plane at `/openai/v1`. Locally it runs as an emulator in front of the
 Foundry emulator from `Agentics.Extensions.Aspire.Foundry`.
 
+> **Slice 1 runs from source.** The container image that `RunAsEmulator()` falls back to
+> (`ghcr.io/pksorensen/ai-platform-emulator:<package version>`) is built by the release workflow,
+> but no release has published it yet, and the AI and Foundry packages are not on nuget.org yet.
+> Until they are, run the emulator from a checkout of this repository with
+> `o.SourceProject = "<path>/src/AIPlatform.Emulator/AIPlatform.Emulator.csproj"` (or
+> `o.DockerfileContext = "<repo root>"`), as `samples/ai-platform/apphost` does. That sample is the
+> tested way in.
+
 ```csharp
 var foundry = builder.AddFoundryEmulator("foundry")
     .WithAccount("tangkraft-se", a => a.WithKeys("tangkraft-local-account-key").WithDeployment("gpt-5.1"));
 
 var ai = builder.AddAIGateway("ai")
-    .RunAsEmulator(o => { o.HostPort = 7300; o.Name = "Tangkraft AI"; o.Operator = "Tangkraft IT"; })
+    .RunAsEmulator(o =>
+    {
+        o.HostPort = 7300; o.Name = "Tangkraft AI"; o.Operator = "Tangkraft IT";
+        // From source until the image is published (see above); omit to pull the image.
+        o.SourceProject = "../Agentics.Extensions.Aspire/src/AIPlatform.Emulator/AIPlatform.Emulator.csproj";
+    })
     .WithFoundry(foundry, "tangkraft-se", m => m
         .Model("chat-eu", "gpt-5.1", "gpt-5.1", ["SE"])
         .Default("chat", "chat-eu"))

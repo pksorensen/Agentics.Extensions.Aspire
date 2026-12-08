@@ -66,6 +66,7 @@ const NOTES = {
   'scripts/slug-test.mjs': 'A test for the slug rule against the shared vectors.',
   'scripts/slug-vectors.json': 'The shared slug test vectors.',
   'scripts/gen-scenario.mjs': 'The generator that turns these files into a recorded scenario, so the build can be replayed.',
+  'package-lock.json': 'The lockfile, so the install is the same one every time (npm ci).',
   'package.json': 'Last, package.json. Once it exists the AppHost installs the dependencies and starts the portal.',
 };
 
@@ -84,7 +85,8 @@ for (let i = 0; i < args.length; i++) {
 }
 
 // ---- files: exactly what the acceptance byte rule compares ------------------------------------
-// find . -path ./node_modules -prune -o -path ./dist -prune -o -type f  minus package-lock.json and *.log
+// find . -path ./node_modules -prune -o -path ./dist -prune -o -type f  minus *.log. The lockfile is
+// included, so the Codex-built folder installs with `npm ci` exactly like the ready-made one.
 function walk(dir) {
   const files = [];
   for (const entry of readdirSync(dir).sort()) {
@@ -92,7 +94,7 @@ function walk(dir) {
     const rel = relative(src, full).split('\\').join('/');
     if (rel === 'node_modules' || rel === 'dist') continue;
     if (statSync(full).isDirectory()) files.push(...walk(full));
-    else if (!/(^|\/)package-lock\.json$/.test(rel) && !/\.log$/.test(rel)) files.push(rel);
+    else if (!/\.log$/.test(rel)) files.push(rel);
   }
   return files;
 }

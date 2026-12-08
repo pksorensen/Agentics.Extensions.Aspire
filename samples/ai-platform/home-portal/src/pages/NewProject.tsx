@@ -27,6 +27,7 @@ export function NewProject({ boot }: { boot: Boot }) {
   const stages = Object.keys(boot.discovery.controlPlane.stages ?? { dev: {} });
   const stage = stages.includes('dev') ? 'dev' : stages[0];
   const busy = steps?.some((s) => s.state === 'running') ?? false;
+  const example = boot.config.theme?.newProject?.placeholder ?? 'Kundeservice';
 
   const run = async () => {
     const plan: Step[] = [
@@ -56,7 +57,7 @@ export function NewProject({ boot }: { boot: Boot }) {
       i = 1;
       mark(1, 'running');
       await api.putApp(id, id, name.trim());
-      mark(1, 'done');
+      mark(1, 'done', 'registered');
       i = 2;
       mark(2, 'running');
       const g = await api.putStage(id, id, stage, {
@@ -96,7 +97,7 @@ export function NewProject({ boot }: { boot: Boot }) {
           >
             <label>
               <span>Name</span>
-              <input name="displayName" value={name} onChange={(e) => setName(e.target.value)} placeholder="Kundeservice" autoFocus required />
+              <input name="displayName" value={name} onChange={(e) => setName(e.target.value)} placeholder={example} autoFocus required />
             </label>
             <label>
               <span>Id</span>
@@ -105,7 +106,7 @@ export function NewProject({ boot }: { boot: Boot }) {
                 value={id}
                 onChange={(e) => setIdEdited(e.target.value)}
                 aria-invalid={id !== '' && !isId(id)}
-                placeholder="kundeservice"
+                placeholder={slug(example) ?? ''}
               />
               <small className="muted">Lower-case letters, digits and dashes. Made from the name; change it if you like.</small>
             </label>
@@ -180,8 +181,8 @@ export function NewProject({ boot }: { boot: Boot }) {
               {grant.status === 'active' && (
                 <>
                   <p>Next, from a terminal:</p>
-                  <CopyBlock label="Join it with Codex" text={`pks ai project create "${name.trim().replace(/"/g, '\\"')}" --id ${grant.project}`} />
-                  <CopyBlock label="Point Codex at it" text={`pks ai codex config --project ${grant.project}`} />
+                  <CopyBlock label="Join it with Codex (registers the app codex in this project)" text={`pks ai codex config --project ${grant.project}`} />
+                  <CopyBlock label="Load its key and start Codex with its profile" text={`source "\${PKS_AI_HOME:-$HOME/.pks-cli/ai}/env.sh" && codex -p aip-${grant.project}`} />
                   <p>
                     <a href={`#/projects/${encodeURIComponent(grant.project)}`}>Open the project</a>
                   </p>

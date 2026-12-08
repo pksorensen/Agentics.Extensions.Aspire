@@ -9,6 +9,8 @@ export type Theme = {
   colors?: Record<string, string>;
   font?: { ui?: string; code?: string };
   shape?: { radius?: string };
+  /** Example name shown in "Start a project" (the id placeholder is made from it). */
+  newProject?: { placeholder?: string };
 };
 
 export type RuntimeConfig = { platformUrl: string; project: string; app: string; clientId: string; theme: Theme };

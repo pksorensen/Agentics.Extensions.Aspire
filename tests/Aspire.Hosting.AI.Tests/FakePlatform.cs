@@ -20,6 +20,12 @@ internal sealed class FakePlatform : IAsyncDisposable
     public HashSet<string> Projects { get; } = [];
     public string GrantStatus { get; set; } = "active";
     public string? PlatformIdOverride { get; set; }
+    /// <summary>When set, discovery answers 302 to this location (spec §6.1).</summary>
+    public string? DiscoveryRedirect { get; set; }
+    /// <summary>A pendingRevision on an active grant (spec §8.7); answered with 202.</summary>
+    public JsonObject? PendingRevision { get; set; }
+    public string? AuthResourceOverride { get; set; }
+    public string ContractOverride { get; set; } = "ai-platform/1";
     public HashSet<string> ValidAccessTokens { get; } = ["at-valid"];
     public HashSet<string> RevokedKeys { get; } = [];
     public string RefreshToken { get; set; } = "aipr_ok";
@@ -59,12 +65,12 @@ internal sealed class FakePlatform : IAsyncDisposable
     {
         app.Use(async (ctx, next) => { Calls.Add($"{ctx.Request.Method} {ctx.Request.Path}"); await next(); });
 
-        app.MapGet("/.well-known/ai-platform", () => Results.Json(new
+        app.MapGet("/.well-known/ai-platform", () => DiscoveryRedirect is { } to ? Results.Redirect(to) : Results.Json(new
         {
-            contract = "ai-platform/1",
+            contract = ContractOverride,
             conformance = "platform",
             platform = new { id = PlatformIdOverride ?? Origin, name = "Tangkraft AI", @operator = "Tangkraft IT", instance = "twin", portal = "http://localhost:7373" },
-            auth = new { issuer = $"{Origin}/idp", brokered = false, clientId = "aip-cli", audience = Origin, resource = Origin },
+            auth = new { issuer = $"{Origin}/idp", brokered = false, clientId = "aip-cli", audience = Origin, resource = AuthResourceOverride ?? Origin },
             controlPlane = new { url = $"{Origin}/api/v1", auth = "bearer", selfServiceProjects = true },
             inference = new { openai = new { baseUrl = $"{Origin}/openai/v1" }, anthropic = new { baseUrl = $"{Origin}/anthropic" } },
         }));
@@ -128,7 +134,10 @@ internal sealed class FakePlatform : IAsyncDisposable
                 ["roles"] = GrantStatus == "denied" ? new JsonObject() : roles,
                 ["suspended"] = false,
             };
-            return Results.Content(grant.ToJsonString(), "application/json");
+            if (PendingRevision is not null && GrantStatus == "active") grant["pendingRevision"] = PendingRevision.DeepClone();
+            // §8.7: a pending grant, or an active one with a pendingRevision, is 202 Accepted.
+            var accepted = GrantStatus == "pending" || grant["pendingRevision"] is not null;
+            return Results.Content(grant.ToJsonString(), "application/json", statusCode: accepted ? 202 : 200);
         });
 
         app.MapPost("/api/v1/projects/{p}/apps/{a}/stages/{s}/credentials", (HttpContext ctx, string p, string a, string s) =>

@@ -110,42 +110,52 @@ public sealed class TokenService(EmulatorConfig config, SigningKey key)
     /// caller or an explanation.</summary>
     public (Caller? Caller, string? Error) Validate(string token, DateTimeOffset now)
     {
-        var parts = token.Split('.');
-        if (parts.Length != 3) return (null, "The bearer is not a JWT. Keys are not accepted on the control plane.");
-        JsonNode? header, payload;
-        try
-        {
-            header = JsonNode.Parse(Ids.FromBase64Url(parts[0]));
-            payload = JsonNode.Parse(Ids.FromBase64Url(parts[1]));
-        }
-        catch (Exception e) when (e is FormatException or JsonException)
+        // Every malformed shape answers 401 invalid_credential, never a 500 (spec §5.5): a part that
+        // decodes to JSON but not to an object, or a claim of the wrong JSON type, is malformed too.
+        try { return ValidateCore(token, now); }
+        catch (Exception e) when (e is FormatException or JsonException or InvalidOperationException or ArgumentException or CryptographicException)
         {
             return (null, "The bearer token is malformed.");
         }
-        if (header?["alg"]?.GetValue<string>() != "RS256") return (null, "Unsupported token algorithm.");
+    }
+
+    private static string? Str(JsonObject o, string name) =>
+        o.TryGetPropertyValue(name, out var n) && n is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+
+    private static long? Num(JsonObject o, string name) =>
+        o.TryGetPropertyValue(name, out var n) && n is JsonValue v && v.TryGetValue<long>(out var l) ? l : null;
+
+    private (Caller? Caller, string? Error) ValidateCore(string token, DateTimeOffset now)
+    {
+        var parts = token.Split('.');
+        if (parts.Length != 3) return (null, "The bearer is not a JWT. Keys are not accepted on the control plane.");
+        if (JsonNode.Parse(Ids.FromBase64Url(parts[0])) is not JsonObject header
+            || JsonNode.Parse(Ids.FromBase64Url(parts[1])) is not JsonObject payload)
+            return (null, "The bearer token is malformed.");
+        if (Str(header, "alg") != "RS256") return (null, "Unsupported token algorithm.");
         var signature = Ids.FromBase64Url(parts[2]);
         if (!key.Rsa.VerifyData(Encoding.ASCII.GetBytes(parts[0] + "." + parts[1]), signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1))
             return (null, "The bearer token's signature is not valid.");
-        if (payload?["iss"]?.GetValue<string>() != config.Issuer) return (null, "The bearer token was issued by another issuer.");
-        var aud = payload["aud"];
+        if (Str(payload, "iss") != config.Issuer) return (null, "The bearer token was issued by another issuer.");
+        payload.TryGetPropertyValue("aud", out var aud);
         var audOk = aud switch
         {
-            JsonValue v => v.GetValue<string>() == config.Audience,
-            JsonArray a => a.Any(x => x?.GetValue<string>() == config.Audience),
+            JsonValue v => v.TryGetValue<string>(out var one) && one == config.Audience,
+            JsonArray a => a.Any(x => x is JsonValue xv && xv.TryGetValue<string>(out var s) && s == config.Audience),
             _ => false,
         };
         if (!audOk) return (null, "The bearer token is for another audience.");
-        var exp = payload["exp"]?.GetValue<long>() ?? 0;
+        var exp = Num(payload, "exp") ?? 0;
         if (exp <= now.ToUnixTimeSeconds()) return (null, "The bearer token has expired.");
-        var nbf = payload["nbf"]?.GetValue<long>() ?? 0;
+        var nbf = Num(payload, "nbf") ?? 0;
         if (nbf > now.ToUnixTimeSeconds() + 60) return (null, "The bearer token is not valid yet.");
 
-        var scopes = (payload["scope"]?.GetValue<string>() ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
-        var username = payload["preferred_username"]?.GetValue<string>() ?? "";
+        var scopes = (Str(payload, "scope") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
+        var username = Str(payload, "preferred_username") ?? "";
         var user = config.FindUser(username);
         if (user is null) return (null, "The bearer token names an unknown person.");
+        if (Str(payload, "sub") is not { Length: > 0 } sub) return (null, "The bearer token has no subject.");
         if (!user.Admin) scopes.Remove("ai.admin");
-        return (new Caller(payload["sub"]!.GetValue<string>(), user.Username, user.Name, scopes,
-            payload["client_id"]?.GetValue<string>() ?? ""), null);
+        return (new Caller(sub, user.Username, user.Name, scopes, Str(payload, "client_id") ?? ""), null);
     }
 }

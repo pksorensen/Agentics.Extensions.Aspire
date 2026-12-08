@@ -17,7 +17,13 @@ internal sealed class RegistrationLoop(
 {
     internal static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(3);
 
-    private static readonly HttpClient SharedHttp = new() { Timeout = TimeSpan.FromSeconds(10) };
+    /// <summary>§8.7: a pending grant is polled no faster than every 15 s.</summary>
+    internal static readonly TimeSpan PendingPollInterval = TimeSpan.FromSeconds(15);
+
+    // §6.1: a redirect of discovery to another origin MUST NOT be followed; L2/L3 never rely on one.
+    private static readonly HttpClient SharedHttp = new(new SocketsHttpHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(10) };
+
+    private CancellationTokenSource? _notification;
 
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly SemaphoreSlim _wake = new(0, int.MaxValue);
@@ -57,7 +63,7 @@ internal sealed class RegistrationLoop(
                 // start the app) can bring it back.
                 if (outcome.Status is RegistrationStatus.Active or RegistrationStatus.Denied) return;
                 // Wake on the poll interval, a change to the cache file, or the retry command.
-                await _wake.WaitAsync(PollInterval, ct).ConfigureAwait(false);
+                await _wake.WaitAsync(outcome.Status == RegistrationStatus.Pending ? PendingPollInterval : PollInterval, ct).ConfigureAwait(false);
                 while (_wake.CurrentCount > 0) await _wake.WaitAsync(0, ct).ConfigureAwait(false);
             }
         }
@@ -87,6 +93,7 @@ internal sealed class RegistrationLoop(
             if (outcome.Result is { } result) registration.Result = result;
             await PublishAsync(notifications, outcome.Status, outcome.Message, result: outcome.Result).ConfigureAwait(false);
             if (outcome.Status == RegistrationStatus.LoginRequired && _lastStatusChanged) Notify(services, outcome.Message);
+            else if (outcome.Status != RegistrationStatus.LoginRequired) DismissNotification();
             return outcome;
         }
         finally
@@ -209,7 +216,7 @@ internal sealed class RegistrationLoop(
                 props.Add(new("ai.grant", string.Join(", ", result.RoleModels.Select(kv => $"{kv.Key} → {kv.Value}"))));
             }
             var urls = result?.Portal is { } portal
-                ? ImmutableArray.Create(new UrlSnapshot("Portal", portal, IsInternal: false))
+                ? ImmutableArray.Create(new UrlSnapshot("Platform portal", portal, IsInternal: false))
                 : s.Urls;
             return s with
             {
@@ -225,9 +232,21 @@ internal sealed class RegistrationLoop(
     {
         var interactions = services.GetService<IInteractionService>();
         if (interactions is not { IsAvailable: true }) return;
+        DismissNotification();
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(_stopping);
+        _notification = cts;
+        // Cancelling the token dismisses the banner, so it goes away once the sign-in has happened.
         _ = interactions.PromptNotificationAsync("AI platform: sign-in required", $"{registration.App.Name}: {message}",
-                new NotificationInteractionOptions { Intent = MessageIntent.Warning }, CancellationToken.None)
+                new NotificationInteractionOptions { Intent = MessageIntent.Warning }, cts.Token)
             .ContinueWith(t => _ = t.Exception, TaskScheduler.Default);
+    }
+
+    private void DismissNotification()
+    {
+        var cts = Interlocked.Exchange(ref _notification, null);
+        if (cts is null) return;
+        try { cts.Cancel(); } catch (ObjectDisposedException) { }
+        cts.Dispose();
     }
 
     internal static string Mask(string key) => key.Length <= 12 ? "aip_…" : $"{key[..8]}…{key[^4..]}";

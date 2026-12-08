@@ -30,6 +30,17 @@ public sealed class SharedFixtureTests : IDisposable
     }
 
     [Fact]
+    public void Cleartext_is_refused_off_loopback_per_the_shared_vectors()
+    {
+        foreach (var v in JsonNode.Parse(Fixture("client-origins.json"))!.AsArray())
+        {
+            var url = v!["url"]!.GetValue<string>();
+            if (v["allowed"]!.GetValue<bool>()) AIPlatformTokenCache.RequireSecureOrLoopback(url);
+            else Assert.Throws<ArgumentException>(() => AIPlatformTokenCache.RequireSecureOrLoopback(url));
+        }
+    }
+
+    [Fact]
     public void Slugs_match_the_vectors()
     {
         var vectors = JsonNode.Parse(Fixture("slug-vectors.json"))!.AsArray();

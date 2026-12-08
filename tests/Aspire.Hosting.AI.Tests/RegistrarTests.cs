@@ -138,6 +138,50 @@ public sealed class RegistrarTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_202_active_grant_with_a_pending_revision_is_active_and_names_the_approval()
+    {
+        await SignInAsync();
+        _platform.Projects.Add("home");
+        _platform.PendingRevision = new JsonObject { ["revision"] = 2, ["approvalUrl"] = $"{FakePlatform.Origin}/approve/2" };
+        var outcome = await Registrar().RegisterAsync(FakePlatform.Origin, Spec(), TestContext.Current.CancellationToken);
+        Assert.Equal(RegistrationStatus.Active, outcome.Status);
+        Assert.Contains("waits for approval: http://localhost:7300/approve/2", outcome.Message);
+        Assert.NotNull(outcome.Result);
+    }
+
+    [Fact]
+    public async Task Discovery_redirect_contract_major_resource_and_cleartext_are_refused()
+    {
+        await SignInAsync();
+        _platform.Projects.Add("home");
+        var ct = TestContext.Current.CancellationToken;
+
+        _platform.DiscoveryRedirect = "http://localhost:9999/.well-known/ai-platform";
+        var redirected = await Registrar().RegisterAsync(FakePlatform.Origin, Spec(), ct);
+        Assert.Equal(RegistrationStatus.Failed, redirected.Status);
+        Assert.Contains("redirected", redirected.Message);
+        _platform.DiscoveryRedirect = null;
+
+        _platform.ContractOverride = "ai-platform/10";
+        Assert.Equal(RegistrationStatus.Failed, (await Registrar().RegisterAsync(FakePlatform.Origin, Spec(), ct)).Status);
+        _platform.ContractOverride = "ai-platform/1.2";
+        Assert.Equal(RegistrationStatus.Active, (await Registrar().RegisterAsync(FakePlatform.Origin, Spec(), ct)).Status);
+        _platform.ContractOverride = "ai-platform/1";
+
+        _platform.AuthResourceOverride = "http://evil.test";
+        var resource = await Registrar().RegisterAsync(FakePlatform.Origin, Spec(), ct);
+        Assert.Equal(RegistrationStatus.Failed, resource.Status);
+        Assert.Contains("auth.resource", resource.Message);
+        _platform.AuthResourceOverride = null;
+
+        var cleartext = await Registrar().RegisterAsync("http://ai.tangkraft.test", Spec(), ct);
+        Assert.Equal(RegistrationStatus.Failed, cleartext.Status);
+        Assert.Contains("http is only allowed for loopback", cleartext.Message);
+        Assert.Equal("http://127.0.0.1:7300", AIPlatformTokenCache.RequireSecureOrLoopback("http://127.0.0.1:7300/"));
+        Assert.Equal("https://ai.tangkraft.test", AIPlatformTokenCache.RequireSecureOrLoopback("https://ai.tangkraft.test"));
+    }
+
+    [Fact]
     public async Task Denied_and_pending_grants_are_reported()
     {
         await SignInAsync();

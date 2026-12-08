@@ -24,5 +24,8 @@
   },
   "shape": {
     "radius": "10px"
+  },
+  "newProject": {
+    "placeholder": "Kundeservice"
   }
 }

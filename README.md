@@ -33,6 +33,10 @@ used across the Agentics platform, published to NuGet so any AppHost can consume
 
 Each package has its own README with usage.
 
+**Samples:** [`samples/ai-platform`](samples/ai-platform/apphost/) is a complete, fictional AI
+platform on your machine (Foundry emulator, ai-platform/1 emulator, a Home portal built on
+`WithAIPlatform`), with a step-by-step demo and a variant where Codex builds the portal.
+
 ## Install
 
 ```bash

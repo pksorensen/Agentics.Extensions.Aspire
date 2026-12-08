@@ -86,6 +86,9 @@ p {
   display: grid;
   grid-template-columns: var(--sidebar) minmax(0, 1fr);
   min-height: 100vh;
+  /* The sidebar itself is one screen high (sticky); this paints its column the full page height,
+     so a full-page capture has no white strip below it. */
+  background: linear-gradient(to right, var(--color-primary-dark) var(--sidebar), transparent var(--sidebar));
 }
 
 .sidebar {

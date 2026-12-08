@@ -23,7 +23,6 @@ internal static class ControlPlane
         api.MapPost("/projects", (Delegate)CreateProject);
         api.MapGet("/projects/{p}", GetProject);
         api.MapPut("/projects/{p}/apps/{a}", PutApp);
-        api.MapGet("/projects/{p}/apps/{a}", GetApp);
         api.MapPut("/projects/{p}/apps/{a}/stages/{s}", PutStage);
         api.MapGet("/projects/{p}/apps/{a}/stages/{s}", GetStage);
         api.MapPost("/projects/{p}/apps/{a}/stages/{s}/credentials", MintCredential);
@@ -278,18 +277,6 @@ internal static class ControlPlane
         }
     }
 
-    private static IResult GetApp(HttpContext context, string p, string a)
-    {
-        var (caller, error) = Authenticate(context);
-        if (caller is null) return error!;
-        var (_, store) = Services(context);
-        lock (store.Gate)
-        {
-            if (Scope(context, caller, store, p, out _, a) is { } fail) return fail;
-            return store.App(p, a) is { } app ? Json(RenderApp(app)) : Problem.NotFound(context, $"No app '{a}' in project '{p}'.");
-        }
-    }
-
     // ---- §8.7 stages ----
 
     private static async Task<IResult> PutStage(HttpContext context, string p, string a, string s)
@@ -340,7 +327,9 @@ internal static class ControlPlane
         ["holder"] = c.Holder,
         ["developer"] = c.Developer,
         ["label"] = c.Label,
-        ["state"] = c.RevokedAt is not null ? "revoked" : c.ExpiresAt <= DateTimeOffset.UtcNow ? "expired" : c.State,
+        // §8.8: state is staged or live only. Revoked and expired keys are not rendered at all:
+        // they are absent from the list and GET answers 404 (contract-changes: credential states).
+        ["state"] = c.State,
         ["masked"] = c.Masked,
         ["createdAt"] = Time.Iso(c.CreatedAt),
         ["expiresAt"] = Time.Iso(c.ExpiresAt),
@@ -406,7 +395,7 @@ internal static class ControlPlane
         {
             if (Scope(context, caller, store, p, out var project, a, s) is { } fail) return fail;
             var list = store.Doc.Credentials
-                .Where(c => c.Project == p && c.App == a && c.Stage == s && c.RevokedAt is null && MaySee(c, project!, caller))
+                .Where(c => c.Project == p && c.App == a && c.Stage == s && c.RevokedAt is null && c.ExpiresAt > DateTimeOffset.UtcNow && MaySee(c, project!, caller))
                 .OrderBy(c => c.CreatedAt)
                 .Select(c => (JsonNode)RenderCredential(c)).ToArray();
             return Json(new JsonObject { ["credentials"] = new JsonArray(list) });
@@ -423,6 +412,7 @@ internal static class ControlPlane
             if (Scope(context, caller, store, p, out var project, a, s) is { } fail) return fail;
             var c = store.Credential(id);
             return c is null || c.RegistrationKey != $"{p}/{a}/{s}" || !MaySee(c, project!, caller)
+                   || c.RevokedAt is not null || c.ExpiresAt <= DateTimeOffset.UtcNow
                 ? Problem.NotFound(context, $"No credential '{id}'.")
                 : Json(RenderCredential(c));
         }
@@ -515,8 +505,11 @@ internal static class ControlPlane
 
     private static async Task<IResult> PutDeployers(HttpContext context, string p)
     {
-        var (caller, error) = Authenticate(context);
+        // §8.11 / §7.5: rebinding deployers needs an admin-scoped token; no day-to-day develop
+        // credential can do it, even the project owner's. Membership is checked on top below.
+        var (caller, error) = Authenticate(context, develop: false);
         if (caller is null) return error!;
+        if (!caller.IsAdmin) return Problem.Scope(context, "ai.admin");
         var (_, store) = Services(context);
         var body = await ReadBody(context);
         if (body?["bindings"] is not JsonArray bindings) return Problem.Invalid(context, "'bindings' must be an array.");

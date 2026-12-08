@@ -66,7 +66,7 @@ internal sealed class AIPlatformRegistrar(HttpClient http, AIPlatformTokenCache 
     public async Task<RegistrationOutcome> RegisterAsync(string platformUrl, RegistrationSpec spec, CancellationToken cancellationToken)
     {
         string origin;
-        try { origin = AIPlatformTokenCache.Canonicalize(platformUrl); }
+        try { origin = AIPlatformTokenCache.RequireSecureOrLoopback(platformUrl); }
         catch (ArgumentException error) { return new(RegistrationStatus.Failed, error.Message); }
 
         // ---- discovery (spec §6, contracts C§4.1) ------------------------------------------------
@@ -74,6 +74,10 @@ internal sealed class AIPlatformRegistrar(HttpClient http, AIPlatformTokenCache 
         try
         {
             using var response = await http.GetAsync($"{origin}/.well-known/ai-platform", cancellationToken).ConfigureAwait(false);
+            // §6.1: discovery is never followed through a redirect; the client's handler does not
+            // follow one either, so a 3xx is a refusal that names where it pointed.
+            if ((int)response.StatusCode is >= 300 and < 400)
+                return new(RegistrationStatus.Failed, $"Discovery at {origin} redirected to '{response.Headers.Location}'. A platform's discovery document is not followed through a redirect (spec §6.1).");
             if (!response.IsSuccessStatusCode)
                 return new(RegistrationStatus.WaitingForPlatform, $"Waiting for the AI platform ({origin} answered {(int)response.StatusCode})");
             discovery = await ReadObjectAsync(response, cancellationToken).ConfigureAwait(false)
@@ -85,7 +89,7 @@ internal sealed class AIPlatformRegistrar(HttpClient http, AIPlatformTokenCache 
         }
 
         var contract = Str(discovery, "contract");
-        if (contract is null || !contract.StartsWith("ai-platform/1", StringComparison.Ordinal))
+        if (!IsContractMajorOne(contract))
             return new(RegistrationStatus.Failed, $"{origin} speaks '{contract ?? "nothing"}', not ai-platform/1.");
         var platformId = Str(discovery, "platform", "id");
         if (platformId is null || !SameOrigin(platformId, origin))
@@ -96,6 +100,9 @@ internal sealed class AIPlatformRegistrar(HttpClient http, AIPlatformTokenCache 
             return new(RegistrationStatus.Failed, $"Discovery at {origin}: controlPlane.url '{controlPlane}' is not same-origin.");
         if (openAI is not null && !IsUnder(openAI, origin))
             return new(RegistrationStatus.Failed, $"Discovery at {origin}: inference.openai.baseUrl '{openAI}' is not same-origin.");
+        // §6.3: auth.resource, when present, MUST equal platform.id; §6.4 rule 5 then sends the origin.
+        if (Str(discovery, "auth", "resource") is { } resource && !SameOrigin(resource, origin))
+            return new(RegistrationStatus.Failed, $"Discovery at {origin}: auth.resource '{resource}' is not platform.id.");
         var portal = Str(discovery, "platform", "portal");
         var loginHint = $"pks ai login {origin}";
 
@@ -149,7 +156,11 @@ internal sealed class AIPlatformRegistrar(HttpClient http, AIPlatformTokenCache 
         var stageBody = spec.Builder.BuildStageRequest(projectDisplayName, spec.ResourceName);
         (status, var grant) = await SendAsync(HttpMethod.Put, stageUrl, accessToken, stageBody, cancellationToken).ConfigureAwait(false);
         if (status == HttpStatusCode.Unauthorized) return new(RegistrationStatus.LoginRequired, $"Sign-in expired: {loginHint}");
-        if (status is not (HttpStatusCode.OK or HttpStatusCode.Created) || grant is null) return Unexpected("PUT", stageUrl, status, grant);
+        // §8.7: 202 Accepted means pending, or active with a pendingRevision; the body is the grant either way.
+        if (status is not (HttpStatusCode.OK or HttpStatusCode.Created or HttpStatusCode.Accepted) || grant is null) return Unexpected("PUT", stageUrl, status, grant);
+        var revisionApproval = grant["pendingRevision"] is JsonObject revision
+            ? Str(revision, "approvalUrl") ?? Str(grant, "approvalUrl") ?? "(no approval URL)"
+            : null;
 
         switch (Str(grant, "status"))
         {
@@ -191,7 +202,7 @@ internal sealed class AIPlatformRegistrar(HttpClient http, AIPlatformTokenCache 
         if (cached is not null && AIPlatformTokenCache.IsReusable(cached, now)
             && await KeyAcceptedAsync(openAI ?? $"{origin}/openai/v1", cached.Key, cancellationToken).ConfigureAwait(false))
         {
-            return new(RegistrationStatus.Active, Describe(spec, roleModels),
+            return new(RegistrationStatus.Active, Describe(spec, roleModels, revisionApproval),
                 new RegistrationResult(origin, cached.Key, cached.CredentialId, cached.CreatedAt, cached.ExpiresAt, roleModels, anthropicRoles, portal, KeyReused: true));
         }
 
@@ -208,7 +219,7 @@ internal sealed class AIPlatformRegistrar(HttpClient http, AIPlatformTokenCache 
         var holder = Str(credential, "holder") ?? "developer";
         await cache.UpdateAsync(origin, d => AIPlatformTokenCache.SetKey(d, spec.KeyId, id, key, holder, createdAt, expiresAt), cancellationToken).ConfigureAwait(false);
 
-        return new(RegistrationStatus.Active, Describe(spec, roleModels),
+        return new(RegistrationStatus.Active, Describe(spec, roleModels, revisionApproval),
             new RegistrationResult(origin, key, id, createdAt, expiresAt, roleModels, anthropicRoles, portal, KeyReused: false));
     }
 
@@ -226,7 +237,7 @@ internal sealed class AIPlatformRegistrar(HttpClient http, AIPlatformTokenCache 
             ["grant_type"] = "refresh_token",
             ["refresh_token"] = login.RefreshToken,
             ["client_id"] = clientId,
-            ["resource"] = Str(discovery, "auth", "resource") ?? origin,
+            ["resource"] = origin, // §6.4 rule 5: resource is the platform id, the canonical fetched origin
         });
         try
         {
@@ -256,7 +267,12 @@ internal sealed class AIPlatformRegistrar(HttpClient http, AIPlatformTokenCache 
     private async Task<string?> TokenEndpointAsync(string origin, JsonObject discovery, CancellationToken cancellationToken)
     {
         var brokered = discovery["auth"]?["brokered"]?.GetValueKind() == JsonValueKind.True;
-        if (brokered) return $"{origin}/oauth/token";
+        if (brokered)
+        {
+            // §6.3: a brokered platform names its token endpoint; rule 3 keeps it on the platform's origin.
+            var named = Str(discovery, "auth", "tokenEndpoint") ?? $"{origin}/oauth/token";
+            return IsUnder(named, origin) ? named : null;
+        }
         var issuer = Str(discovery, "auth", "issuer")?.TrimEnd('/');
         if (issuer is null) return null;
         try
@@ -318,10 +334,23 @@ internal sealed class AIPlatformRegistrar(HttpClient http, AIPlatformTokenCache 
         return string.Join(" ", new[] { title, detail, code is null ? null : $"({code})" }.Where(s => !string.IsNullOrEmpty(s)));
     }
 
-    private static string Describe(RegistrationSpec spec, IReadOnlyDictionary<string, string> roleModels) =>
-        $"{spec.Label}: " + string.Join(", ", spec.Roles.Select(r => $"{r.Name} → {(roleModels.TryGetValue(r.Name, out var m) ? m : "?")}"));
+    private static string Describe(RegistrationSpec spec, IReadOnlyDictionary<string, string> roleModels, string? revisionApproval = null) =>
+        $"{spec.Label}: " + string.Join(", ", spec.Roles.Select(r => $"{r.Name} → {(roleModels.TryGetValue(r.Name, out var m) ? m : "?")}"))
+        + (revisionApproval is null ? "" : $" (a changed request waits for approval: {revisionApproval})");
 
-    private static string TitleCase(string id) => id.Length == 0 ? id : char.ToUpperInvariant(id[0]) + id[1..].Replace('-', ' ');
+    /// <summary>"ai-platform/1" or "ai-platform/1.x" — the major exactly, so "ai-platform/10" is refused.</summary>
+    internal static bool IsContractMajorOne(string? contract)
+    {
+        const string prefix = "ai-platform/";
+        if (contract is null || !contract.StartsWith(prefix, StringComparison.Ordinal)) return false;
+        var version = contract[prefix.Length..];
+        var major = version.Split('.', 2)[0];
+        return major == "1";
+    }
+
+    // "visit-insight" → "Visit Insight": a readable name for the hint; the id is passed with --id.
+    private static string TitleCase(string id) => string.Join(' ', id.Split('-', StringSplitOptions.RemoveEmptyEntries)
+        .Select(w => char.ToUpperInvariant(w[0]) + w[1..]));
 
     private static bool SameOrigin(string a, string b)
     {

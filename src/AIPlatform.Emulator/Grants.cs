@@ -119,6 +119,10 @@ internal static class Grants
             }
             Cap("tokensPerMinute", limits.TokensPerMinute, v => limits.TokensPerMinute = v);
             Cap("tokensPerMonth", limits.TokensPerMonth, v => limits.TokensPerMonth = v);
+            // Grant rule 1, never a silent downgrade: a requests-per-minute self-limit is not enforced
+            // by this emulator, so say so instead of dropping it (gap G-27).
+            if (rl["requestsPerMinute"] is JsonValue)
+                reasons.Add(new Reason { Code = "limits.capped", Message = "requestsPerMinute is not enforced by this platform" });
         }
 
         reg.Request = (JsonObject)body.DeepClone();
