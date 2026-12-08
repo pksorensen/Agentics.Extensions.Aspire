@@ -13,6 +13,8 @@ public sealed class ModelDefinition
     public string Culture { get; set; } = "en-US";
     public List<TableDefinition> Tables { get; } = [];
     public List<RelationshipDefinition> Relationships { get; } = [];
+    /// <summary>Row-level security roles the model defines. Read so they can be named; not applied.</summary>
+    public List<string> Roles { get; } = [];
 
     public TableDefinition? FindTable(string name) =>
         Tables.FirstOrDefault(t => string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase));

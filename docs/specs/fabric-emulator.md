@@ -125,7 +125,7 @@ Supported:
 - Tables: a table reference, `FILTER`, `CALCULATETABLE`, `SUMMARIZECOLUMNS` (across relationships,
   dropping rows where every expression is blank), `TOPN`, `ALL`, `VALUES`, `DISTINCT`, `ROW`,
   `ADDCOLUMNS`, `SELECTCOLUMNS`, `CROSSJOIN`, `ALLEXCEPT`, `ALLNOBLANKROW`, `{ … }` table constructors
-- Scalars: `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `COUNTROWS`, `DISTINCTCOUNT`, `SUMX`,
+- Scalars: `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `COUNTA`, `COUNTROWS`, `DISTINCTCOUNT`, `SUMX`,
   `AVERAGEX`, `MINX`, `MAXX`, `COUNTX`, `DIVIDE`, `CALCULATE`, `IF`, `SWITCH`, `AND`, `OR`, `NOT`,
   `ISBLANK`, `BLANK`, `SELECTEDVALUE`, `HASONEVALUE`, `RELATED`, `ROUND`, `ABS`, `YEAR`, `MONTH`,
   `DAY`, `DATE`, `TRUE`, `FALSE`, `INT`, `COALESCE`, `CONCATENATE`, `LEN`, `UPPER`, `LOWER`, `VAR … RETURN`, arithmetic, comparison, `&&`, `||`, `&`, `IN`
@@ -140,14 +140,17 @@ Supported:
   blank; `SUMMARIZECOLUMNS` drops all-blank rows
 
 Not supported. Each gives an error in Power BI's shape that names what is missing (an unknown
-function also lists the supported ones), never a silent wrong answer:
+function also lists the supported ones), never a silent wrong answer. The one exception is a
+model's own row-level security roles, which are named on the model page instead:
 
 - functions: time intelligence (`DATESYTD`, `SAMEPERIODLASTYEAR` …), `SUMMARIZE`, `TREATAS`,
   `USERELATIONSHIP`, `CROSSFILTER`, `FORMAT`, `PATH*`, text functions beyond `CONCATENATE`/`LEN`/`UPPER`/`LOWER`
 - calculated tables: refused when queried; they have no rows
 - a two-way relationship whose many side is filtered by anything but its own one-side table
 - `RELATED` over a many-to-many relationship
-- row-level security roles and `USERPRINCIPALNAME`; `impersonatedUserName` is accepted and not applied
+- row-level security: a request with `impersonatedUserName` is refused. A model's roles are read
+  and named in its limitations, but **not applied**: every caller sees every row
+- `USERPRINCIPALNAME`
 
 The model page lists, per model, what the emulator will refuse (`limitations` in the schema).
 
@@ -235,8 +238,9 @@ Power BI at a configurable `powerbi_base_url`:
 - only if the token's `scp` lacks `Dataset.Read.All`/`Dataset.ReadWrite.All` **and** that call
   answers 401 does it fall back to `executeQueries` (JSON), which this emulator serves.
 
-So pointing rayfin-local at this emulator works today only with tokens that lack the Dataset
-scopes. The tenant emulator currently grants them. Three ways forward, **not decided**:
+So pointing rayfin-local at this emulator does **not** work today: `executeDaxQueries` answers
+404 here, not 401, so the fallback never triggers. And the tenant emulator grants the Dataset
+scopes, so it would not trigger with these tokens anyway. Three ways forward, **not decided**:
 
 1. Serve `executeDaxQueries` as Arrow IPC (one stream per `EVALUATE`, error rowsets for DAX
    errors). The most faithful; the most work.

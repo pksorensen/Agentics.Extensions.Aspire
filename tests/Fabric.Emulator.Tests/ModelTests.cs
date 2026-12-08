@@ -152,6 +152,23 @@ public sealed class ModelTests
     }
 
     [Fact]
+    public void Row_level_security_roles_are_read_and_named_as_not_applied()
+    {
+        var model = TmdlReader.Read(new Dictionary<string, string>
+        {
+            ["model.tmdl"] = "model Model\n\tculture: en-US\n",
+            ["tables/Sales.tmdl"] = "table Sales\n\tcolumn Country\n\t\tdataType: string\n",
+            ["roles/Denmark.tmdl"] = "role Denmark\n\tmodelPermission: read\n\n\ttablePermission Sales = [Country] = \"DK\"\n",
+        }, "x");
+        Assert.Equal(["Denmark"], model.Roles);
+        var limitation = Assert.Single(Fabric.Emulator.Api.EmulatorApi.Limitations(Dataset(model)));
+        Assert.Contains("'Denmark'", limitation);
+
+        var bim = TmslReader.Read(Bim.Replace("\"relationships\"", "\"roles\": [{ \"name\": \"Spain\", \"modelPermission\": \"read\" }],\n    \"relationships\""), "x");
+        Assert.Equal(["Spain"], bim.Roles);
+    }
+
+    [Fact]
     public void A_measure_qualified_by_its_table_is_a_measure()
     {
         var engine = new DaxEngine(TestModel.Create());

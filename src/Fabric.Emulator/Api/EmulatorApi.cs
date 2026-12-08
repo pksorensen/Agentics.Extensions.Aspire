@@ -153,6 +153,8 @@ public static class EmulatorApi
             yield return $"The relationship {r.Describe} filters both ways; queries that would need the many-to-one direction return an error.";
         foreach (var r in d.Model.Relationships.Where(r => r.IsActive && r.IsManyToMany))
             yield return $"The relationship {r.Describe} is many-to-many; RELATED across it returns an error.";
+        if (d.Model.Roles.Count > 0)
+            yield return $"Row-level security is not emulated: the roles {string.Join(", ", d.Model.Roles.Select(r => $"'{r}'"))} are not applied, every caller sees every row, and impersonatedUserName is refused.";
         foreach (var ((t, c), error) in d.ColumnErrors)
             yield return $"The calculated column '{t}'[{c}] could not be computed: {error}";
     }

@@ -172,6 +172,8 @@ public static class PowerBiApi
         var query = (string?)queries[0]?["query"];
         if (string.IsNullOrWhiteSpace(query)) return Errors.PowerBi(400, "InvalidRequest", "The query is empty.");
         var includeNulls = (bool?)body?["serializerSettings"]?["includeNulls"] ?? false;
+        if ((string?)body?["impersonatedUserName"] is { Length: > 0 } impersonated)
+            return Errors.Dax($"impersonatedUserName '{impersonated}' asks for row-level security, which this emulator does not apply. Leave it out, or test row-level security against the Power BI service.");
 
         var (result, daxError) = Execute(access.Dataset!, query);
         if (daxError is not null) return Errors.Dax(daxError);

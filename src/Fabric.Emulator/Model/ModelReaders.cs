@@ -221,6 +221,9 @@ public static class TmslReader
             model.Tables.Add(def);
         }
 
+        foreach (var role in modelNode["roles"]?.AsArray() ?? [])
+            if ((string?)role?["name"] is { } roleName) model.Roles.Add(roleName);
+
         foreach (var r in modelNode["relationships"]?.AsArray() ?? [])
         {
             if (r is not JsonObject rel) continue;

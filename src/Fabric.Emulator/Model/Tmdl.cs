@@ -50,6 +50,10 @@ public static class TmdlReader
                     if (node.Properties.TryGetValue("culture", out var culture)) model.Culture = culture;
                     foreach (var child in node.Children.Where(c => c.Keyword == "relationship"))
                         AddRelationship(model, child);
+                    model.Roles.AddRange(node.Children.Where(c => c.Keyword == "role").Select(c => c.Name));
+                    break;
+                case "role":
+                    model.Roles.Add(node.Name);
                     break;
                 case "table":
                     if (TmslReader.IsAutoDateTable(node.Name)) break;

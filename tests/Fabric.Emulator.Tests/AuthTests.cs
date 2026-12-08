@@ -170,6 +170,11 @@ public sealed class AuthTests : IAsyncLifetime
             var row = JsonNode.Parse(body)!["results"]![0]!["tables"]![0]!["rows"]![0]!;
             Assert.Equal(42.5, (double)row["[total]"]!);
         }
+
+        var impersonated = await admin.PostAsJsonAsync($"/v1.0/myorg/groups/{WorkspaceId}/datasets/{datasetId}/executeQueries",
+            new { queries = new[] { new { query = "EVALUATE ROW(\"total\", SUM(Orders[Amount]))" } }, impersonatedUserName = "anders.berg@tangkraft.test" });
+        Assert.Equal(HttpStatusCode.BadRequest, impersonated.StatusCode);
+        Assert.Contains("row-level security", await impersonated.Content.ReadAsStringAsync());
     }
 
     // ------------------------------------------------------------------
