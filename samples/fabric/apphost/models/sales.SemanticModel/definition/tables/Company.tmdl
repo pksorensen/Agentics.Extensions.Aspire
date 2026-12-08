@@ -1,0 +1,28 @@
+/// The group's legal entities, one per country.
+table Company
+
+	column CompanyKey
+		dataType: int64
+		isHidden
+		summarizeBy: none
+		sourceColumn: CompanyKey
+
+	column Company
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Company
+
+	column Country
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Country
+
+	column Currency
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Currency
+
+	partition Company = m
+		mode: import
+		source = #table(type table [Company = text], {})
+

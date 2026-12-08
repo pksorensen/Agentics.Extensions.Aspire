@@ -1,0 +1,16 @@
+relationship 5c1e8a3e-1f2b-4c5d-9e01-000000000001
+	fromColumn: Sales.CustomerKey
+	toColumn: Customer.CustomerKey
+
+relationship 5c1e8a3e-1f2b-4c5d-9e01-000000000002
+	fromColumn: Sales.ProductKey
+	toColumn: Product.ProductKey
+
+relationship 5c1e8a3e-1f2b-4c5d-9e01-000000000003
+	fromColumn: Sales.CompanyKey
+	toColumn: Company.CompanyKey
+
+relationship 5c1e8a3e-1f2b-4c5d-9e01-000000000004
+	fromColumn: Sales.OrderDate
+	toColumn: Date.Date
+

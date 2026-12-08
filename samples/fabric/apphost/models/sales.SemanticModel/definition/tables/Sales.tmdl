@@ -1,0 +1,68 @@
+/// One row per order line.
+table Sales
+
+	measure Revenue = SUM(Sales[Amount])
+		formatString: #,0
+
+	measure 'Margin %' = DIVIDE([Revenue] - SUM(Sales[Cost]), [Revenue])
+		formatString: 0.0%
+
+	measure Orders = DISTINCTCOUNT(Sales[OrderNumber])
+		formatString: #,0
+
+	measure 'Avg order value' = DIVIDE([Revenue], [Orders])
+		formatString: #,0
+
+	column OrderNumber
+		dataType: string
+		summarizeBy: none
+		sourceColumn: OrderNumber
+
+	column OrderDate
+		dataType: dateTime
+		formatString: yyyy-mm-dd
+		summarizeBy: none
+		sourceColumn: OrderDate
+
+	column CustomerKey
+		dataType: int64
+		isHidden
+		summarizeBy: none
+		sourceColumn: CustomerKey
+
+	column ProductKey
+		dataType: int64
+		isHidden
+		summarizeBy: none
+		sourceColumn: ProductKey
+
+	column CompanyKey
+		dataType: int64
+		isHidden
+		summarizeBy: none
+		sourceColumn: CompanyKey
+
+	column Quantity
+		dataType: int64
+		summarizeBy: sum
+		sourceColumn: Quantity
+
+	column UnitPrice
+		dataType: double
+		summarizeBy: none
+		sourceColumn: UnitPrice
+
+	column Amount
+		dataType: double
+		summarizeBy: sum
+		sourceColumn: Amount
+
+	column Cost
+		dataType: double
+		summarizeBy: sum
+		sourceColumn: Cost
+
+	partition Sales = m
+		mode: import
+		source = #table(type table [OrderNumber = text], {})
+
