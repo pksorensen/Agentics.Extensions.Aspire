@@ -67,7 +67,9 @@ internal static class MicrosoftTenantSignInPage
         if (error is not null)
             body.Append($"<p class=\"error\" role=\"alert\" data-testid=\"signin-error\">{Html(error)}</p>");
 
-        body.Append("<ul class=\"people\">");
+        // Past eight people the list scrolls inside the box, with tighter rows, so the box and its
+        // "Emulated sign-in" line stay on screen at 1280×720.
+        body.Append(users.Count > 8 ? "<ul class=\"people long\">" : "<ul class=\"people\">");
         foreach (var user in users)
         {
             var roles = user.Roles.Count == 0
@@ -195,6 +197,10 @@ internal static class MicrosoftTenantSignInPage
           .error { margin: 0 0 12px; color: #e81123; font-size: 15px; }
           ul.people { list-style: none; margin: 0 -44px; padding: 0; }
           ul.people form { margin: 0; }
+          ul.people.long { max-height: max(240px, calc(100vh - 380px)); overflow-y: auto; overscroll-behavior: contain;
+            border-top: 1px solid #ececec; border-bottom: 1px solid #ececec; }
+          ul.people.long .row { padding-top: 6px; padding-bottom: 6px; }
+          ul.people.long .avatar { width: 40px; height: 40px; font-size: 15px; }
           .row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 8px 44px; margin: 0;
             border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
           .row:hover, .row:focus-visible { background: rgba(0, 0, 0, .06); outline: none; }
