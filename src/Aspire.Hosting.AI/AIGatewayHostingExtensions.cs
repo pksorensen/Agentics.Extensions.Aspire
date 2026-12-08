@@ -238,7 +238,7 @@ public static class AIGatewayHostingExtensions
         gateway.Resource.SeedProjects.Add(new AIPlatformSeedProject(id, displayName,
             seed.TierName ?? gateway.Resource.Options?.DefaultTier ?? "experiment", owner, seed.Members.ToList(),
             seed.RoleMappings.Count == 0 ? null : new Dictionary<string, string>(seed.RoleMappings),
-            seed.Apps.Count == 0 ? null : seed.Apps.ToList()));
+            seed.Apps.Count == 0 ? null : seed.Apps.ToList(), seed.WantsRepo));
         return gateway;
     }
 
@@ -432,6 +432,7 @@ public static class AIGatewayHostingExtensions
         };
         var json = JsonSerializer.Serialize(config, AIPlatformEmulatorConfig.JsonOptions);
         ctx.EnvironmentVariables[EnvConfig] = tokens.Count == 0 ? json : Splice(json, tokens);
+        AIGatewayGitExtensions.AddEmulatorEnvironment(gateway, ctx);
     }
 
     /// <summary>The platform's pages wear the sign-in tenant's company branding, read here (at start) so it

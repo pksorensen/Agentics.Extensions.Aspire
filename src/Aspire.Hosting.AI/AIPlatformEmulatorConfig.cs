@@ -86,7 +86,8 @@ public sealed record AIPlatformSeedProject(
     string Owner,
     IReadOnlyList<string> Members,
     IReadOnlyDictionary<string, string>? RoleMapping = null,
-    IReadOnlyList<AIPlatformSeedApp>? Apps = null);
+    IReadOnlyList<AIPlatformSeedApp>? Apps = null,
+    bool Repo = false);
 
 /// <summary>A seeded registration. <see cref="Request"/> is the spec §8.7 request body.</summary>
 public sealed record AIPlatformSeedApp(string Id, string DisplayName, string Stage, JsonObject Request);

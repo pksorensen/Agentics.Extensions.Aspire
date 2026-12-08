@@ -23,6 +23,7 @@ internal static class AgenticsExtensions
             }, Wire.Options)
             : Results.NotFound());
         x.MapGet("/portal/summary", Summary);
+        GitEndpoints.Map(x);
     }
 
     /// <summary>Headless stand-in for the person approving a device code: the same effect as the picker form.</summary>
@@ -144,7 +145,9 @@ internal sealed class Cors(RequestDelegate next, EmulatorConfig config)
     private static bool Covered(PathString path) =>
         path.Equals("/.well-known/ai-platform") || path.StartsWithSegments("/api/v1")
         || path.Equals("/idp/token") || path.Equals("/idp/jwks") || path.Equals("/idp/.well-known/openid-configuration")
-        || path.Equals("/x/agentics/portal/summary");
+        || path.Equals("/x/agentics/portal/summary")
+        // Project metadata extensions (P§3). Git smart HTTP (/x/agentics/git) is never covered.
+        || (path.StartsWithSegments("/x/agentics/projects") && !(path.Value ?? "").EndsWith("/pipeline.json", StringComparison.Ordinal));
 
     public async Task Invoke(HttpContext context)
     {

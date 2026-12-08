@@ -34,6 +34,12 @@ internal static class Seeding
                     store.Doc.Projects.Add(project);
                     changed = true;
                 }
+                // Opt-in repo (P§8.2): marked pending here, made by the git reconcile loop.
+                if (seed.Repo && config.Git.Enabled && project.Repo is null)
+                {
+                    project.Repo = new RepoRecord { State = "pending", UpdatedAt = DateTimeOffset.UtcNow };
+                    changed = true;
+                }
 
                 foreach (var app in seed.Apps ?? [])
                 {

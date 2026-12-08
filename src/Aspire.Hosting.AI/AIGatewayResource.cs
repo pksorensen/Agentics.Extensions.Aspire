@@ -57,6 +57,15 @@ public sealed class AIGatewayResource : Resource
     internal List<IResource> Dependencies { get; } = [];
     internal AIPlatformSignInBinding? SignIn { get; set; }
 
+    internal GitHost? Git { get; set; }
+
+    /// <summary>The git host added by <c>WithGit</c>, and the two secrets the platform shares with it and its readers.</summary>
+    internal sealed record GitHost(ContainerResource Container, string Owner, ParameterResource AdminToken, ParameterResource Reader)
+    {
+        /// <summary>R: <c>aipgr_</c> + the generated reader secret (port contract P§2).</summary>
+        public ReferenceExpression ReaderValue => ReferenceExpression.Create($"aipgr_{Reader}");
+    }
+
     internal sealed record GatewayUpstream(string Id, EndpointReference Endpoint, string Account, Func<string> AccountKey);
 
     internal static string PackageVersion { get; } =

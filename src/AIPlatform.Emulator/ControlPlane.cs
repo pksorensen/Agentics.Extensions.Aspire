@@ -189,18 +189,30 @@ internal static class ControlPlane
             ["members"] = new JsonArray(p.Members.OrderBy(m => m.Value == "owner" ? 0 : 1).ThenBy(m => m.Key, StringComparer.Ordinal)
                 .Select(m => (JsonNode)new JsonObject { ["username"] = m.Key, ["membership"] = m.Value }).ToArray()),
             ["apps"] = new JsonArray(store.Doc.Apps.Where(a => a.Project == p.Id).Select(a => a.Id).Order(StringComparer.Ordinal).Select(a => (JsonNode)a).ToArray()),
+        }.WithProjectExtensions(config, p);
+    }
+
+    /// <summary>§5.3 vendor member on project reads: <c>extensions["agentics.project"]</c> (P§4.6). Only
+    /// written when a feature that fills it is wired, so a plain platform's projects are unchanged.</summary>
+    private static JsonObject WithProjectExtensions(this JsonObject body, EmulatorConfig config, ProjectRecord p)
+    {
+        if (!config.Git.Enabled) return body;
+        body["extensions"] = new JsonObject
+        {
+            ["agentics.project"] = new JsonObject { ["repo"] = GitEndpoints.RepoMember(config, p) },
         };
+        return body;
     }
 
     private static IResult ListProjects(HttpContext context)
     {
         var (caller, error) = Authenticate(context);
         if (caller is null) return error!;
-        var (_, store) = Services(context);
+        var (config, store) = Services(context);
         var list = new JsonArray();
         lock (store.Gate)
             foreach (var p in store.Doc.Projects.Where(p => Membership(p, caller) is not null).OrderBy(p => p.Id, StringComparer.Ordinal))
-                list.Add(new JsonObject { ["id"] = p.Id, ["displayName"] = p.DisplayName, ["tier"] = p.Tier });
+                list.Add(new JsonObject { ["id"] = p.Id, ["displayName"] = p.DisplayName, ["tier"] = p.Tier }.WithProjectExtensions(config, p));
         return Json(new JsonObject { ["projects"] = list });
     }
 
@@ -238,10 +250,18 @@ internal static class ControlPlane
                 Id = id!, DisplayName = displayName!, Tier = tier, CreatedAt = DateTimeOffset.UtcNow,
                 Members = new(StringComparer.OrdinalIgnoreCase) { [caller.Username] = "owner" },
             };
+            // P§4.2: every created project gets a repo when git is wired; pending until the host made it.
+            if (config.Git.Enabled) project.Repo = new RepoRecord { State = "pending", UpdatedAt = DateTimeOffset.UtcNow };
             store.Doc.Projects.Add(project);
             store.Save();
+        }
+        // Best effort, outside the lock: a git host that is down leaves the repo pending for the reconcile loop.
+        if (config.Git.Enabled)
+            await context.RequestServices.GetRequiredService<GitHost>().ProvisionAsync(id!, context.RequestAborted);
+        lock (store.Gate)
+        {
             context.Response.Headers.Location = $"/api/v1/projects/{id}";
-            return Json(RenderProject(config, store, project), 201);
+            return Json(RenderProject(config, store, store.Project(id!)!), 201);
         }
     }
 

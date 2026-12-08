@@ -33,6 +33,15 @@ internal static class Discovery
         var extensionEndpoints = new JsonArray();
         if (c.DemoApproval) { extensionEndpoints.Add("demo/device/approve"); extensionEndpoints.Add("demo/users"); }
         extensionEndpoints.Add("portal/summary");
+        if (c.Git.Enabled) { extensionEndpoints.Add("projects/{p}/git"); extensionEndpoints.Add("git/{p}.git"); }
+
+        var agentics = new JsonObject
+        {
+            ["prefix"] = "/x/agentics",
+            ["endpoints"] = extensionEndpoints,
+            ["demo"] = c.DemoApproval,
+        };
+        if (c.Git.Enabled) agentics["git"] = new JsonObject { ["branch"] = c.Git.Branch };
 
         return new JsonObject
         {
@@ -75,15 +84,7 @@ internal static class Discovery
                 ["servedGeographyHeader"] = DataPlane.GeographyHeader,
             },
             ["callerContext"] = new JsonObject { ["headerPrefix"] = DataPlane.ContextPrefix },
-            ["extensions"] = new JsonObject
-            {
-                ["agentics"] = new JsonObject
-                {
-                    ["prefix"] = "/x/agentics",
-                    ["endpoints"] = extensionEndpoints,
-                    ["demo"] = c.DemoApproval,
-                },
-            },
+            ["extensions"] = new JsonObject { ["agentics"] = agentics },
         };
     }
 

@@ -30,6 +30,16 @@ builder.Services.AddHttpClient(UpstreamMirror.ClientName, c => c.Timeout = Timeo
         AutomaticDecompression = System.Net.DecompressionMethods.None,
     });
 
+builder.Services.AddSingleton<GitHost>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<GitHost>());
+// Git smart HTTP streams packs both ways: no timeout, no decompression, never follow a redirect.
+builder.Services.AddHttpClient(GitHost.ClientName, c => c.Timeout = Timeout.InfiniteTimeSpan)
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+    {
+        AllowAutoRedirect = false,
+        AutomaticDecompression = System.Net.DecompressionMethods.None,
+    });
+
 var app = builder.Build();
 
 var config = app.Services.GetRequiredService<EmulatorConfig>();
@@ -39,7 +49,7 @@ app.Logger.LogInformation("ai-platform/1 emulator '{Name}' at {Url}, data in {Da
 
 app.UseMiddleware<Cors>();
 
-app.MapGet("/healthz", async (UpstreamMirror mirror, IHttpClientFactory http, PlatformStore store) =>
+app.MapGet("/healthz", async (UpstreamMirror mirror, IHttpClientFactory http, PlatformStore store, GitHost git) =>
 {
     var foundry = false;
     if (config.Upstreams.FirstOrDefault() is { BaseUrl.Length: > 0 } upstream)
@@ -52,13 +62,16 @@ app.MapGet("/healthz", async (UpstreamMirror mirror, IHttpClientFactory http, Pl
         }
         catch (Exception e) when (e is HttpRequestException or OperationCanceledException) { }
     }
-    return Results.Json(new JsonObject
+    var body = new JsonObject
     {
         ["status"] = "ok",
         ["foundry"] = foundry,
         ["keysMirrored"] = mirror.KeysMirrored,
         ["lastMirrorUtc"] = Time.Iso(mirror.LastMirrorUtc),
-    });
+    };
+    // Only when git is wired; the platform itself is healthy without it (repos then stay pending).
+    if (config.Git.Enabled) body["git"] = await git.HealthyAsync(CancellationToken.None);
+    return Results.Json(body);
 });
 
 Discovery.Map(app);

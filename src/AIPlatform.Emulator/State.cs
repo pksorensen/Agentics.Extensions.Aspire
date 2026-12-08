@@ -14,6 +14,17 @@ public sealed class ProjectRecord
     public Dictionary<string, string> Members { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, JsonNode?> RoleMapping { get; set; } = [];
     public DateTimeOffset CreatedAt { get; set; }
+    /// <summary>The project's repo on the git host; null when the project has none.</summary>
+    public RepoRecord? Repo { get; set; }
+}
+
+/// <summary>A project's repo. <see cref="Token"/> is the git host's per-repo token: platform state only.</summary>
+public sealed class RepoRecord
+{
+    /// <summary><c>ready</c> or <c>pending</c> (the git host was down or refused; the reconcile loop retries).</summary>
+    public string State { get; set; } = "pending";
+    public string? Token { get; set; }
+    public DateTimeOffset UpdatedAt { get; set; }
 }
 
 public sealed class AppRecord

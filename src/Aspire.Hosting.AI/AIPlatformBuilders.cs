@@ -163,6 +163,10 @@ public sealed class AISeedProjectBuilder
     internal List<string> Members { get; } = [];
     internal Dictionary<string, string> RoleMappings { get; } = new(StringComparer.Ordinal);
     internal List<AIPlatformSeedApp> Apps { get; } = [];
+    internal bool WantsRepo { get; private set; }
+
+    /// <summary>Give the seeded project a git repo too (needs <c>WithGit</c>). Seeded projects have none by default.</summary>
+    public AISeedProjectBuilder Repo(bool repo = true) { WantsRepo = repo; return this; }
 
     public AISeedProjectBuilder Tier(string tier) { ArgumentException.ThrowIfNullOrWhiteSpace(tier); TierName = tier; return this; }
 

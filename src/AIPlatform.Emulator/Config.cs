@@ -44,6 +44,10 @@ public sealed class EmulatorConfig
     /// built-in picker), contracts C§3.4. Null keeps the neutral look.</summary>
     public PageBrandingConfig? Branding { get; set; }
 
+    /// <summary>The git host behind <c>/x/agentics/git</c> (port contract P§4.1-P§4.2). Filled from the
+    /// <c>AIPLATFORM_GIT_*</c> environment variables, which win over the document. Disabled when no URL.</summary>
+    public GitConfig Git { get; set; } = new();
+
     internal static readonly JsonSerializerOptions ReadOptions = new(JsonSerializerDefaults.Web)
     {
         ReadCommentHandling = JsonCommentHandling.Skip,
@@ -90,6 +94,7 @@ public sealed class EmulatorConfig
         AllowedOrigins = AllowedOrigins.Select(Origin.Canonical).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         if (MirrorIntervalSeconds <= 0) MirrorIntervalSeconds = 10;
         DataBoundaryMax ??= ["EU", "global"];
+        Git.Normalise(configuration, Platform.Name);
     }
 
     public bool Brokered => SignIn is not null;
@@ -198,6 +203,46 @@ public sealed class PageBrandingConfig
         value is not null && SafeImage.IsMatch(value) ? value : null;
 }
 
+/// <summary>
+/// pks-agent-git (or anything with its <c>/_mgmt</c> API and smart HTTP) that holds one repo per
+/// project. The admin token and every repo token stay inside the platform: never in a response, a log
+/// line or the upstream key mirror.
+/// </summary>
+public sealed class GitConfig
+{
+    public const string UrlKey = "AIPLATFORM_GIT_URL";
+    public const string AdminTokenKey = "AIPLATFORM_GIT_ADMIN_TOKEN";
+    public const string OwnerKey = "AIPLATFORM_GIT_OWNER";
+    public const string ReaderKey = "AIPLATFORM_GIT_READER";
+
+    /// <summary>Where the platform reaches the git host, e.g. <c>http://localhost:5991</c>.</summary>
+    public string? Url { get; set; }
+    public string? AdminToken { get; set; }
+    /// <summary>The git host's owner segment every project repo lives under.</summary>
+    public string? Owner { get; set; }
+    /// <summary>R: the read-only secret (<c>aipgr_…</c>) that may fetch any project's repo, and nothing else.</summary>
+    public string? Reader { get; set; }
+    /// <summary>The branch clients are told to push. The git host itself accepts any.</summary>
+    public string Branch { get; set; } = "main";
+    /// <summary>How often projects whose repo could not be created are retried.</summary>
+    public int ReconcileSeconds { get; set; } = 10;
+
+    public bool Enabled => !string.IsNullOrWhiteSpace(Url);
+
+    internal void Normalise(IConfiguration configuration, string platformName)
+    {
+        if (configuration[UrlKey] is { Length: > 0 } url) Url = url;
+        if (configuration[AdminTokenKey] is { Length: > 0 } admin) AdminToken = admin;
+        if (configuration[OwnerKey] is { Length: > 0 } owner) Owner = owner;
+        if (configuration[ReaderKey] is { Length: > 0 } reader) Reader = reader;
+        Url = string.IsNullOrWhiteSpace(Url) ? null : Url.Trim().TrimEnd('/');
+        Reader = string.IsNullOrWhiteSpace(Reader) ? null : Reader.Trim();
+        if (string.IsNullOrWhiteSpace(Owner)) Owner = Ids.Slug(platformName) ?? "ai-platform";
+        if (string.IsNullOrWhiteSpace(Branch)) Branch = "main";
+        if (ReconcileSeconds <= 0) ReconcileSeconds = 10;
+    }
+}
+
 public sealed class PlatformInfo
 {
     public string Name { get; set; } = "AI Platform";
@@ -271,6 +316,8 @@ public sealed class SeedProjectConfig
     public List<string> Members { get; set; } = [];
     public Dictionary<string, JsonNode?>? RoleMapping { get; set; }
     public List<SeedAppConfig>? Apps { get; set; }
+    /// <summary>Opt in to a git repo for this seeded project (port contract P§8.2). Default: none.</summary>
+    public bool Repo { get; set; }
 }
 
 public sealed class SeedAppConfig
