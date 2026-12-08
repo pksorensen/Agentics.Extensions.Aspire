@@ -9,6 +9,7 @@
     <PackageReference Include="Aspire.Hosting.Dotnet" Version="17.0.1" />
     <ProjectReference Include="../Aspire.Hosting.Foundry/Aspire.Hosting.Foundry.csproj" />
     <ProjectReference Include="../Aspire.Hosting.MicrosoftTenant/Aspire.Hosting.MicrosoftTenant.csproj" />
+    <ProjectReference Include="../Aspire.Hosting.Git/Aspire.Hosting.Git.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Aspire.Hosting.AI.Tests" />

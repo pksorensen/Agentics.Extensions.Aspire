@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Shared metadata (TFM, versioning, packaging) lives in ../Directory.Build.props. -->
+  <PropertyGroup>
+    <PackageId>Agentics.Extensions.Aspire.Git</PackageId>
+    <Description>Aspire hosting for a git host: AddGitHost(...).GitHub(owner) or .AzureDevOps(organization, project) is the real provider an AppHost deploys against, and .RunAsEmulator() runs a local pks-agent-git server in its place under aspire start. Apps get the repository base, API and credentials with WithReference(git).</Description>
+    <PackageTags>$(PackageTags);git;github;azure-devops;emulator</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Aspire.Hosting" Version="17.0.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Aspire.Hosting.AI" />
+    <InternalsVisibleTo Include="Aspire.Hosting.AI.Tests" />
+  </ItemGroup>
+
+</Project>

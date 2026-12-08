@@ -77,10 +77,16 @@ public sealed class AIGatewayResource : Resource
     /// <summary>project → DEMO/PROD addresses from <c>WithPipeline</c>.</summary>
     internal Dictionary<string, AIPipelineBuilder> Pipelines { get; } = new(StringComparer.Ordinal);
 
-    /// <summary>The git host added by <c>WithGit</c>, and the two secrets the platform shares with it and its readers.</summary>
-    internal sealed record GitHost(ContainerResource Container, string Owner, ParameterResource AdminToken, ParameterResource Reader,
-        ParameterResource HookSecret)
+    /// <summary>The git host bound by <c>WithGit</c>, and the two secrets the platform shares with its readers and the git host.</summary>
+    internal sealed record GitHost(GitHostResource Host, ParameterResource Reader, ParameterResource HookSecret)
     {
+        /// <summary>The pks-agent-git container; null under a real provider.</summary>
+        public ContainerResource? Container => Host.Emulator?.Container;
+        public string Owner => Host.Owner!;
+        public ParameterResource? AdminToken => Host.Emulator?.AdminToken;
+        /// <summary>True when clients go through the platform's proxy (an emulated host).</summary>
+        public bool Proxied => Host.IsEmulated;
+
         /// <summary>R: <c>aipgr_</c> + the generated reader secret (port contract P§2).</summary>
         public ReferenceExpression ReaderValue => ReferenceExpression.Create($"aipgr_{Reader}");
     }
