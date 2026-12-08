@@ -9,8 +9,32 @@ export type Theme = {
   colors?: Record<string, string>;
   font?: { ui?: string; code?: string };
   shape?: { radius?: string };
+  /** The wordmark as an image for the sidebar, on colors.primaryDark (a path in the theme file, a data URI here). */
+  wordmarkSvg?: string;
   /** Example name shown in "Start a project" (the id placeholder is made from it). */
   newProject?: { placeholder?: string };
+  /** The signed-out front page. */
+  hero?: Hero;
+};
+
+/**
+ * The signed-out front page. Text may use {product}, {platform} and {wordmark}; a line break in
+ * the headline is kept. The background is an image when one is set, else the generated pattern.
+ */
+export type Hero = {
+  eyebrow?: string;
+  headline?: string;
+  lead?: string;
+  button?: string;
+  note?: string;
+  /** An image covering the page, anchored right (a path in the theme file, a data URI here). */
+  background?: string;
+  /** The generated background when there is no image: "currents" or "none". */
+  pattern?: string;
+  /** The wordmark on the hero, when it needs another colour than the sidebar's. */
+  wordmarkSvg?: string;
+  /** background, text, muted, eyebrow, button, onButton, buttonHover, line, lineAccent. */
+  colors?: Record<string, string>;
 };
 
 export type RuntimeConfig = { platformUrl: string; project: string; app: string; clientId: string; theme: Theme };

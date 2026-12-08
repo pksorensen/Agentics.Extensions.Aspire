@@ -30,14 +30,50 @@ function merge(base: Json, over: Json): Json {
   return out;
 }
 
+// Images a theme may name, by path relative to its own file. The browser cannot read those paths,
+// so they travel inlined in /config.json as data URIs. Only these keys are ever read from disk.
+const IMAGE_TYPES: Record<string, string> = { svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' };
+const MAX_IMAGE_BYTES = 512 * 1024;
+
+function inline(path: unknown, dir: string, what: string): string | undefined {
+  if (typeof path !== 'string' || !path) return undefined;
+  if (path.startsWith('data:image/')) return path;
+  const type = IMAGE_TYPES[path.split('.').pop()?.toLowerCase() ?? ''];
+  if (!type) {
+    console.warn(`Theme ${what} ${path}: use .svg, .png, .jpg or .webp.`);
+    return undefined;
+  }
+  try {
+    const bytes = readFileSync(resolve(dir, path));
+    if (bytes.length > MAX_IMAGE_BYTES) throw new Error(`${bytes.length} bytes, more than ${MAX_IMAGE_BYTES}`);
+    return `data:${type};base64,${bytes.toString('base64')}`;
+  } catch (error) {
+    console.warn(`Theme ${what} ${path} could not be read: ${(error as Error).message}`);
+    return undefined;
+  }
+}
+
+/** One theme file, its image paths resolved against the file's own folder. */
+function readTheme(file: string): Json {
+  const t = JSON.parse(readFileSync(file, 'utf8')) as Json;
+  const dir = dirname(resolve(file));
+  if ('wordmarkSvg' in t) t.wordmarkSvg = inline(t.wordmarkSvg, dir, 'wordmarkSvg');
+  const hero = t.hero && typeof t.hero === 'object' ? ({ ...(t.hero as Json) }) : undefined;
+  if (hero) {
+    for (const key of ['background', 'wordmarkSvg']) if (key in hero) hero[key] = inline(hero[key], dir, `hero.${key}`);
+    t.hero = hero;
+  }
+  return t;
+}
+
 // The neutral theme, overlaid with HOME_PORTAL_THEME_FILE when it is set. Read per request, so a
 // theme edit shows on the next reload.
 function theme(): Json {
-  const base = JSON.parse(readFileSync(resolve(here, 'theme.default.json'), 'utf8')) as Json;
+  const base = readTheme(resolve(here, 'theme.default.json'));
   const file = env.HOME_PORTAL_THEME_FILE;
   if (!file) return base;
   try {
-    return merge(base, JSON.parse(readFileSync(file, 'utf8')) as Json);
+    return merge(base, readTheme(file));
   } catch (error) {
     console.warn(`HOME_PORTAL_THEME_FILE ${file} could not be read: ${(error as Error).message}`);
     return base;

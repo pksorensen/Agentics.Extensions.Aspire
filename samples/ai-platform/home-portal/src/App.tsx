@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { api, SIGNED_OUT, setBoot, type Me } from './api';
-import { completeSignIn, isSignedIn, signOut, startSignIn } from './auth';
+import { completeSignIn, isSignedIn, signOut } from './auth';
 import { boot as runBoot, type Boot } from './config';
 import { useRoute, type Route } from './router';
 import { Avatar, FictionalMarker, Problem } from './ui';
@@ -9,6 +9,7 @@ import { Access } from './pages/Access';
 import { Projects, ProjectPage } from './pages/Projects';
 import { UsagePage } from './pages/Usage';
 import { NewProject } from './pages/NewProject';
+import { SignIn } from './pages/SignIn';
 
 type State =
   | { s: 'loading' }
@@ -69,19 +70,7 @@ export function App() {
     );
   const theme = state.boot.config.theme;
   const marker = markerText(theme.marker);
-  if (state.s === 'signed-out')
-    return (
-      <Gate title={`Sign in to ${theme.product ?? 'Home'}`} marker={marker} wordmark={theme.wordmark}>
-        <p className="lead">
-          {theme.product ?? 'Home'} shows your access on <strong>{state.boot.discovery.platform.name}</strong>, your projects and your token
-          usage, and lets you start a project.
-        </p>
-        {state.note && <p className="note">{state.note}</p>}
-        <button type="button" className="button primary" data-action="sign-in" onClick={() => void startSignIn(state.boot)}>
-          Sign in
-        </button>
-      </Gate>
-    );
+  if (state.s === 'signed-out') return <SignIn boot={state.boot} note={state.note} marker={marker} />;
   return (
     <Shell
       boot={state.boot}
@@ -100,11 +89,10 @@ function markerText(text: string | undefined): string {
   return /fictional demo/i.test(text) ? text : `Fictional demo · ${text}`;
 }
 
-function Gate({ title, marker, wordmark, children }: { title: string; marker: string; wordmark?: string; children: ReactNode }) {
+function Gate({ title, marker, children }: { title: string; marker: string; children: ReactNode }) {
   return (
     <div className="gate">
       <div className="gate-card">
-        {wordmark && <span className="wordmark-name">{wordmark}</span>}
         <h1 className="display">{title}</h1>
         {children}
       </div>
@@ -154,7 +142,11 @@ function Shell({ boot, me, marker, onSignOut }: { boot: Boot; me: Me; marker: st
     <div className="shell">
       <aside className="sidebar" aria-label="Main">
         <a href="#/" className="wordmark" aria-label={product}>
-          <span className="wordmark-name">{theme.wordmark ?? platform.name}</span>
+          {theme.wordmarkSvg ? (
+            <img className="wordmark-image" src={theme.wordmarkSvg} alt={theme.wordmark ?? platform.name} />
+          ) : (
+            <span className="wordmark-name">{theme.wordmark ?? platform.name}</span>
+          )}
           <span className="wordmark-sub">{product}</span>
         </a>
         <nav className="sidebar-nav">

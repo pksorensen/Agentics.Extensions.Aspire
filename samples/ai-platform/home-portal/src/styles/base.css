@@ -118,6 +118,14 @@ p {
   letter-spacing: 0.02em;
 }
 
+.wordmark-image {
+  display: block;
+  height: 26px;
+  width: auto;
+  max-width: 100%;
+  margin-bottom: 0.2rem;
+}
+
 .wordmark-sub {
   font-size: 0.85rem;
   opacity: 0.8;

@@ -27,5 +27,24 @@
   },
   "newProject": {
     "placeholder": "Kundeservice"
+  },
+  "hero": {
+    "eyebrow": "{platform}",
+    "headline": "{wordmark} {product}:\nyour AI workspace",
+    "lead": "Your access, your projects and your token usage in one place. A new project is a minute away.",
+    "button": "Sign in with your {wordmark} account",
+    "note": "Your keys, projects and token usage are tied to your account on {platform}.",
+    "pattern": "currents",
+    "colors": {
+      "background": "#0f3a31",
+      "text": "#f3f6f1",
+      "muted": "#b9cbc2",
+      "eyebrow": "#e2bd73",
+      "button": "#e2bd73",
+      "onButton": "#10261f",
+      "buttonHover": "#efcf8f",
+      "line": "#4f8f7a",
+      "lineAccent": "#e2bd73"
+    }
   }
 }

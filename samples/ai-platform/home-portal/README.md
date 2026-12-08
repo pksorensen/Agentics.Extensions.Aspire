@@ -72,6 +72,45 @@ another JSON file to re-theme the portal; it is laid over the default, so it may
 `shape.radius` `--radius`. The marker is always shown; a marker that does not say "Fictional demo"
 gets it in front.
 
+### The signed-out front page
+
+A signed-out person sees a full-bleed front page: wordmark, eyebrow, headline, lead, one sign-in
+button and a note, with the marker in the footer. All of it comes from the theme's `hero` block:
+
+```json
+{
+  "wordmarkSvg": "wordmark-light.svg",
+  "hero": {
+    "eyebrow": "{platform}",
+    "headline": "{wordmark} {product}:\nyour AI workspace",
+    "lead": "Your access, your projects and your token usage in one place.",
+    "button": "Sign in with your {wordmark} account",
+    "note": "Your keys, projects and token usage are tied to your account on {platform}.",
+    "background": "hero.svg",
+    "pattern": "currents",
+    "wordmarkSvg": "wordmark-light.svg",
+    "colors": {
+      "background": "#0f3a31", "text": "#f3f6f1", "muted": "#b9cbc2", "eyebrow": "#e2bd73",
+      "button": "#e2bd73", "onButton": "#10261f", "buttonHover": "#efcf8f",
+      "line": "#4f8f7a", "lineAccent": "#e2bd73"
+    }
+  }
+}
+```
+
+- Text may use `{product}`, `{platform}` (the name in discovery) and `{wordmark}`; a `\n` in the
+  headline is a line break.
+- `background` is an image (`.svg`, `.png`, `.jpg`, `.webp`, up to 512 KB) that covers the page,
+  anchored right; the left of the page is shaded with `colors.background`, so draw the image to
+  fade into that colour. Without an image the portal draws its own line field (`pattern:
+  "currents"`) in `colors.line` and `colors.lineAccent`; `"none"` leaves the colour plain.
+- `wordmarkSvg` at the top level is the wordmark on the sidebar (on `colors.primaryDark`);
+  `hero.wordmarkSvg` overrides it on the front page. Without either, the wordmark is text.
+- Image paths are relative to the theme file. The dev server inlines them into `/config.json`
+  as data URIs; nothing else is read from disk.
+
+The neutral default is a deep green page with the generated line field.
+
 ## Checks
 
 ```bash

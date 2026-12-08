@@ -1,0 +1,194 @@
+/* The signed-out front page (pages/SignIn.tsx). Its colours are --hero-* variables, set from the
+   theme's hero.colors; the fallbacks below derive them from the ordinary tokens. */
+.signin {
+  --hero-bg: var(--color-primary-dark);
+  --hero-text: var(--color-on-primary);
+  --hero-muted: color-mix(in srgb, var(--hero-text) 72%, transparent);
+  --hero-eyebrow: color-mix(in srgb, var(--hero-text) 82%, transparent);
+  --hero-button: var(--color-on-primary);
+  --hero-on-button: var(--color-primary-dark);
+  --hero-button-hover: color-mix(in srgb, var(--hero-button) 86%, var(--hero-bg));
+  --hero-line: color-mix(in srgb, var(--hero-text) 32%, transparent);
+  --hero-line-accent: var(--color-accent);
+
+  position: relative;
+  min-height: 100vh;
+  display: flex;
+  overflow: hidden;
+  isolation: isolate;
+  background: var(--hero-bg);
+  color: var(--hero-text);
+}
+
+.signin-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: -1;
+  object-fit: cover;
+  object-position: right center;
+}
+
+.signin-panel {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 40px;
+  width: min(780px, 100%);
+  min-height: 100vh;
+  padding: 44px clamp(28px, 7vw, 104px);
+  background: linear-gradient(90deg, var(--hero-bg) 58%, color-mix(in srgb, var(--hero-bg) 0%, transparent));
+}
+
+.signin-brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.signin-wordmark {
+  display: block;
+  height: 30px;
+  width: auto;
+}
+
+.signin-wordmark-text {
+  font-size: 1.35rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.signin-product {
+  padding-left: 14px;
+  border-left: 1px solid color-mix(in srgb, var(--hero-text) 30%, transparent);
+  font-size: 0.95rem;
+  color: var(--hero-muted);
+}
+
+.signin-body {
+  max-width: 580px;
+}
+
+.signin-eyebrow {
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--hero-eyebrow);
+  margin-bottom: 1.1rem;
+}
+
+.signin-display {
+  font-size: clamp(2.4rem, 4.6vw, 3.9rem);
+  line-height: 1.03;
+  font-weight: 300;
+  letter-spacing: -0.03em;
+  text-wrap: balance;
+}
+
+.signin-lead {
+  margin-top: 1.4rem;
+  max-width: 34em;
+  font-size: 1.15rem;
+  font-weight: 300;
+  line-height: 1.5;
+  color: var(--hero-muted);
+  text-wrap: balance;
+}
+
+.signin-button {
+  margin-top: 2.2rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.85rem 1.5rem;
+  font: inherit;
+  font-size: 1rem;
+  font-weight: 600;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--hero-button);
+  color: var(--hero-on-button);
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.signin-button::after {
+  content: '→';
+  transition: transform 0.15s ease;
+}
+
+.signin-button:hover {
+  background: var(--hero-button-hover);
+}
+
+.signin-button:hover::after {
+  transform: translateX(3px);
+}
+
+.signin-button:focus-visible {
+  outline: 2px solid var(--hero-text);
+  outline-offset: 3px;
+}
+
+.signin-note {
+  margin-top: 1.4rem;
+  max-width: 46ch;
+  font-size: 0.82rem;
+  color: var(--hero-muted);
+  opacity: 0.85;
+}
+
+.signin-problem {
+  margin-top: 1.6rem;
+  padding: 0.85rem 1rem;
+  border: 1px solid color-mix(in srgb, var(--hero-text) 35%, transparent);
+  border-radius: var(--radius);
+  font-size: 0.92rem;
+}
+
+.signin-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  align-items: center;
+  font-size: 0.8rem;
+  color: var(--hero-muted);
+}
+
+.signin .fictional {
+  color: var(--hero-text);
+}
+
+.currents-line {
+  fill: none;
+  stroke: var(--hero-line);
+  stroke-width: 0.9;
+  opacity: 0;
+  animation: currents-in 1.2s ease-out forwards;
+}
+
+.currents-accent {
+  stroke: var(--hero-line-accent);
+  stroke-width: 1.4;
+}
+
+@keyframes currents-in {
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .currents-line {
+    animation: none;
+    opacity: 1;
+  }
+}
+
+@media (max-width: 720px) {
+  .signin-panel {
+    background: color-mix(in srgb, var(--hero-bg) 88%, transparent);
+  }
+}
