@@ -25,6 +25,7 @@ used across the Agentics platform, published to NuGet so any AppHost can consume
 | [`Agentics.Extensions.Aspire.FordConnect`](src/Aspire.Hosting.FordConnect/) | An emulated FordConnect 2.0 — the account-link door, the B2C token endpoint and the Query API — with Ford's measured rate limit, twenty-minute access tokens, and a browser portal for driving the car. |
 | [`Agentics.Extensions.Aspire.Foundry`](src/Aspire.Hosting.Foundry/) | An emulated Azure AI Foundry / Azure OpenAI — `/openai/v1/responses` (streaming SSE), chat completions in v1 and dated form, scripted playback so a coding agent such as Codex gets a deterministic sequence of replies and tool calls, a per-customer usage log, and `Microsoft.CognitiveServices` + `Microsoft.Insights` metrics over ARM. Accepts api-keys, gateway subscription keys and the tenant emulator's Entra tokens. |
 | [`Agentics.Extensions.Aspire.AI`](src/Aspire.Hosting.AI/) | An AI platform speaking ai-platform/1 (Draft 1), run locally as an emulator in front of Foundry, and `WithAIPlatform(...)`: an app registers itself in a project with the developer's `pks ai login`, gets a key, and receives `AI_*`/`OPENAI_*` variables. The app waits, showing `Login required`, until someone has signed in. |
+| [`Agentics.Extensions.Aspire.Git`](src/Aspire.Hosting.Git/) | `AddGitHost` — a git host that is GitHub (`.GitHub(owner)`, token or GitHub App as parameters) or Azure DevOps when deployed, and a local pks-agent-git server under `aspire start` (`.RunAsEmulator()`). `WithReference(git)` hands an app the repository base, API and credential; the AI platform binds to it with `ai.WithGit(git)`. |
 | [`Agentics.Extensions.Aspire.Stripe`](src/Aspire.Hosting.Stripe/) | `AddStripeListen` — the Stripe CLI as Aspire-managed webhook listeners, standard **and** Connect, installing the CLI itself when it is missing instead of failing with `executable file not found in $PATH`. |
 | [`Agentics.Extensions.Aspire.UserData`](src/Aspire.Hosting.UserData/) | `WithUserData` — points a file-backed app at its data directory and adds a dashboard command that pulls a redacted copy of production down over SSH, so debugging against real data does not mean carrying real credentials. `aspire start -- --sync-prod` fetches before anything starts, so a release can be rehearsed against production's data at boot. |
 | [`Agentics.Extensions.Aspire.Declare`](src/Aspire.Hosting.Agentics.Declare/) | `AddAgenticsDeclare` / `AddAgenticsCapability` — the AppHost declares which parameters it needs and what kind of credential would satisfy them, in a dependency-free pipeline step that starts nothing. [`pks aspire run`](https://github.com/pksorensen/pks-cli) reads that and starts the real run with the answers already in the environment, so no endpoint or key is pasted, prompted for, or left in user secrets. |
@@ -54,6 +55,9 @@ dotnet add package Agentics.Extensions.Aspire.AzureResourceManager
 dotnet add package Agentics.Extensions.Aspire.Registry
 dotnet add package Agentics.Extensions.Aspire.FordConnect
 dotnet add package Agentics.Extensions.Aspire.Foundry
+dotnet add package Agentics.Extensions.Aspire.AI
+dotnet add package Agentics.Extensions.Aspire.Git
+dotnet add package Agentics.Extensions.Aspire.TeamsBot
 dotnet add package Agentics.Extensions.Aspire.Stripe
 dotnet add package Agentics.Extensions.Aspire.UserData
 dotnet add package Agentics.Extensions.Aspire.Declare
@@ -65,8 +69,12 @@ dotnet add package Agentics.MitID.Testing
 
 All packages share one version (`version.txt`), bumped by
 [release-please](https://github.com/googleapis/release-please) from Conventional Commits.
-On release, `.github/workflows/release.yml` packs and pushes all packages to nuget.org via
-**NuGet.org Trusted Publishing (OIDC)** — no stored `NUGET_API_KEY`.
+On release, `.github/workflows/release.yml` runs every test suite, packs and pushes all packages to
+nuget.org via **NuGet.org Trusted Publishing (OIDC)** — no stored `NUGET_API_KEY` — and publishes the
+emulator images the packages pull by default, tagged with the same version:
+`ghcr.io/pksorensen/{microsoft-tenant,fordconnect,foundry,ai-platform,teams}-emulator`. The git host
+image (`ghcr.io/pksorensen/agent-git`) has a prepared job that only runs when asked to; until it is
+published, `RunAsEmulator()` on a git host needs a pks-agent-git checkout or an image of your own.
 
 ## License
 

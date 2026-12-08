@@ -22,6 +22,11 @@ on:
       version:
         description: 'Publish a specific version now (skips release-please). e.g. 0.1.0'
         required: false
+      publish_agent_git:
+        description: 'Also publish the pks-agent-git image (ghcr.io/pksorensen/agent-git). Only once its visibility is decided.'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write        # release-please creates release commits/tags
@@ -72,6 +77,14 @@ jobs:
           echo "version=$V" >> "$GITHUB_OUTPUT"
           echo "Publishing version: $V"
 
+      # Nothing is pushed unless every kit test suite passes on the release commit.
+      - name: Test
+        run: |
+          set -euo pipefail
+          for proj in tests/*/*.csproj; do
+            dotnet test "$proj" --configuration Release
+          done
+
       - name: Pack
         run: |
           set -euo pipefail
@@ -87,6 +100,7 @@ jobs:
             src/Aspire.Hosting.AzureResourceManager/Aspire.Hosting.AzureResourceManager.csproj \
             src/Aspire.Hosting.FordConnect/Aspire.Hosting.FordConnect.csproj \
             src/Aspire.Hosting.Foundry/Aspire.Hosting.Foundry.csproj \
+            src/Aspire.Hosting.Git/Aspire.Hosting.Git.csproj \
             src/Aspire.Hosting.AI/Aspire.Hosting.AI.csproj \
             src/Aspire.Hosting.Registry/Aspire.Hosting.Registry.csproj \
             src/Aspire.Hosting.TeamsBot/Aspire.Hosting.TeamsBot.csproj \
@@ -127,7 +141,8 @@ jobs:
             echo "### Agentics.Extensions.Aspire publish"
             echo ""
             echo "- **Version:** ${{ steps.ver.outputs.version }}"
-            echo "- **Packages:** Terminal, QrCode, Testing.Videos, Testkit, NextJs, MicrosoftTenant, MicrosoftGraph, AzureResourceManager, FordConnect, Foundry, AI"
+            echo "- **Packages:**"
+            for package in packages/*.nupkg; do echo "  - $(basename "$package")"; done
           } >> "$GITHUB_STEP_SUMMARY"
 
   publish-tenant-emulator:
@@ -293,3 +308,43 @@ jobs:
           tags: |
             ghcr.io/pksorensen/teams-emulator:${{ steps.ver.outputs.version }}
             ghcr.io/pksorensen/teams-emulator:latest
+
+  # The image Aspire.Hosting.Git's RunAsEmulator() is meant to pull by default
+  # (GitHostExtensions.DefaultImage). GATED: pks-agent-git's visibility is not decided, so this
+  # runs only when a manual dispatch sets publish_agent_git, or the repository variable
+  # PUBLISH_AGENT_GIT is 'true'. The checkout of pksorensen/pks-agent-git needs no token only if
+  # that repo is public; this workflow deliberately has no secret for it. When it is published,
+  # flip GitHostExtensions.DefaultImagePublished in the same release.
+  publish-agent-git:
+    name: Publish pks-agent-git image (gated)
+    needs: [release-please, publish]
+    if: ${{ (needs.release-please.outputs.release_created == 'true' || github.event.inputs.version != '') && (github.event.inputs.publish_agent_git == 'true' || vars.PUBLISH_AGENT_GIT == 'true') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: pksorensen/pks-agent-git
+          ref: main
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Resolve version
+        id: ver
+        run: |
+          V="${{ github.event.inputs.version }}"
+          if [ -z "$V" ]; then V="${{ needs.release-please.outputs.version }}"; fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          push: true
+          tags: |
+            ghcr.io/pksorensen/agent-git:${{ steps.ver.outputs.version }}
+            ghcr.io/pksorensen/agent-git:latest
