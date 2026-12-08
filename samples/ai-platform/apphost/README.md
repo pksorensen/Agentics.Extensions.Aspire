@@ -39,12 +39,12 @@ checkout>` runs a copy from source again.
 
 ### Get `pks ai`
 
-No released `pks` has `pks ai` yet. Until it ships, build it from a
-[pks-cli](https://github.com/pksorensen/pks-cli) checkout that has the `ai` command group (the
-`feat/pks-ai` branch) and use a shell function (about 15 seconds):
+`pks ai` is on pks-cli `main` and ships in the release after 7.24 (until then as a preview package).
+Before that release, build it from a [pks-cli](https://github.com/pksorensen/pks-cli) checkout of
+`main` and use a shell function (about 15 seconds):
 
 ```bash
-# ~/src/pks-cli: a pks-cli checkout of the branch with `pks ai`
+# ~/src/pks-cli: a pks-cli checkout of main
 dotnet build ~/src/pks-cli/src/pks-cli.csproj
 pks() { dotnet run --project ~/src/pks-cli/src/pks-cli.csproj --no-build --no-launch-profile -- "$@"; }
 pks ai --help        # must list login, project, codex; an older pks says "Unknown command 'ai'"
