@@ -107,6 +107,7 @@ p {
 .wordmark:hover {
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   color: var(--color-on-primary);
   text-decoration: none;
   padding: 0.25rem 0.5rem;

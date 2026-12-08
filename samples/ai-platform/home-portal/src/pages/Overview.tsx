@@ -79,7 +79,10 @@ export function Overview({ boot, me }: { boot: Boot; me: Me }) {
   );
 }
 
-/** The portal's own AI: its registration's key stays on the portal's server, behind /ai. */
+const SUGGESTED = 'What can I build on this platform?';
+
+/** The portal's own AI: its registration's key stays on the portal's server, behind /ai. An empty box
+ * asks the suggested question shown as its placeholder. */
 function Ask() {
   const [question, setQuestion] = useState('');
   const [answer, setAnswer] = useState<{ text: string; model?: string } | null>(null);
@@ -87,7 +90,7 @@ function Ask() {
   const [error, setError] = useState<string | null>(null);
 
   const ask = async () => {
-    if (!question.trim()) return;
+    const q = question.trim() || SUGGESTED;
     setBusy(true);
     setError(null);
     setAnswer(null);
@@ -95,7 +98,7 @@ function Ask() {
       const res = await fetch('/ai/chat/completions', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ model: 'chat', messages: [{ role: 'user', content: question }] }),
+        body: JSON.stringify({ model: 'chat', messages: [{ role: 'user', content: q }] }),
       });
       const body = await res.json();
       if (!res.ok) throw new Error(body?.error?.message ?? `HTTP ${res.status}`);
@@ -116,7 +119,7 @@ function Ask() {
           void ask();
         }}
       >
-        <input value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="Ask the platform something" aria-label="Question" />
+        <input value={question} onChange={(e) => setQuestion(e.target.value)} placeholder={SUGGESTED} aria-label="Question" />
         <button type="submit" className="button" disabled={busy}>
           {busy ? 'Asking…' : 'Ask'}
         </button>
@@ -125,7 +128,7 @@ function Ask() {
       {answer && (
         <div className="answer">
           <p>{answer.text}</p>
-          {answer.model && <span className="muted">model {answer.model}</span>}
+          <span className="muted">{answer.model && answer.model !== 'chat' ? `Answered through role chat → ${answer.model}` : 'Answered through role chat'}</span>
         </div>
       )}
     </Card>

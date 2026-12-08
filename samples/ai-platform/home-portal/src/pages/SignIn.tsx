@@ -1,4 +1,4 @@
-import { useMemo, type CSSProperties } from 'react';
+import { useEffect, useMemo, type CSSProperties } from 'react';
 import type { Boot, Hero } from '../config';
 import { startSignIn } from '../auth';
 import { FictionalMarker } from '../ui';
@@ -32,6 +32,10 @@ export function SignIn({ boot, note, marker }: { boot: Boot; note?: string; mark
 
   const style = {} as Record<string, string>;
   for (const [key, value] of Object.entries(hero.colors ?? {})) if (HERO_COLORS[key] && typeof value === 'string') style[HERO_COLORS[key]] = value;
+
+  useEffect(() => {
+    document.title = `${vars.wordmark} ${product}`;
+  }, [vars.wordmark, product]);
 
   const headline = fill(hero.headline || `${product}: your AI workspace`, vars).split('\n');
   const wordmarkImage = hero.wordmarkSvg ?? theme.wordmarkSvg;

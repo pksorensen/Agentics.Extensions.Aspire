@@ -78,6 +78,8 @@ export function App() {
       marker={marker}
       onSignOut={() => {
         signOut();
+        // Back to the front page's address, so a later sign-in does not return to the page left behind.
+        history.replaceState(null, '', '#/');
         setState({ s: 'signed-out', boot: state.boot });
       }}
     />

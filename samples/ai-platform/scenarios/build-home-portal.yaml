@@ -4496,6 +4496,8 @@ steps:
                   marker={marker}
                   onSignOut={() => {
                     signOut();
+                    // Back to the front page's address, so a later sign-in does not return to the page left behind.
+                    history.replaceState(null, '', '#/');
                     setState({ s: 'signed-out', boot: state.boot });
                   }}
                 />
@@ -5643,7 +5645,10 @@ steps:
               );
             }
 
-            /** The portal's own AI: its registration's key stays on the portal's server, behind /ai. */
+            const SUGGESTED = 'What can I build on this platform?';
+
+            /** The portal's own AI: its registration's key stays on the portal's server, behind /ai. An empty box
+             * asks the suggested question shown as its placeholder. */
             function Ask() {
               const [question, setQuestion] = useState('');
               const [answer, setAnswer] = useState<{ text: string; model?: string } | null>(null);
@@ -5651,7 +5656,7 @@ steps:
               const [error, setError] = useState<string | null>(null);
 
               const ask = async () => {
-                if (!question.trim()) return;
+                const q = question.trim() || SUGGESTED;
                 setBusy(true);
                 setError(null);
                 setAnswer(null);
@@ -5659,7 +5664,7 @@ steps:
                   const res = await fetch('/ai/chat/completions', {
                     method: 'POST',
                     headers: { 'content-type': 'application/json' },
-                    body: JSON.stringify({ model: 'chat', messages: [{ role: 'user', content: question }] }),
+                    body: JSON.stringify({ model: 'chat', messages: [{ role: 'user', content: q }] }),
                   });
                   const body = await res.json();
                   if (!res.ok) throw new Error(body?.error?.message ?? `HTTP ${res.status}`);
@@ -5680,7 +5685,7 @@ steps:
                       void ask();
                     }}
                   >
-                    <input value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="Ask the platform something" aria-label="Question" />
+                    <input value={question} onChange={(e) => setQuestion(e.target.value)} placeholder={SUGGESTED} aria-label="Question" />
                     <button type="submit" className="button" disabled={busy}>
                       {busy ? 'Asking…' : 'Ask'}
                     </button>
@@ -5689,7 +5694,7 @@ steps:
                   {answer && (
                     <div className="answer">
                       <p>{answer.text}</p>
-                      {answer.model && <span className="muted">model {answer.model}</span>}
+                      <span className="muted">{answer.model && answer.model !== 'chat' ? `Answered through role chat → ${answer.model}` : 'Answered through role chat'}</span>
                     </div>
                   )}
                 </Card>
@@ -5964,7 +5969,7 @@ steps:
       - writeFile:
           path: src/pages/SignIn.tsx
           content: |
-            import { useMemo, type CSSProperties } from 'react';
+            import { useEffect, useMemo, type CSSProperties } from 'react';
             import type { Boot, Hero } from '../config';
             import { startSignIn } from '../auth';
             import { FictionalMarker } from '../ui';
@@ -5998,6 +6003,10 @@ steps:
 
               const style = {} as Record<string, string>;
               for (const [key, value] of Object.entries(hero.colors ?? {})) if (HERO_COLORS[key] && typeof value === 'string') style[HERO_COLORS[key]] = value;
+
+              useEffect(() => {
+                document.title = `${vars.wordmark} ${product}`;
+              }, [vars.wordmark, product]);
 
               const headline = fill(hero.headline || `${product}: your AI workspace`, vars).split('\n');
               const wordmarkImage = hero.wordmarkSvg ?? theme.wordmarkSvg;
@@ -6401,6 +6410,7 @@ steps:
             .wordmark:hover {
               display: flex;
               flex-direction: column;
+              align-items: flex-start;
               color: var(--color-on-primary);
               text-decoration: none;
               padding: 0.25rem 0.5rem;
