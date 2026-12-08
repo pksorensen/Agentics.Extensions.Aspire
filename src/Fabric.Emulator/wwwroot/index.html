@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fabric emulator</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/home" data-link>
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><rect x="3" y="12" width="4" height="9" rx="1"/><rect x="10" y="7" width="4" height="14" rx="1"/><rect x="17" y="3" width="4" height="18" rx="1"/></svg>
+      <span>Fabric emulator</span>
+    </a>
+    <span class="crumbs" id="crumbs"></span>
+    <span class="spacer"></span>
+    <span class="local-badge" title="Everything here runs on this machine: fictional data, local tokens.">Local emulator</span>
+    <div class="me" id="me"></div>
+  </header>
+  <div class="shell">
+    <nav class="rail" id="rail" aria-label="Workspaces"></nav>
+    <main id="main" tabindex="-1"><p class="muted pad">Loading…</p></main>
+  </div>
+  <dialog id="dialog"></dialog>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
