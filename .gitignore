@@ -19,3 +19,6 @@ packages/
 ## OS
 .DS_Store
 Thumbs.db
+
+## Local scratch (spikes, data)
+.local/
