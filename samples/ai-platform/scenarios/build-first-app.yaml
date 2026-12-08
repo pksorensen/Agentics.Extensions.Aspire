@@ -1,0 +1,63 @@
+# Stub: Codex writes the first app of a project started from the Home portal (project #2).
+# Hand-written and deliberately small. It shows the shape a project's own scenario takes; a real
+# one is generated from the app's files the way home-portal/scripts/gen-scenario.mjs does it.
+#
+# Prompt, run in the new project's folder after `pks ai codex config --project <id>`:
+#   Build the first app for this project: a page that answers questions with the chat role.
+# The trigger refuses any prompt that mentions the Home portal, which has its own scenario.
+name: build-first-app
+description: "Stub for project #2: Codex writes a one-file Node app that answers questions through the platform (role chat)."
+onExhausted: last
+trigger:
+  promptRegex: (?i)^(?!.*\bhome portal\b).*\bbuild\b.*\bfirst app\b
+steps:
+  - reasoning: "The project already has a dev grant with the role chat. The app only needs the platform's OpenAI-compatible endpoint and a key, and WithAIPlatform or `pks ai env` provides both as environment variables."
+    text: "I will write a one-file app: a small Node server with a form that sends the question to the platform with the role chat. First the README."
+    calls:
+      - writeFile:
+          path: README.md
+          content: |
+            # First app
+
+            A one-file Node server that answers questions through the AI platform, with the model role
+            `chat`. It reads the ordinary variables the platform hands out (`OPENAI_BASE_URL`,
+            `OPENAI_API_KEY`, `AI_MODELNAME`), from `WithAIPlatform` in an AppHost or from `pks ai env`.
+
+            ```bash
+            eval "$(pks ai env --project <id> --app <id>)" && node server.mjs
+            ```
+    usage: { inputTokens: 300, outputTokens: 200, cachedTokens: 0 }
+  - text: "Now the server. It never sends the key to the browser; it calls the platform itself."
+    calls:
+      - writeFile:
+          path: server.mjs
+          content: |
+            import http from 'node:http';
+
+            const base = (process.env.OPENAI_BASE_URL ?? '').replace(/\/+$/, '');
+            const key = process.env.OPENAI_API_KEY ?? '';
+            const role = process.env.AI_MODELNAME || 'chat';
+            const port = Number(process.env.PORT || 3000);
+
+            const page = (q = '', a = '') => `<!doctype html><meta charset="utf-8"><title>First app</title>
+            <form method="get"><input name="q" value="${q.replace(/"/g, '&quot;')}" placeholder="Ask something"><button>Ask</button></form>
+            <p>${a.replace(/</g, '&lt;')}</p><p><small>Fictional demo</small></p>`;
+
+            http.createServer(async (req, res) => {
+              const q = new URL(req.url, 'http://x').searchParams.get('q') ?? '';
+              let answer = '';
+              if (q) {
+                const r = await fetch(`${base}/chat/completions`, {
+                  method: 'POST',
+                  headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+                  body: JSON.stringify({ model: role, messages: [{ role: 'user', content: q }] }),
+                });
+                const body = await r.json();
+                answer = body.choices?.[0]?.message?.content ?? body.error?.message ?? `HTTP ${r.status}`;
+              }
+              res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+              res.end(page(q, answer));
+            }).listen(port, () => console.log(`First app on http://localhost:${port}`));
+    usage: { inputTokens: 300, outputTokens: 200, cachedTokens: 0 }
+  - text: "The first app is written. Start it with the project's variables, for example through `pks ai env`, and ask it something."
+    usage: { inputTokens: 300, outputTokens: 200, cachedTokens: 0 }
