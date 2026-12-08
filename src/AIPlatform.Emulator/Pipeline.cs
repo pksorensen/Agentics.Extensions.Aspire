@@ -251,6 +251,9 @@ internal static class PipelineEndpoints
             if ((Ids.IsId(p) ? store.Project(p) : null) is not { } project || ControlPlane.Membership(project, caller) is null)
                 return Problem.NotFound(context, $"No project '{p}'.");
         if (!caller.IsAdmin) return Problem.Scope(context, "ai.admin");
+        bool hasRepo;
+        lock (store.Gate) hasRepo = store.Project(p)?.Repo is not null;
+        if (!hasRepo) return Problem.Of(context, 409, "nothing_to_approve", $"{p} has no repository, so DEMO runs nothing.");
 
         JsonObject? body;
         try { body = await JsonNode.ParseAsync(context.Request.Body, cancellationToken: context.RequestAborted) as JsonObject; }

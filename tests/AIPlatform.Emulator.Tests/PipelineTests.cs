@@ -24,7 +24,7 @@ public sealed class PipelineTests(PlatformFixture fixture)
     {
         var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
         {
-            b.UseSetting("AIP_EMULATOR_JSON", Seed());
+            b.UseSetting("AIP_EMULATOR_JSON", Seed(extraSeedProjects: $$"""[ { "id": "no-repo", "displayName": "No Repo", "owner": "{{Mikkel}}" } ]"""));
             b.UseSetting("AIP_DATA_DIR", NewDataDir());
             b.UseSetting("AIPLATFORM_GIT_URL", "http://git.test");
             b.UseSetting("AIPLATFORM_GIT_ADMIN_TOKEN", FakeGitHost.AdminToken);
@@ -130,6 +130,9 @@ public sealed class PipelineTests(PlatformFixture fixture)
         Assert.Equal(HttpStatusCode.Unauthorized, (await SendAsync(client, HttpMethod.Get, Path())).Status);
         Assert.Equal(HttpStatusCode.Unauthorized, (await SendAsync(client, HttpMethod.Get, Path(), key)).Status);
         var (_, _, _) = await RegisterAsync(client, anders, "parts-lookup", "lookup");
+        var noRepo = await SendAsync(client, HttpMethod.Post, Path("no-repo", "/approve"), anders, new { commit = second });
+        Assert.Equal(HttpStatusCode.Conflict, noRepo.Status); // a seeded project without a repo: DEMO runs nothing
+        Assert.Equal("nothing_to_approve", noRepo.Body!["code"]!.GetValue<string>());
         Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(client, HttpMethod.Get, Path("parts-lookup"), mikkel)).Status);
         var member = await SendAsync(client, HttpMethod.Post, Path(rest: "/approve"), mikkel, new { commit = second });
         Assert.Equal(HttpStatusCode.Forbidden, member.Status);
@@ -159,7 +162,16 @@ public sealed class PipelineTests(PlatformFixture fixture)
         Assert.Equal(["prod", "domain"], pub.Body!.AsObject().Select(kv => kv.Key));
         Assert.Equal(["commit", "message", "approvedBy", "approvedOn"], pub.Body!["prod"]!.AsObject().Select(kv => kv.Key));
         Assert.Equal(second, pub.Body!["prod"]!["commit"]!.GetValue<string>());
-        Assert.False(pub.Response.Headers.Contains("Access-Control-Allow-Origin"));
+        var fromPortal = await SendAsync(client, HttpMethod.Get, Path(rest: ".json"), tweak: r => r.Headers.Add("Origin", PortalOrigin));
+        Assert.False(fromPortal.Response.Headers.Contains("Access-Control-Allow-Origin")); // never CORS: Foundry reads it server-side
+        var preflight = await SendAsync(client, HttpMethod.Options, Path(rest: "/approve"), tweak: r =>
+        {
+            r.Headers.Add("Origin", PortalOrigin);
+            r.Headers.Add("Access-Control-Request-Method", "POST");
+        });
+        Assert.Equal(HttpStatusCode.NoContent, preflight.Status);
+        Assert.Contains("POST", preflight.Response.Headers.GetValues("Access-Control-Allow-Methods").Single());
+        Assert.Equal(PortalOrigin, preflight.Response.Headers.GetValues("Access-Control-Allow-Origin").Single());
         Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(client, HttpMethod.Get, Path("no-such-project", ".json"))).Status);
 
         // A newer push leaves PROD where it is and counts what waits.
