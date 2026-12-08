@@ -73,7 +73,12 @@ function theme(): Json {
   const file = env.HOME_PORTAL_THEME_FILE;
   if (!file) return base;
   try {
-    return merge(base, readTheme(file));
+    const over = readTheme(file);
+    // The default's hero colours belong to the default palette. A theme that brings its own
+    // palette but no hero colours gets hero colours derived from its tokens (signin.css) instead.
+    const overHero = over.hero as Json | undefined;
+    if (!overHero?.colors && base.hero) base.hero = { ...(base.hero as Json), colors: undefined };
+    return merge(base, over);
   } catch (error) {
     console.warn(`HOME_PORTAL_THEME_FILE ${file} could not be read: ${(error as Error).message}`);
     return base;
