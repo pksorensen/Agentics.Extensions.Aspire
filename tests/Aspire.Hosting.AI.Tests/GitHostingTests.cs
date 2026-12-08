@@ -239,6 +239,21 @@ public sealed class GitHostingTests
     }
 
     [Fact]
+    public async Task The_foundry_resource_overload_gets_the_container_git_config_too()
+    {
+        var (builder, ai) = Platform(gitFirst: true);
+        var foundry = builder.AddFoundryEmulator("foundry", o => o.HostPort = 7381)
+            .WithAccount("tangkraft-se", a => a.WithKeys("tangkraft-local-account-key"));
+        ai.WithFoundry(foundry, "tangkraft-se", m => m.Model("chat-eu", "gpt-5.1", "gpt-5.1", ["SE"]));
+        Allocate(ai.Resource.Emulator!, 7300);
+        Allocate(foundry.Resource, 7381);
+        var env = await RunEnvironmentAsync(foundry.Resource);
+        Assert.Equal("2", await ResolveAsync(env["GIT_CONFIG_COUNT"]));
+        Assert.Equal("http.http://host.docker.internal:7300/x/agentics/git/.extraHeader", await ResolveAsync(env["GIT_CONFIG_KEY_0"]));
+        Assert.Equal("url.http://host.docker.internal:7300/x/agentics/git/.insteadOf", await ResolveAsync(env["GIT_CONFIG_KEY_1"]));
+    }
+
+    [Fact]
     public async Task Without_WithGit_the_foundry_upstream_gets_no_git_config()
     {
         var builder = DistributedApplication.CreateBuilder(new DistributedApplicationOptions { DisableDashboard = true });
