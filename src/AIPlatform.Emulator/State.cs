@@ -308,7 +308,8 @@ public sealed class PlatformStore
     {
         if (string.IsNullOrEmpty(record.Id)) record.Id = "act_" + Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant();
         var line = JsonSerializer.Serialize(record, LineJson) + "\n";
-        lock (_gate) File.AppendAllText(ActivityPath, line, Encoding.UTF8);
+        // No BOM: every line of a .jsonl must parse on its own.
+        lock (_gate) File.AppendAllText(ActivityPath, line, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
     }
 
     public List<ActivityRecord> ActivitySnapshot()

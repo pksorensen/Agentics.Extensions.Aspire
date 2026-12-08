@@ -174,6 +174,8 @@ public sealed class PipelineTests(PlatformFixture fixture)
         Assert.Equal(3, Activity(factory, "pipeline.commit").Count); // one per new head, never repeated
         await factory.Services.GetRequiredService<Pipelines>().PollAsync(Ct);
         Assert.Equal(3, Activity(factory, "pipeline.commit").Count);
+        var file = await File.ReadAllBytesAsync(System.IO.Path.Combine(factory.Services.GetRequiredService<PlatformStore>().DataDir, "activity.jsonl"), Ct);
+        Assert.NotEqual(0xEF, file[0]); // no BOM: each line parses on its own
     }
 
     [Fact]
