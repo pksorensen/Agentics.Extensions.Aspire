@@ -17,6 +17,11 @@ public sealed class EmulatorConfig
     public string? DataDir { get; init; }
     /// <summary>The tenant emulator's authority, <c>{url}/{tenantId}</c>. With it, every API call needs a token.</summary>
     public string? Authority { get; init; }
+    /// <summary>
+    /// Where the emulator itself reaches the tenant (keys, code exchange). The same as <see cref="Authority"/>
+    /// unless the emulator runs in a container, where the browser's <c>localhost</c> is not the tenant.
+    /// </summary>
+    public string? BackchannelAuthority { get; init; }
     public SignInConfig? SignIn { get; init; }
     public List<WorkspaceSeed> Workspaces { get; } = [];
 
@@ -41,6 +46,7 @@ public sealed class EmulatorConfig
             PublicUrl = configuration["FABRIC_EMULATOR_PUBLIC_URL"] is { Length: > 0 } pu ? pu.TrimEnd('/') : null,
             DataDir = configuration["FABRIC_EMULATOR_DATA_DIR"] is { Length: > 0 } dd ? dd : null,
             Authority = authority,
+            BackchannelAuthority = configuration["FABRIC_EMULATOR_TENANT_BACKCHANNEL"] is { Length: > 0 } bc ? bc.TrimEnd('/') : authority,
             SignIn = signIn,
         };
 

@@ -61,7 +61,7 @@ public static class Portal
             return Results.Redirect("/signin");
 
         // Redeemed server-side over the backchannel, so the id_token is taken as issued.
-        using var response = await clients.CreateClient(TokenValidator.ClientName).PostAsync($"{signIn.Authority}/oauth2/v2.0/token",
+        using var response = await clients.CreateClient(TokenValidator.ClientName).PostAsync($"{config.BackchannelAuthority}/oauth2/v2.0/token",
             new FormUrlEncodedContent(new Dictionary<string, string>
             {
                 ["grant_type"] = "authorization_code",

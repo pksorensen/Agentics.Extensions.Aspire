@@ -144,6 +144,9 @@ public sealed class HostingTests : IDisposable
         var env = await EnvironmentOf(container);
         Assert.EndsWith("/11111111-2222-4333-8444-555555555555", await ResolveAsync(env["FABRIC_EMULATOR_TENANT_AUTHORITY"]));
         Assert.NotNull(await ResolveAsync(env["FABRIC_EMULATOR_CLIENT_SECRET"]));
+        // In a container the browser's localhost is not the tenant: keys and codes go over Aspire's network.
+        Assert.IsType<ContainerResource>(container);
+        Assert.IsType<ReferenceExpression>(env["FABRIC_EMULATOR_TENANT_BACKCHANNEL"]);
     }
 
     [Fact]

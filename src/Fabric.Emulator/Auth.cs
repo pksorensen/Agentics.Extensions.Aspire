@@ -108,7 +108,7 @@ public sealed class TokenValidator(EmulatorConfig config, IHttpClientFactory cli
         try
         {
             if (_keys.TryGetValue(kid, out key)) return key;
-            var url = $"{config.Authority}/discovery/v2.0/keys";
+            var url = $"{config.BackchannelAuthority}/discovery/v2.0/keys";
             try
             {
                 var jwks = JsonNode.Parse(await clients.CreateClient(ClientName).GetStringAsync(url))!;

@@ -384,6 +384,11 @@ public static class FabricExtensions
             env["FABRIC_EMULATOR_TENANT_AUTHORITY"] = t.PublicUrl is { } pu
                 ? $"{pu.TrimEnd('/')}/{t.TenantId}"
                 : ReferenceExpression.Create($"{tenant.GetEndpoint(MicrosoftTenantResource.HttpEndpointName)}/{t.TenantId}");
+            // The browser follows FABRIC_EMULATOR_TENANT_AUTHORITY; the container fetches keys and redeems codes
+            // over the network Aspire gives it, where the tenant is not localhost.
+            if (emulator.IsContainer)
+                env["FABRIC_EMULATOR_TENANT_BACKCHANNEL"] =
+                    ReferenceExpression.Create($"{tenant.GetEndpoint(MicrosoftTenantResource.HttpEndpointName)}/{t.TenantId}");
             env["FABRIC_EMULATOR_CLIENT_ID"] = emulator.SignInClientId!;
             env["FABRIC_EMULATOR_CLIENT_SECRET"] = emulator.SignInClientSecret!;
         }
