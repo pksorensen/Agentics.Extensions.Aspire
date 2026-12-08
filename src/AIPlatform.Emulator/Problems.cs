@@ -28,6 +28,7 @@ internal static class Problem
         ["commit_not_approved"] = "Commit not approved",
         ["git_unavailable"] = "Git host unavailable",
         ["forbidden"] = "Forbidden",
+        ["upstream_unavailable"] = "Upstream unavailable",
     };
 
     public static IResult Of(HttpContext context, int status, string code, string? detail = null,

@@ -40,6 +40,7 @@ internal static class Discovery
                 extensionEndpoints.Add(e);
             if (c.Git.HookEnabled) extensionEndpoints.Add("hooks/git");
         }
+        if (McpProxy.Describe(c) is not null) extensionEndpoints.Add("mcp");
 
         var agentics = new JsonObject
         {
@@ -54,6 +55,7 @@ internal static class Discovery
                 ["environments"] = new JsonArray("demo", "prod"),
                 ["approval"] = new JsonObject { ["prod"] = "required" },
             };
+        if (McpProxy.Describe(c) is { } mcp) agentics["mcp"] = mcp;
 
         return new JsonObject
         {

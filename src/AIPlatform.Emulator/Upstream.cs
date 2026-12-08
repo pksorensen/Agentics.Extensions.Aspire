@@ -34,7 +34,17 @@ public sealed class UpstreamMirror(EmulatorConfig config, PlatformStore store, I
         var upstream = UpstreamFor(credential);
         if (upstream is null || string.IsNullOrEmpty(upstream.BaseUrl)) return false;
         string label;
-        lock (store.Gate) label = store.Project(credential.Project)?.DisplayName ?? credential.Project;
+        bool hasRepo;
+        lock (store.Gate)
+        {
+            var project = store.Project(credential.Project);
+            label = project?.DisplayName ?? credential.Project;
+            hasRepo = project?.Repo is not null;
+        }
+        // P§4.5: both token-free, both "" without a repo. gitRemote is the Codex-facing remote (the upstream
+        // reaches it through its own GIT_CONFIG rewrite); pipelineUrl uses the address the upstream reaches us at.
+        var git = config.Git.Enabled && hasRepo;
+        var platform = (upstream.PlatformUrl is { Length: > 0 } p ? p : config.PublicUrl!).TrimEnd('/');
         var body = new
         {
             customer = Customer,
@@ -44,7 +54,12 @@ public sealed class UpstreamMirror(EmulatorConfig config, PlatformStore store, I
             userPrincipal = credential.Developer,
             initiative = credential.App,
             key = UpstreamKey(credential.Id),
-            context = new Dictionary<string, string> { ["label"] = label },
+            context = new Dictionary<string, string>
+            {
+                ["label"] = label,
+                ["gitRemote"] = git ? $"{config.PublicUrl}/x/agentics/git/{credential.Project}.git" : "",
+                ["pipelineUrl"] = git ? $"{platform}/x/agentics/projects/{credential.Project}/pipeline.json" : "",
+            },
         };
         using var request = new HttpRequestMessage(HttpMethod.Post, upstream.BaseUrl.TrimEnd('/') + "/_emulator/keys")
         {

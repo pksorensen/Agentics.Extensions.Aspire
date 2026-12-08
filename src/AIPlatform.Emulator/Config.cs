@@ -48,6 +48,14 @@ public sealed class EmulatorConfig
     /// <c>AIPLATFORM_GIT_*</c> environment variables, which win over the document. Disabled when no URL.</summary>
     public GitConfig Git { get; set; } = new();
 
+    /// <summary>The portal MCP server behind <c>/x/agentics/mcp</c> (port contract P§4.4, P§8.2). Served only
+    /// when the first upstream is a Foundry emulator, which is where the server lives.</summary>
+    public McpConfig Mcp { get; set; } = new();
+
+    /// <summary>The upstream that serves MCP: the first one, when it is a Foundry emulator with an address.</summary>
+    public UpstreamConfig? McpUpstream =>
+        Upstreams.FirstOrDefault() is { } u && u.Kind == "foundry-emulator" && !string.IsNullOrWhiteSpace(u.BaseUrl) ? u : null;
+
     internal static readonly JsonSerializerOptions ReadOptions = new(JsonSerializerDefaults.Web)
     {
         ReadCommentHandling = JsonCommentHandling.Skip,
@@ -309,6 +317,36 @@ public sealed class UpstreamConfig
     public string BaseUrl { get; set; } = "";
     public string Account { get; set; } = "";
     public string AccountKey { get; set; } = "";
+
+    /// <summary>Where the upstream reaches this platform (port contract P§4.5): the base of the
+    /// <c>pipelineUrl</c> in the key mirror. Hosting sets it for a Foundry container
+    /// (<c>host.docker.internal</c>); null means <see cref="EmulatorConfig.PublicUrl"/>.</summary>
+    public string? PlatformUrl { get; set; }
+}
+
+/// <summary><c>mcp</c> in the config (P§8.2).</summary>
+public sealed class McpConfig
+{
+    /// <summary>Colours and words for the MCP app cards (<c>ui://home/*</c>). Null leaves them as the upstream serves them.</summary>
+    public McpCardTheme? CardTheme { get; set; }
+}
+
+/// <summary>
+/// The card theme (P§4.4): CSS custom properties for light (<see cref="CssVars"/>) and dark
+/// (<see cref="Dark"/>), the mark's colours, and literal text replacements applied to the card HTML.
+/// </summary>
+public sealed class McpCardTheme
+{
+    public Dictionary<string, string> CssVars { get; set; } = new(StringComparer.Ordinal);
+    public Dictionary<string, string> Dark { get; set; } = new(StringComparer.Ordinal);
+    public McpCardMark? Mark { get; set; }
+    public Dictionary<string, string> Words { get; set; } = new(StringComparer.Ordinal);
+}
+
+public sealed class McpCardMark
+{
+    public string? Bg { get; set; }
+    public string? Fg { get; set; }
 }
 
 public sealed class ModelConfig

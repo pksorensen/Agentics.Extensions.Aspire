@@ -17,7 +17,7 @@ internal static class DataPlane
     private static readonly string[] Reserved = ["project", "app", "stage", "developer"];
     private static readonly string[] KeyHeaders = ["authorization", "x-api-key", "api-key"];
 
-    private static readonly HashSet<string> HopByHop = new(StringComparer.OrdinalIgnoreCase)
+    internal static readonly HashSet<string> HopByHop = new(StringComparer.OrdinalIgnoreCase)
     {
         "Connection", "Keep-Alive", "Proxy-Connection", "Transfer-Encoding", "Upgrade", "TE", "Trailer",
         "Proxy-Authenticate", "Proxy-Authorization", "Host", "Content-Length", "Accept-Encoding",
@@ -31,7 +31,7 @@ internal static class DataPlane
         "Authorization", "x-api-key", "api-key", "Ocp-Apim-Subscription-Key", "anthropic-api-key", "Cookie",
     };
 
-    private static bool UpstreamOnly(string name) =>
+    internal static bool UpstreamOnly(string name) =>
         name.StartsWith("x-foundry-", StringComparison.OrdinalIgnoreCase)
         || name.StartsWith("x-gateway-", StringComparison.OrdinalIgnoreCase)
         || name.StartsWith("x-ms-", StringComparison.OrdinalIgnoreCase)
@@ -80,9 +80,9 @@ internal static class DataPlane
 
     // ---- credential (spec §9.2) ----
 
-    private sealed record Holder(CredentialRecord Credential, RegistrationRecord Registration, ProjectRecord Project);
+    internal sealed record Holder(CredentialRecord Credential, RegistrationRecord Registration, ProjectRecord Project);
 
-    private static Holder? Authenticate(HttpContext context)
+    internal static Holder? Authenticate(HttpContext context)
     {
         string? presented = null;
         var auth = context.Request.Headers.Authorization.ToString();
@@ -106,7 +106,7 @@ internal static class DataPlane
         }
     }
 
-    private static string Name(Holder h) => $"{h.Credential.Project}/{h.Credential.App} ({h.Credential.Stage})";
+    internal static string Name(Holder h) => $"{h.Credential.Project}/{h.Credential.App} ({h.Credential.Stage})";
 
     // ---- GET /openai/v1/models (spec §9.3) ----
 
