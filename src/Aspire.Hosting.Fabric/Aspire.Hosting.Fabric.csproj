@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Shared metadata (TFM, versioning, packaging) lives in ../Directory.Build.props. -->
+  <PropertyGroup>
+    <PackageId>Agentics.Extensions.Aspire.Fabric</PackageId>
+    <Description>Aspire hosting for Microsoft Fabric and Power BI semantic models: AddFabric(...).AddWorkspace(...).AddSemanticModel(...) names the workspace and model an app queries, WithReference(model) hands it the Power BI REST address and ids, and RunAsEmulator() runs a local Fabric/Power BI emulator with the model and generated data under aspire start.</Description>
+    <PackageTags>$(PackageTags);fabric;power-bi;semantic-model;dax;emulator</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Aspire.Hosting" Version="17.0.1" />
+    <PackageReference Include="Aspire.Hosting.Dotnet" Version="17.0.1" />
+    <ProjectReference Include="../Aspire.Hosting.MicrosoftTenant/Aspire.Hosting.MicrosoftTenant.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Fabric.Emulator.Tests" />
+  </ItemGroup>
+
+</Project>
