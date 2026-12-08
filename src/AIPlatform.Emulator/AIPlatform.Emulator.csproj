@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <!--
+    The ai-platform/1 emulator: a plain ASP.NET Core app. All platform behaviour lives here;
+    Aspire.Hosting.AI only models the resource and hands this app its configuration in
+    AIP_EMULATOR_JSON. Neither project references the other.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>AIPlatform.Emulator</RootNamespace>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="AIPlatform.Emulator.Tests" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,112 @@
+using System.Text.Json.Nodes;
+
+namespace AIPlatform.Emulator;
+
+/// <summary>L0: <c>GET /.well-known/ai-platform</c> (spec §6, contracts C§3.3). Every URL is built
+/// from the configured public URL, never from the request's Host header.</summary>
+internal static class Discovery
+{
+    public const string Implementation = "agentics-aip-emulator/0.1";
+
+    public static JsonObject Document(EmulatorConfig c)
+    {
+        var platform = new JsonObject
+        {
+            ["id"] = c.PublicUrl,
+            ["name"] = c.Platform.Name,
+            ["operator"] = c.Platform.Operator,
+            ["instance"] = c.Platform.Instance,
+            ["implementation"] = Implementation,
+        };
+        if (!string.IsNullOrEmpty(c.Platform.Portal)) platform["portal"] = Origin.Canonical(c.Platform.Portal);
+
+        var stages = new JsonObject();
+        foreach (var (name, stage) in ControlPlane.Stages)
+            stages[name] = new JsonObject
+            {
+                ["developerKeys"] = stage.DeveloperKeys,
+                ["developerKeyTtl"] = "PT12H",
+                ["approval"] = stage.Approval,
+            };
+
+        var protocols = c.Models.SelectMany(m => m.Protocols).Distinct().Order(StringComparer.Ordinal).ToList();
+        var extensionEndpoints = new JsonArray();
+        if (c.DemoApproval) { extensionEndpoints.Add("demo/device/approve"); extensionEndpoints.Add("demo/users"); }
+        extensionEndpoints.Add("portal/summary");
+
+        return new JsonObject
+        {
+            ["contract"] = "ai-platform/1",
+            ["conformance"] = "platform",
+            ["platform"] = platform,
+            ["auth"] = new JsonObject
+            {
+                ["issuer"] = c.Issuer,
+                ["brokered"] = false,
+                ["clientId"] = "aip-cli",
+                ["audience"] = c.Audience,
+                ["resource"] = c.PublicUrl,
+                ["scopes"] = new JsonObject { ["develop"] = "ai.develop", ["deploy"] = "ai.deploy", ["admin"] = "ai.admin" },
+                ["cli"] = new JsonObject { ["name"] = "pks ai", ["login"] = c.LoginHint },
+            },
+            ["controlPlane"] = new JsonObject
+            {
+                ["url"] = c.ControlPlane,
+                ["auth"] = "bearer",
+                ["selfServiceProjects"] = c.SelfServiceProjects,
+                ["stages"] = stages,
+            },
+            ["inference"] = new JsonObject
+            {
+                ["openai"] = new JsonObject { ["baseUrl"] = c.OpenAIBase },
+                ["anthropic"] = new JsonObject { ["baseUrl"] = c.AnthropicBase },
+                ["mcp"] = null,
+            },
+            ["credentials"] = new JsonObject
+            {
+                ["keyPrefix"] = "aip_",
+                ["keyHeaders"] = new JsonArray("authorization", "x-api-key", "api-key"),
+                ["workload"] = null,
+                ["vaultWriter"] = null,
+            },
+            ["models"] = new JsonObject
+            {
+                ["catalog"] = c.ControlPlane + "/models",
+                ["catalogEtag"] = ControlPlane.CatalogueEtag(c),
+                ["wellKnownRoles"] = new JsonArray(c.TierDefaults.Keys.Order(StringComparer.Ordinal).Select(k => (JsonNode)k).ToArray()),
+                ["protocols"] = new JsonArray(protocols.Select(p => (JsonNode)p).ToArray()),
+            },
+            ["dataBoundary"] = new JsonObject
+            {
+                ["max"] = new JsonArray(c.DataBoundaryMax!.Select(b => (JsonNode)b).ToArray()),
+                ["dataPlane"] = new JsonArray(c.Models.SelectMany(m => m.Geography).Where(g => g != "global").Distinct().Order(StringComparer.Ordinal).Select(g => (JsonNode)g).ToArray()),
+                ["dataPlaneAttestation"] = "declared",
+                ["servedGeographyHeader"] = DataPlane.GeographyHeader,
+            },
+            ["callerContext"] = new JsonObject { ["headerPrefix"] = DataPlane.ContextPrefix },
+            ["extensions"] = new JsonObject
+            {
+                ["agentics"] = new JsonObject
+                {
+                    ["prefix"] = "/x/agentics",
+                    ["endpoints"] = extensionEndpoints,
+                    ["demo"] = c.DemoApproval,
+                },
+            },
+        };
+    }
+
+    public static void Map(WebApplication app)
+    {
+        app.MapGet("/.well-known/ai-platform", (HttpContext context, EmulatorConfig config) =>
+        {
+            var json = Document(config).ToJsonString(Wire.Options);
+            var etag = "\"d-" + Ids.Sha256Hex(json)[..12] + "\"";
+            context.Response.Headers.CacheControl = "max-age=300";
+            context.Response.Headers.ETag = etag;
+            if (context.Request.Headers.IfNoneMatch.Any(v => v is not null && v.Contains(etag, StringComparison.Ordinal)))
+                return Results.StatusCode(304);
+            return Results.Content(json, "application/json");
+        });
+    }
+}

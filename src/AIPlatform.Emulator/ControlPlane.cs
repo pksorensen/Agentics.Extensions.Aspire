@@ -1,0 +1,549 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace AIPlatform.Emulator;
+
+/// <summary>L2: <c>/api/v1</c> (spec §8, §14.2). Bearer JWT only, problem+json errors.</summary>
+internal static class ControlPlane
+{
+    public const string DevStage = "dev";
+    public static readonly TimeSpan DeveloperKeyTtl = TimeSpan.FromHours(12);
+
+    /// <summary>The stages this twin serves (contracts C§3.1: dev only).</summary>
+    public static readonly IReadOnlyDictionary<string, (bool DeveloperKeys, string Approval)> Stages =
+        new Dictionary<string, (bool, string)> { [DevStage] = (true, "none") };
+
+    public static void Map(WebApplication app)
+    {
+        var api = app.MapGroup("/api/v1");
+        api.MapGet("/me", Me);
+        api.MapGet("/models", Models);
+        api.MapGet("/projects", ListProjects);
+        api.MapPost("/projects", (Delegate)CreateProject);
+        api.MapGet("/projects/{p}", GetProject);
+        api.MapPut("/projects/{p}/apps/{a}", PutApp);
+        api.MapGet("/projects/{p}/apps/{a}", GetApp);
+        api.MapPut("/projects/{p}/apps/{a}/stages/{s}", PutStage);
+        api.MapGet("/projects/{p}/apps/{a}/stages/{s}", GetStage);
+        api.MapPost("/projects/{p}/apps/{a}/stages/{s}/credentials", MintCredential);
+        api.MapGet("/projects/{p}/apps/{a}/stages/{s}/credentials", ListCredentials);
+        api.MapGet("/projects/{p}/apps/{a}/stages/{s}/credentials/{id}", GetCredential);
+        api.MapDelete("/projects/{p}/apps/{a}/stages/{s}/credentials/{id}", RevokeCredential);
+        api.MapPost("/projects/{p}/apps/{a}/stages/{s}/credentials/{id}/commit", Commit);
+        api.MapPost("/projects/{p}/apps/{a}/stages/{s}/approve", (HttpContext c, string p, string a, string s) => AdminVerb(c, p, a, s, "approve"));
+        api.MapPost("/projects/{p}/apps/{a}/stages/{s}/suspend", (HttpContext c, string p, string a, string s) => AdminVerb(c, p, a, s, "suspend"));
+        api.MapPost("/projects/{p}/apps/{a}/stages/{s}/resume", (HttpContext c, string p, string a, string s) => AdminVerb(c, p, a, s, "resume"));
+        api.MapGet("/projects/{p}/deployers", GetDeployers);
+        api.MapPut("/projects/{p}/deployers", PutDeployers);
+        api.MapGet("/usage", Usage.Query);
+        // Not offered in slice 1 (contracts C§3.1): answer as protocol 404s rather than bare ones.
+        api.Map("/projects/{p}/apps/{a}/stages/{s}/workloads/{id}", (HttpContext c) => Problem.NotFound(c, "Workload bindings are not offered by this platform."));
+        api.Map("/projects/{p}/apps/{a}/stages/{s}/vault-target", (HttpContext c) => Problem.NotFound(c, "Secret-store targets are not offered by this platform."));
+        api.Map("/{**rest}", (HttpContext c) => Problem.NotFound(c, $"No control-plane endpoint at {c.Request.Path}."));
+    }
+
+    // ---- helpers ----
+
+    /// <summary>spec §5.6: a bearer JWT from <c>auth.issuer</c> for <c>auth.audience</c>; never a key, never a cookie.</summary>
+    internal static (Caller? Caller, IResult? Error) Authenticate(HttpContext context, bool develop = true)
+    {
+        var header = context.Request.Headers.Authorization.ToString();
+        if (!header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+            return (null, Problem.Unauthorized(context, "No bearer token."));
+        var token = header[7..].Trim();
+        if (token.StartsWith("aip_", StringComparison.Ordinal))
+            return (null, Problem.Unauthorized(context, "Keys are for the data plane. Sign in to use the control plane."));
+        var tokens = context.RequestServices.GetRequiredService<TokenService>();
+        var (caller, error) = tokens.Validate(token, DateTimeOffset.UtcNow);
+        if (caller is null) return (null, Problem.Unauthorized(context, error!));
+        if (develop && !caller.CanDevelop) return (null, Problem.Scope(context, "ai.develop"));
+        return (caller, null);
+    }
+
+    internal static string? Membership(ProjectRecord project, Caller caller) =>
+        project.Members.TryGetValue(caller.Username, out var m) ? m : caller.IsAdmin ? "member" : null;
+
+    private static async Task<JsonObject?> ReadBody(HttpContext context)
+    {
+        try
+        {
+            using var reader = new StreamReader(context.Request.Body);
+            var text = await reader.ReadToEndAsync(context.RequestAborted);
+            if (string.IsNullOrWhiteSpace(text)) return [];
+            return JsonNode.Parse(text) as JsonObject;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static IResult Json(JsonNode node, int status = 200) =>
+        Results.Content(node.ToJsonString(Wire.Options), "application/json", statusCode: status);
+
+    private static (EmulatorConfig Config, PlatformStore Store) Services(HttpContext c) =>
+        (c.RequestServices.GetRequiredService<EmulatorConfig>(), c.RequestServices.GetRequiredService<PlatformStore>());
+
+    /// <summary>Validates ids, the project's existence and the caller's membership. 404 for invisible projects.</summary>
+    private static IResult? Scope(HttpContext context, Caller caller, PlatformStore store, string p, out ProjectRecord? project, string? a = null, string? s = null, bool forWrite = false)
+    {
+        project = null;
+        if (!Ids.IsId(p)) return Problem.Invalid(context, $"'{p}' is not a valid project id.");
+        if (a is not null && !Ids.IsId(a)) return Problem.Invalid(context, $"'{a}' is not a valid app id.");
+        if (s is not null && !Ids.IsId(s)) return Problem.Invalid(context, $"'{s}' is not a valid stage name.");
+        project = store.Project(p);
+        if (project is null) return Problem.NotFound(context, $"No project '{p}'.");
+        if (Membership(project, caller) is null)
+            return forWrite ? Problem.NotMember(context, p) : Problem.NotFound(context, $"No project '{p}'.");
+        if (s is not null && !Stages.ContainsKey(s))
+            return Problem.Of(context, 404, "unknown_stage", $"Stage '{s}' is not offered by this platform. Stages: {string.Join(", ", Stages.Keys)}.");
+        return null;
+    }
+
+    // ---- §8.2 /me ----
+
+    private static IResult Me(HttpContext context)
+    {
+        var (caller, error) = Authenticate(context);
+        if (caller is null) return error!;
+        var (config, store) = Services(context);
+        var projects = new JsonArray();
+        lock (store.Gate)
+            foreach (var p in store.Doc.Projects.OrderBy(p => p.Id, StringComparer.Ordinal))
+                if (Membership(p, caller) is { } m)
+                    projects.Add(new JsonObject { ["id"] = p.Id, ["displayName"] = p.DisplayName, ["membership"] = m });
+        return Json(new JsonObject
+        {
+            ["subject"] = caller.Subject,
+            ["issuer"] = config.Issuer,
+            ["name"] = caller.Name,
+            ["username"] = caller.Username,
+            ["kind"] = "person",
+            ["scopes"] = new JsonArray(caller.AbstractScopes.Select(s => (JsonNode)s).ToArray()),
+            ["projects"] = projects,
+        });
+    }
+
+    // ---- §8.3 /models ----
+
+    internal static JsonObject Catalogue(EmulatorConfig config) => new()
+    {
+        ["models"] = new JsonArray(config.Models.Select(m => (JsonNode)new JsonObject
+        {
+            ["id"] = m.Id,
+            ["family"] = m.Family,
+            ["kinds"] = new JsonArray(m.Kinds.Select(k => (JsonNode)k).ToArray()),
+            ["protocols"] = new JsonArray(m.Protocols.Select(k => (JsonNode)k).ToArray()),
+            ["geography"] = new JsonArray(m.Geography.Select(k => (JsonNode)k).ToArray()),
+            ["attestation"] = m.Attestation,
+            ["pins"] = new JsonArray(),
+            ["deprecatedAfter"] = null,
+        }).ToArray()),
+    };
+
+    /// <summary><c>"c-&lt;first 12 hex of sha256(catalogue json)&gt;"</c>, quoted (contracts C§3.3).</summary>
+    internal static string CatalogueEtag(EmulatorConfig config) =>
+        "\"c-" + Ids.Sha256Hex(Catalogue(config).ToJsonString(Wire.Options))[..12] + "\"";
+
+    private static IResult Models(HttpContext context)
+    {
+        var (caller, error) = Authenticate(context);
+        if (caller is null) return error!;
+        var config = context.RequestServices.GetRequiredService<EmulatorConfig>();
+        var etag = CatalogueEtag(config);
+        context.Response.Headers.ETag = etag;
+        if (context.Request.Headers.IfNoneMatch.Any(v => v is not null && v.Split(',').Select(x => x.Trim()).Contains(etag)))
+            return Results.StatusCode(304);
+        var body = Catalogue(config);
+        var result = new JsonObject { ["etag"] = etag };
+        result["models"] = body["models"]!.DeepClone();
+        return Json(result);
+    }
+
+    // ---- §8.4 / §8.5 projects ----
+
+    internal static JsonObject RenderProject(EmulatorConfig config, PlatformStore store, ProjectRecord p)
+    {
+        var tier = config.Tiers.GetValueOrDefault(p.Tier) ?? config.Tiers[config.DefaultTier];
+        var policy = config.ProjectPolicy;
+        var mapping = new JsonObject();
+        foreach (var (k, v) in p.RoleMapping.OrderBy(k => k.Key, StringComparer.Ordinal)) mapping[k] = v?.DeepClone();
+        return new JsonObject
+        {
+            ["id"] = p.Id,
+            ["displayName"] = p.DisplayName,
+            ["tier"] = p.Tier,
+            ["policy"] = new JsonObject
+            {
+                ["limits"] = new JsonObject { ["tokensPerMinute"] = tier.TokensPerMinute, ["tokensPerMonth"] = tier.TokensPerMonth },
+                ["dataBoundary"] = new JsonArray(policy.DataBoundary.Select(b => (JsonNode)b).ToArray()),
+                ["attestationFloor"] = policy.AttestationFloor,
+                ["recording"] = new JsonObject
+                {
+                    ["allowed"] = policy.Recording.Allowed,
+                    ["stages"] = new JsonArray(policy.Recording.Stages.Select(s => (JsonNode)s).ToArray()),
+                },
+                ["approval"] = new JsonObject(),
+            },
+            ["roleMapping"] = mapping,
+            ["members"] = new JsonArray(p.Members.OrderBy(m => m.Value == "owner" ? 0 : 1).ThenBy(m => m.Key, StringComparer.Ordinal)
+                .Select(m => (JsonNode)new JsonObject { ["username"] = m.Key, ["membership"] = m.Value }).ToArray()),
+            ["apps"] = new JsonArray(store.Doc.Apps.Where(a => a.Project == p.Id).Select(a => a.Id).Order(StringComparer.Ordinal).Select(a => (JsonNode)a).ToArray()),
+        };
+    }
+
+    private static IResult ListProjects(HttpContext context)
+    {
+        var (caller, error) = Authenticate(context);
+        if (caller is null) return error!;
+        var (_, store) = Services(context);
+        var list = new JsonArray();
+        lock (store.Gate)
+            foreach (var p in store.Doc.Projects.Where(p => Membership(p, caller) is not null).OrderBy(p => p.Id, StringComparer.Ordinal))
+                list.Add(new JsonObject { ["id"] = p.Id, ["displayName"] = p.DisplayName, ["tier"] = p.Tier });
+        return Json(new JsonObject { ["projects"] = list });
+    }
+
+    private static IResult GetProject(HttpContext context, string p)
+    {
+        var (caller, error) = Authenticate(context);
+        if (caller is null) return error!;
+        var (config, store) = Services(context);
+        lock (store.Gate)
+        {
+            if (Scope(context, caller, store, p, out var project) is { } fail) return fail;
+            return Json(RenderProject(config, store, project!));
+        }
+    }
+
+    private static async Task<IResult> CreateProject(HttpContext context)
+    {
+        var (caller, error) = Authenticate(context);
+        if (caller is null) return error!;
+        var (config, store) = Services(context);
+        if (!caller.IsAdmin && !config.SelfServiceProjects) return Problem.Scope(context, "ai.admin");
+        var body = await ReadBody(context);
+        if (body is null) return Problem.Invalid(context, "The body must be a JSON object.");
+        var displayName = Grants.Str(body["displayName"])?.Trim();
+        var id = Grants.Str(body["id"]) ?? Ids.Slug(displayName);
+        if (string.IsNullOrEmpty(displayName)) displayName = id;
+        if (!Ids.IsId(id)) return Problem.Invalid(context, $"'{id}' is not a valid project id (spec §5.4).");
+        var tier = Grants.Str(body["tier"]) ?? config.DefaultTier;
+        if (!config.Tiers.ContainsKey(tier)) return Problem.Invalid(context, $"Unknown tier '{tier}'. Tiers: {string.Join(", ", config.Tiers.Keys)}.");
+        lock (store.Gate)
+        {
+            if (store.Project(id!) is not null) return Problem.Of(context, 409, "conflict", $"A project '{id}' already exists.");
+            var project = new ProjectRecord
+            {
+                Id = id!, DisplayName = displayName!, Tier = tier, CreatedAt = DateTimeOffset.UtcNow,
+                Members = new(StringComparer.OrdinalIgnoreCase) { [caller.Username] = "owner" },
+            };
+            store.Doc.Projects.Add(project);
+            store.Save();
+            context.Response.Headers.Location = $"/api/v1/projects/{id}";
+            return Json(RenderProject(config, store, project), 201);
+        }
+    }
+
+    // ---- §8.6 apps ----
+
+    private static JsonObject RenderApp(AppRecord a) => new()
+    {
+        ["id"] = a.Id,
+        ["displayName"] = a.DisplayName,
+        ["source"] = a.Source?.DeepClone(),
+        ["owner"] = a.Owner,
+    };
+
+    private static async Task<IResult> PutApp(HttpContext context, string p, string a)
+    {
+        var (caller, error) = Authenticate(context);
+        if (caller is null) return error!;
+        var (_, store) = Services(context);
+        var body = await ReadBody(context);
+        if (body is null) return Problem.Invalid(context, "The body must be a JSON object.");
+        if (body["source"] is not null and not JsonObject) return Problem.Invalid(context, "'source' must be an object.");
+        lock (store.Gate)
+        {
+            if (Scope(context, caller, store, p, out _, a, forWrite: true) is { } fail) return fail;
+            var app = store.App(p, a);
+            var created = app is null;
+            app ??= new AppRecord { Project = p, Id = a, Owner = caller.Username, CreatedAt = DateTimeOffset.UtcNow };
+            app.DisplayName = Grants.Str(body["displayName"]) ?? (created ? a : app.DisplayName);
+            if (body["source"] is JsonObject source) app.Source = (JsonObject)source.DeepClone();
+            if (created) store.Doc.Apps.Add(app);
+            store.Save();
+            return Json(RenderApp(app), created ? 201 : 200);
+        }
+    }
+
+    private static IResult GetApp(HttpContext context, string p, string a)
+    {
+        var (caller, error) = Authenticate(context);
+        if (caller is null) return error!;
+        var (_, store) = Services(context);
+        lock (store.Gate)
+        {
+            if (Scope(context, caller, store, p, out _, a) is { } fail) return fail;
+            return store.App(p, a) is { } app ? Json(RenderApp(app)) : Problem.NotFound(context, $"No app '{a}' in project '{p}'.");
+        }
+    }
+
+    // ---- §8.7 stages ----
+
+    private static async Task<IResult> PutStage(HttpContext context, string p, string a, string s)
+    {
+        var (caller, error) = Authenticate(context);
+        if (caller is null) return error!;
+        var (config, store) = Services(context);
+        var body = await ReadBody(context);
+        if (body is null) return Problem.Invalid(context, "The body must be a JSON object.");
+        lock (store.Gate)
+        {
+            if (Scope(context, caller, store, p, out var project, a, s, forWrite: true) is { } fail) return fail;
+            if (store.App(p, a) is null) return Problem.NotFound(context, $"No app '{a}' in project '{p}'. PUT /projects/{p}/apps/{a} first.");
+            if (Grants.Validate(body) is { } invalid) return Problem.Invalid(context, invalid.Message);
+            if (body["recording"] is JsonValue rec && rec.GetValueKind() == JsonValueKind.True
+                && !(config.ProjectPolicy.Recording.Allowed && config.ProjectPolicy.Recording.Stages.Contains(s)))
+                return Problem.Of(context, 403, "recording_not_allowed", $"Recording is not allowed for {p} at stage {s}.");
+            var reg = store.Registration(p, a, s);
+            if (reg is null)
+            {
+                reg = new RegistrationRecord { Project = p, App = a, Stage = s, CreatedAt = DateTimeOffset.UtcNow };
+                store.Doc.Registrations.Add(reg);
+            }
+            Grants.Compute(config, project!, reg, body);
+            store.Save();
+            return Json(Grants.Render(config, reg));
+        }
+    }
+
+    private static IResult GetStage(HttpContext context, string p, string a, string s)
+    {
+        var (caller, error) = Authenticate(context);
+        if (caller is null) return error!;
+        var (config, store) = Services(context);
+        lock (store.Gate)
+        {
+            if (Scope(context, caller, store, p, out _, a, s) is { } fail) return fail;
+            var reg = store.Registration(p, a, s);
+            return reg is null ? Problem.NotFound(context, $"No registration {p}/{a} at stage {s}.") : Json(Grants.Render(config, reg));
+        }
+    }
+
+    // ---- §8.8 credentials ----
+
+    private static JsonObject RenderCredential(CredentialRecord c) => new()
+    {
+        ["id"] = c.Id,
+        ["holder"] = c.Holder,
+        ["developer"] = c.Developer,
+        ["label"] = c.Label,
+        ["state"] = c.RevokedAt is not null ? "revoked" : c.ExpiresAt <= DateTimeOffset.UtcNow ? "expired" : c.State,
+        ["masked"] = c.Masked,
+        ["createdAt"] = Time.Iso(c.CreatedAt),
+        ["expiresAt"] = Time.Iso(c.ExpiresAt),
+        ["lastUsedAt"] = Time.Iso(c.LastUsedAt),
+    };
+
+    private static bool MaySee(CredentialRecord c, ProjectRecord project, Caller caller) =>
+        caller.IsAdmin || string.Equals(c.Developer, caller.Username, StringComparison.OrdinalIgnoreCase)
+        || (c.Holder != "developer" && Membership(project, caller) == "owner");
+
+    private static async Task<IResult> MintCredential(HttpContext context, string p, string a, string s)
+    {
+        var (caller, error) = Authenticate(context);
+        if (caller is null) return error!;
+        var (_, store) = Services(context);
+        var mirror = context.RequestServices.GetRequiredService<UpstreamMirror>();
+        var body = await ReadBody(context);
+        if (body is null) return Problem.Invalid(context, "The body must be a JSON object.");
+        CredentialRecord credential;
+        string key;
+        lock (store.Gate)
+        {
+            if (Scope(context, caller, store, p, out _, a, s, forWrite: true) is { } fail) return fail;
+            if (store.Registration(p, a, s) is null)
+                return Problem.NotFound(context, $"No registration {p}/{a} at stage {s}. PUT …/stages/{s} first.");
+            if (!Stages[s].DeveloperKeys) return Problem.Of(context, 403, "stage_mismatch", $"Stage {s} does not issue developer keys.");
+            if (Grants.Str(body["holder"]) is { } holder && holder != "developer")
+                return Problem.Of(context, 422, "holder_mismatch", $"A develop token at stage {s} receives a developer key, not '{holder}'.");
+            var now = DateTimeOffset.UtcNow;
+            key = "aip_" + Ids.Random(32);
+            credential = new CredentialRecord
+            {
+                Id = "cred_" + Ids.Ulid(), Project = p, App = a, Stage = s,
+                Hash = Ids.Sha256Hex(key), Prefix = key[..8], Last4 = key[^4..],
+                Holder = "developer", Developer = caller.Username, Label = Grants.Str(body["label"]),
+                State = "live", CreatedAt = now, ExpiresAt = now.Add(DeveloperKeyTtl),
+            };
+            store.Doc.Credentials.Add(credential);
+            store.Save();
+        }
+        // Register the upstream key before answering, so the very next L3 call works.
+        try { await mirror.PushAsync(credential, context.RequestAborted); }
+        catch (HttpRequestException) { /* the mirror loop retries */ }
+        context.Response.Headers.Location = $"/api/v1/projects/{p}/apps/{a}/stages/{s}/credentials/{credential.Id}";
+        return Json(new JsonObject
+        {
+            ["id"] = credential.Id,
+            ["key"] = key,
+            ["holder"] = credential.Holder,
+            ["developer"] = credential.Developer,
+            ["state"] = credential.State,
+            ["createdAt"] = Time.Iso(credential.CreatedAt),
+            ["expiresAt"] = Time.Iso(credential.ExpiresAt),
+        }, 201);
+    }
+
+    private static IResult ListCredentials(HttpContext context, string p, string a, string s)
+    {
+        var (caller, error) = Authenticate(context);
+        if (caller is null) return error!;
+        var (_, store) = Services(context);
+        lock (store.Gate)
+        {
+            if (Scope(context, caller, store, p, out var project, a, s) is { } fail) return fail;
+            var list = store.Doc.Credentials
+                .Where(c => c.Project == p && c.App == a && c.Stage == s && c.RevokedAt is null && MaySee(c, project!, caller))
+                .OrderBy(c => c.CreatedAt)
+                .Select(c => (JsonNode)RenderCredential(c)).ToArray();
+            return Json(new JsonObject { ["credentials"] = new JsonArray(list) });
+        }
+    }
+
+    private static IResult GetCredential(HttpContext context, string p, string a, string s, string id)
+    {
+        var (caller, error) = Authenticate(context);
+        if (caller is null) return error!;
+        var (_, store) = Services(context);
+        lock (store.Gate)
+        {
+            if (Scope(context, caller, store, p, out var project, a, s) is { } fail) return fail;
+            var c = store.Credential(id);
+            return c is null || c.RegistrationKey != $"{p}/{a}/{s}" || !MaySee(c, project!, caller)
+                ? Problem.NotFound(context, $"No credential '{id}'.")
+                : Json(RenderCredential(c));
+        }
+    }
+
+    private static async Task<IResult> RevokeCredential(HttpContext context, string p, string a, string s, string id)
+    {
+        var (caller, error) = Authenticate(context);
+        if (caller is null) return error!;
+        var (_, store) = Services(context);
+        var mirror = context.RequestServices.GetRequiredService<UpstreamMirror>();
+        CredentialRecord? c;
+        lock (store.Gate)
+        {
+            if (Scope(context, caller, store, p, out var project, a, s) is { } fail) return fail;
+            c = store.Credential(id);
+            var mayRevoke = c is not null && c.RegistrationKey == $"{p}/{a}/{s}"
+                && (MaySee(c, project!, caller) || Membership(project!, caller) == "owner");
+            if (!mayRevoke) return Problem.NotFound(context, $"No credential '{id}'.");
+            c!.RevokedAt ??= DateTimeOffset.UtcNow;
+            store.Save();
+        }
+        try
+        {
+            if (await mirror.RemoveAsync(c, context.RequestAborted))
+                lock (store.Gate) { c.UpstreamRemoved = true; store.Save(); }
+        }
+        catch (HttpRequestException) { /* the mirror loop retries */ }
+        return Results.NoContent();
+    }
+
+    private static IResult Commit(HttpContext context, string p, string a, string s, string id)
+    {
+        var (caller, error) = Authenticate(context, develop: false);
+        if (caller is null) return error!;
+        // No deploy token can exist in slice 1 (gap G-08).
+        return Problem.Scope(context, "ai.deploy");
+    }
+
+    // ---- §8.10 approve, suspend, resume ----
+
+    private static async Task<IResult> AdminVerb(HttpContext context, string p, string a, string s, string verb)
+    {
+        var (caller, error) = Authenticate(context, develop: false);
+        if (caller is null) return error!;
+        if (!caller.IsAdmin) return Problem.Scope(context, "ai.admin");
+        var (config, store) = Services(context);
+        var body = await ReadBody(context) ?? [];
+        var logger = context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("AIPlatform.Emulator.Admin");
+        lock (store.Gate)
+        {
+            if (Scope(context, caller, store, p, out _, a, s) is { } fail) return fail;
+            var reg = store.Registration(p, a, s);
+            if (reg is null) return Problem.NotFound(context, $"No registration {p}/{a} at stage {s}.");
+            var reason = Grants.Str(body["reason"]);
+            switch (verb)
+            {
+                case "suspend":
+                    reg.Suspended = true;
+                    reg.SuspendReason = reason;
+                    break;
+                case "resume":
+                    reg.Suspended = false;
+                    reg.SuspendReason = null;
+                    break;
+                // approve: dev needs no approval, so an active grant stays as it is.
+            }
+            reg.UpdatedAt = DateTimeOffset.UtcNow;
+            store.Save();
+            logger.LogInformation("{Verb} {Registration} by {Admin}: {Reason}", verb, reg.Key, caller.Username, reason);
+            return Json(Grants.Render(config, reg));
+        }
+    }
+
+    // ---- §8.11 deployers ----
+
+    private static IResult GetDeployers(HttpContext context, string p)
+    {
+        var (caller, error) = Authenticate(context);
+        if (caller is null) return error!;
+        var (_, store) = Services(context);
+        lock (store.Gate)
+        {
+            if (Scope(context, caller, store, p, out var project) is { } fail) return fail;
+            if (!caller.IsAdmin && Membership(project!, caller) != "owner") return Problem.Scope(context, "ai.admin");
+            var list = store.Doc.Deployers.GetValueOrDefault(p)?.DeepClone() ?? new JsonArray();
+            return Json(new JsonObject { ["bindings"] = list });
+        }
+    }
+
+    private static async Task<IResult> PutDeployers(HttpContext context, string p)
+    {
+        var (caller, error) = Authenticate(context);
+        if (caller is null) return error!;
+        var (_, store) = Services(context);
+        var body = await ReadBody(context);
+        if (body?["bindings"] is not JsonArray bindings) return Problem.Invalid(context, "'bindings' must be an array.");
+        var clean = new JsonArray();
+        foreach (var node in bindings)
+        {
+            if (node is not JsonObject b || Grants.Str(b["issuer"]) is not { Length: > 0 } issuer || Grants.Str(b["subject"]) is not { Length: > 0 } subject)
+                return Problem.Invalid(context, "Each binding needs 'issuer' and 'subject'.");
+            var stages = Grants.Strings(b["stages"]);
+            if (stages.Count == 0 || stages.Any(s => !Ids.IsId(s))) return Problem.Invalid(context, "Each binding needs 'stages' of valid stage names.");
+            var unknown = stages.FirstOrDefault(s => !Stages.ContainsKey(s));
+            if (unknown is not null) return Problem.Of(context, 404, "unknown_stage", $"Stage '{unknown}' is not offered by this platform.");
+            if (subject.EndsWith('*') && stages.Any(s => Stages[s].Approval == "required"))
+                return Problem.Of(context, 422, "deployer_subject_not_exact", $"A wildcard subject cannot be bound to a stage that requires approval.");
+            clean.Add(new JsonObject
+            {
+                ["issuer"] = issuer, ["subject"] = subject,
+                ["stages"] = new JsonArray(stages.Select(s => (JsonNode)s).ToArray()),
+            });
+        }
+        lock (store.Gate)
+        {
+            if (Scope(context, caller, store, p, out var project, forWrite: true) is { } fail) return fail;
+            if (!caller.IsAdmin && Membership(project!, caller) != "owner") return Problem.Scope(context, "ai.admin");
+            store.Doc.Deployers[p] = clean;
+            store.Save();
+            return Json(new JsonObject { ["bindings"] = clean.DeepClone() });
+        }
+    }
+}

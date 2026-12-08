@@ -1,0 +1,265 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace AIPlatform.Emulator;
+
+public sealed class ProjectRecord
+{
+    public string Id { get; set; } = "";
+    public string DisplayName { get; set; } = "";
+    public string Tier { get; set; } = "";
+    /// <summary>username → <c>owner</c> or <c>member</c>.</summary>
+    public Dictionary<string, string> Members { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, JsonNode?> RoleMapping { get; set; } = [];
+    public DateTimeOffset CreatedAt { get; set; }
+}
+
+public sealed class AppRecord
+{
+    public string Project { get; set; } = "";
+    public string Id { get; set; } = "";
+    public string DisplayName { get; set; } = "";
+    public JsonObject? Source { get; set; }
+    public string Owner { get; set; } = "";
+    public DateTimeOffset CreatedAt { get; set; }
+}
+
+public sealed class GrantedRole
+{
+    public string Model { get; set; } = "";
+    public List<string> Geography { get; set; } = [];
+    public string Attestation { get; set; } = "";
+    public List<string> Protocols { get; set; } = [];
+}
+
+public sealed class Reason
+{
+    public string Code { get; set; } = "";
+    public string Message { get; set; } = "";
+}
+
+public sealed class Limits
+{
+    public long TokensPerMinute { get; set; }
+    public long TokensPerMonth { get; set; }
+}
+
+/// <summary>One (project, app, stage): the stored request and the grant computed from it.</summary>
+public sealed class RegistrationRecord
+{
+    public string Project { get; set; } = "";
+    public string App { get; set; } = "";
+    public string Stage { get; set; } = "";
+    public JsonObject Request { get; set; } = [];
+    public string Status { get; set; } = "active";
+    public List<Reason> Reasons { get; set; } = [];
+    public Dictionary<string, GrantedRole> Roles { get; set; } = [];
+    public Limits Limits { get; set; } = new();
+    public List<string> Boundary { get; set; } = [];
+    public Dictionary<string, string> Context { get; set; } = [];
+    public bool Suspended { get; set; }
+    public string? SuspendReason { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
+    public DateTimeOffset UpdatedAt { get; set; }
+
+    public string Key => $"{Project}/{App}/{Stage}";
+}
+
+public sealed class CredentialRecord
+{
+    public string Id { get; set; } = "";
+    public string Project { get; set; } = "";
+    public string App { get; set; } = "";
+    public string Stage { get; set; } = "";
+    public string Hash { get; set; } = "";
+    public string Prefix { get; set; } = "";
+    public string Last4 { get; set; } = "";
+    public string Holder { get; set; } = "developer";
+    public string? Developer { get; set; }
+    public string? Label { get; set; }
+    public string State { get; set; } = "live";
+    public DateTimeOffset CreatedAt { get; set; }
+    public DateTimeOffset ExpiresAt { get; set; }
+    public DateTimeOffset? RevokedAt { get; set; }
+    public DateTimeOffset? LastUsedAt { get; set; }
+    /// <summary>Set once the upstream key has been deleted for a revoked or expired credential.</summary>
+    public bool UpstreamRemoved { get; set; }
+
+    public string RegistrationKey => $"{Project}/{App}/{Stage}";
+    public string Masked => $"{Prefix}…{Last4}";
+    public bool IsLive(DateTimeOffset now) => RevokedAt is null && ExpiresAt > now;
+}
+
+public sealed class RefreshTokenRecord
+{
+    public string Hash { get; set; } = "";
+    public string Username { get; set; } = "";
+    public string ClientId { get; set; } = "";
+    public string Scope { get; set; } = "";
+    public DateTimeOffset ExpiresAt { get; set; }
+}
+
+public sealed class StateDocument
+{
+    public int Version { get; set; } = 1;
+    public List<ProjectRecord> Projects { get; set; } = [];
+    public List<AppRecord> Apps { get; set; } = [];
+    public List<RegistrationRecord> Registrations { get; set; } = [];
+    public List<CredentialRecord> Credentials { get; set; } = [];
+    public List<RefreshTokenRecord> RefreshTokens { get; set; } = [];
+    public Dictionary<string, JsonArray> Deployers { get; set; } = [];
+}
+
+public sealed class UsageRecord
+{
+    public DateTimeOffset Ts { get; set; }
+    public string Project { get; set; } = "";
+    public string App { get; set; } = "";
+    public string Stage { get; set; } = "";
+    public string? Developer { get; set; }
+    public string CredentialId { get; set; } = "";
+    public string PlatformModel { get; set; } = "";
+    public string Geography { get; set; } = "";
+    public long Requests { get; set; } = 1;
+    public long InputTokens { get; set; }
+    public long OutputTokens { get; set; }
+    public long CachedInputTokens { get; set; }
+    public bool UsageMissing { get; set; }
+
+    public string RegistrationKey => $"{Project}/{App}/{Stage}";
+}
+
+/// <summary>
+/// Everything the platform remembers. One lock: this is a demo-scale twin, and a single lock keeps
+/// the persisted snapshot consistent. State survives restarts under <c>DataDir</c> (contracts C§3.2).
+/// </summary>
+public sealed class PlatformStore
+{
+    private static readonly JsonSerializerOptions FileJson = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+    private static readonly JsonSerializerOptions LineJson = new(JsonSerializerDefaults.Web);
+
+    private readonly object _gate = new();
+    private readonly string _dir;
+    private readonly ILogger<PlatformStore> _log;
+    private readonly StateDocument _doc;
+    private readonly List<UsageRecord> _usage = [];
+
+    public PlatformStore(EmulatorConfig config, ILogger<PlatformStore> log)
+    {
+        _log = log;
+        _dir = config.DataDir!;
+        Directory.CreateDirectory(_dir);
+        _doc = LoadState();
+        LoadUsage();
+        UpstreamSecret = LoadOrCreateSecret();
+    }
+
+    public object Gate => _gate;
+    public StateDocument Doc => _doc;
+    public byte[] UpstreamSecret { get; }
+    public string DataDir => _dir;
+
+    private string StatePath => Path.Combine(_dir, "state.json");
+    private string UsagePath => Path.Combine(_dir, "usage.jsonl");
+
+    private StateDocument LoadState()
+    {
+        if (!File.Exists(StatePath)) return new StateDocument();
+        try
+        {
+            return JsonSerializer.Deserialize<StateDocument>(File.ReadAllText(StatePath), FileJson) ?? new StateDocument();
+        }
+        catch (JsonException e)
+        {
+            // Never silently drop a person's state: keep the broken file aside and start clean.
+            var aside = StatePath + ".broken-" + DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            File.Move(StatePath, aside);
+            _log.LogWarning("state.json could not be read ({Message}); moved to {Aside}", e.Message, aside);
+            return new StateDocument();
+        }
+    }
+
+    private void LoadUsage()
+    {
+        if (!File.Exists(UsagePath)) return;
+        foreach (var line in File.ReadLines(UsagePath))
+        {
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            try
+            {
+                if (JsonSerializer.Deserialize<UsageRecord>(line, FileJson) is { } record) _usage.Add(record);
+            }
+            catch (JsonException) { /* a torn last line after a crash */ }
+        }
+    }
+
+    private byte[] LoadOrCreateSecret()
+    {
+        var path = Path.Combine(_dir, "upstream-secret");
+        if (File.Exists(path))
+        {
+            var bytes = File.ReadAllBytes(path);
+            if (bytes.Length == 32) return bytes;
+        }
+        var secret = RandomNumberGenerator.GetBytes(32);
+        WriteAtomic(path, secret);
+        return secret;
+    }
+
+    /// <summary>Writes the snapshot with temp + rename. Call with <see cref="Gate"/> held.</summary>
+    public void Save()
+    {
+        var json = JsonSerializer.SerializeToUtf8Bytes(_doc, FileJson);
+        WriteAtomic(StatePath, json);
+    }
+
+    public static void WriteAtomic(string path, byte[] bytes)
+    {
+        var tmp = path + ".tmp";
+        File.WriteAllBytes(tmp, bytes);
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(tmp, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        File.Move(tmp, path, overwrite: true);
+    }
+
+    // ---- lookups (call with Gate held) ----
+
+    public ProjectRecord? Project(string id) => _doc.Projects.FirstOrDefault(p => p.Id == id);
+
+    public AppRecord? App(string project, string id) => _doc.Apps.FirstOrDefault(a => a.Project == project && a.Id == id);
+
+    public RegistrationRecord? Registration(string project, string app, string stage) =>
+        _doc.Registrations.FirstOrDefault(r => r.Project == project && r.App == app && r.Stage == stage);
+
+    public RegistrationRecord? Registration(string key) => _doc.Registrations.FirstOrDefault(r => r.Key == key);
+
+    public CredentialRecord? CredentialByHash(string hash) => _doc.Credentials.FirstOrDefault(c => c.Hash == hash);
+
+    public CredentialRecord? Credential(string id) => _doc.Credentials.FirstOrDefault(c => c.Id == id);
+
+    // ---- usage ----
+
+    public void AppendUsage(UsageRecord record)
+    {
+        var line = JsonSerializer.Serialize(record, LineJson) + "\n";
+        lock (_gate)
+        {
+            _usage.Add(record);
+            File.AppendAllText(UsagePath, line, Encoding.UTF8);
+        }
+    }
+
+    public List<UsageRecord> UsageSnapshot()
+    {
+        lock (_gate) return [.. _usage];
+    }
+
+    /// <summary>Tokens a registration used this calendar month (UTC), from the ledger.</summary>
+    public long MonthTokens(string registrationKey, DateTimeOffset now)
+    {
+        var start = Time.MonthStart(now);
+        lock (_gate)
+            return _usage.Where(u => u.Ts >= start && u.RegistrationKey == registrationKey).Sum(u => u.InputTokens + u.OutputTokens);
+    }
+}
