@@ -300,6 +300,44 @@ public sealed class EmulatorTests(EmulatorFixture fixture)
     }
 
     [Fact]
+    public async Task A_scenarios_picker_words_replace_the_danish_defaults()
+    {
+        var minted = await (await _client.PostAsJsonAsync("/_emulator/keys",
+            new { customer = "sol-picker-en", userPrincipal = "picker-en@example.test", context = new { label = "Board / Web", gitRemote = "http://git/board.git" } },
+            TestContext.Current.CancellationToken)).Content.ReadFromJsonAsync<JsonNode>(TestContext.Current.CancellationToken);
+        var key = minted!["primaryKey"]!.GetValue<string>();
+
+        async Task<JsonArray> Send(object[] input, bool withPicker, string cache)
+        {
+            var tools = withPicker
+                ? new object[]
+                {
+                    new { type = "function", name = "shell_command", parameters = new { type = "object" } },
+                    new { type = "namespace", name = "mcp__home", tools = new[] { new { type = "function", name = "choose_project" } } },
+                }
+                : new object[] { new { type = "function", name = "shell_command", parameters = new { type = "object" } } };
+            var response = await _client.SendAsync(Post("/openai/v1/responses", new { model = "gpt-test", stream = false, tools, prompt_cache_key = cache, input }, key, "Ocp-Apim-Subscription-Key"),
+                TestContext.Current.CancellationToken);
+            return JsonNode.Parse(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken))!["output"]!.AsArray();
+        }
+
+        // In the chat alone: the question, the list, then `otherwise`.
+        var typed = (await Send([UserText("new project")], withPicker: false, "picker-en-text")).ToJsonString();
+        Assert.Contains("1. **Board / Web**", typed);
+        Assert.Contains("Reply with the number or the name.", typed);
+        Assert.DoesNotContain("Svar med", typed);
+
+        // Under the picker app: `lead` instead of the question.
+        var call = await Send([UserText("new project")], withPicker: true, "picker-en-app");
+        var picker = call.Single(o => o!["type"]!.GetValue<string>() == "function_call")!;
+        var output = JsonNode.Parse($$"""{"type":"function_call_output","call_id":"{{picker["call_id"]!.GetValue<string>()}}","output":"{}"}""")!;
+        var wait = await Send([UserText("new project"), .. call.Select(o => JsonNode.Parse(o!.ToJsonString())!), output], withPicker: true, "picker-en-app");
+        var question = wait.Single()!["content"]![0]!["text"]!.GetValue<string>();
+        Assert.StartsWith("Pick the project in the window above, or reply with its number:", question);
+        Assert.Contains("1. **Board / Web**", question);
+    }
+
+    [Fact]
     public async Task A_later_message_starts_the_scenario_when_the_first_one_matched_none()
     {
         var minted = await (await _client.PostAsJsonAsync("/_emulator/keys",

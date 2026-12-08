@@ -1,0 +1,17 @@
+name: project-en
+description: Test scenario with its own picker words (English), so the Danish defaults are not the only text.
+trigger:
+  promptRegex: '(?i)^\s*new\s+project'
+picker:
+  lead: "Pick the project in the window above, or reply with its number:"
+  otherwise: "Reply with the number or the name."
+steps:
+  - text: "Which project?"
+    calls:
+      - askProject:
+          question: "Which project is this for?"
+  - when: '.'
+    text: "Wiring $projectName."
+    calls:
+      - shell: "git remote add origin $projectRemote"
+  - text: "Done."

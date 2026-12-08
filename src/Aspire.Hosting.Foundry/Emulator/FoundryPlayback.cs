@@ -243,7 +243,7 @@ public sealed class FoundryPlayback(FoundryScenarioStore scenarios)
         foreach (var call in step.Calls)
         {
             var callId = $"{CallIdPrefix}s{index}_{n++}_{RandomNumberGenerator.GetHexString(8, lowercase: true)}";
-            if (ResolveCall(call, view, callId, Sub) is not { } item) continue;
+            if (ResolveCall(call, view, callId, Sub, scenario.Picker) is not { } item) continue;
             // A question asked in the chat joins the step's text: every assistant message counts as a
             // turn, so a second one would put the next request a step past the gate that reads its answer.
             if (item is PlannedMessage asked && plan.Items.Count > 0 && plan.Items[^1] is PlannedMessage said)
@@ -273,8 +273,8 @@ public sealed class FoundryPlayback(FoundryScenarioStore scenarios)
         }
 
         _gateWaits.AddOrUpdate(waitKey, 1, (_, n) => n + 1);
-        var lead = m.Groups[2].Value == "pick" ? "Vælg projektet i vinduet herover, eller svar med nummeret:" : null;
-        plan.Items.Add(new PlannedMessage(NewId("msg"), AskProjectInText(ask, view, Sub, lead)));
+        var lead = m.Groups[2].Value == "pick" ? Sub(scenario.Picker.Lead) : null;
+        plan.Items.Add(new PlannedMessage(NewId("msg"), AskProjectInText(ask, view, Sub, scenario.Picker, lead)));
         return plan;
     }
 
@@ -292,7 +292,7 @@ public sealed class FoundryPlayback(FoundryScenarioStore scenarios)
         return plan;
     }
 
-    private static PlannedItem? ResolveCall(FoundryScenarioCall call, ConversationView view, string callId, Func<string, string> sub)
+    private static PlannedItem? ResolveCall(FoundryScenarioCall call, ConversationView view, string callId, Func<string, string> sub, FoundryScenarioPicker picker)
     {
         var tools = view.Tools;
         AdvertisedTool? Find(params string[] names) =>
@@ -327,7 +327,7 @@ public sealed class FoundryPlayback(FoundryScenarioStore scenarios)
                 return new PlannedToolSearchCall(NewId("ts"), PickerCallId(step, "find"), FoundryMcp.PickerTool);
             return view.PlanMode && Find("request_user_input") is { } input
                 ? new PlannedFunctionCall(NewId("fc"), callId, input.Name, Json(AskProject(ask, view, sub)))
-                : new PlannedMessage(NewId("msg"), AskProjectInText(ask, view, sub));
+                : new PlannedMessage(NewId("msg"), AskProjectInText(ask, view, sub, picker));
         }
 
         if (call.ApplyPatch is { Length: > 0 } patch)
@@ -443,12 +443,12 @@ public sealed class FoundryPlayback(FoundryScenarioStore scenarios)
     // Codex offers request_user_input in Plan mode only, so outside it the same question is asked in the
     // chat, numbered, and the next reply answers it with a number or a name. Under the portal's picker the list
     // is the way to answer when the app does not render, and leads with a pointer to it instead.
-    private static string AskProjectInText(FoundryScenarioAsk ask, ConversationView view, Func<string, string> sub, string? lead = null)
+    private static string AskProjectInText(FoundryScenarioAsk ask, ConversationView view, Func<string, string> sub, FoundryScenarioPicker picker, string? lead = null)
     {
         var text = new StringBuilder(lead ?? sub(ask.Question));
         for (var i = 0; i < view.Projects.Count; i++)
             text.Append(CultureInfo.InvariantCulture, $"\n{i + 1}. **{view.Projects[i].Label}**");
-        text.Append(view.Projects.Count > 0 ? lead is null ? "\n\nSvar med nummeret eller navnet." : "" : $"\n\n{sub(ask.OtherDescription)}");
+        text.Append(view.Projects.Count > 0 ? lead is null ? "\n\n" + sub(picker.Otherwise) : "" : $"\n\n{sub(ask.OtherDescription)}");
         return text.ToString();
     }
 

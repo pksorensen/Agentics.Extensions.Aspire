@@ -25,6 +25,26 @@ public sealed class FoundryScenario
     public string OnExhausted { get; set; } = "fallback";
 
     public List<FoundryScenarioStep> Steps { get; set; } = [];
+
+    /// <summary>The words around the project question asked in the chat (see <see cref="FoundryScenarioCall.AskProject"/>).</summary>
+    public FoundryScenarioPicker Picker { get => _picker; set => _picker = value ?? new(); }
+    private FoundryScenarioPicker _picker = new();
+}
+
+/// <summary>
+/// The chat text around an <c>askProject</c> list. <see cref="Lead"/> replaces the question when the
+/// portal's picker app was shown (it points at the app); <see cref="Otherwise"/> follows the numbered list
+/// when the question is asked in the chat alone. The defaults are the Danish the existing scenarios were written with.
+/// </summary>
+public sealed class FoundryScenarioPicker
+{
+    public string Lead { get => _lead; set => _lead = value ?? DefaultLead; }
+    public string Otherwise { get => _otherwise; set => _otherwise = value ?? DefaultOtherwise; }
+
+    public const string DefaultLead = "Vælg projektet i vinduet herover, eller svar med nummeret:";
+    public const string DefaultOtherwise = "Svar med nummeret eller navnet.";
+    private string _lead = DefaultLead;
+    private string _otherwise = DefaultOtherwise;
 }
 
 public sealed class FoundryScenarioTrigger
