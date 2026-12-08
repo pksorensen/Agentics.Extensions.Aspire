@@ -17,6 +17,8 @@ public static class MicrosoftTenantWorkloadHostingExtensions
     /// <c>aud</c> = <paramref name="clientId"/>. With
     /// <paramref name="assignmentRequired"/> (Entra's "Assignment required?") a
     /// caller holding none of the roles is refused a token.
+    /// <paramref name="appIdUriAudience"/> issues <c>aud</c> = <paramref name="appIdUri"/>
+    /// instead, as Entra does for a first-party API such as Power BI.
     /// </summary>
     public static IResourceBuilder<MicrosoftTenantResource> AddApiRegistration(
         this IResourceBuilder<MicrosoftTenantResource> tenant,
@@ -24,7 +26,8 @@ public static class MicrosoftTenantWorkloadHostingExtensions
         string clientId,
         string appIdUri,
         IReadOnlyList<string> appRoles,
-        bool assignmentRequired = true)
+        bool assignmentRequired = true,
+        bool appIdUriAudience = false)
     {
         ArgumentNullException.ThrowIfNull(tenant);
         ArgumentException.ThrowIfNullOrWhiteSpace(displayName);
@@ -34,7 +37,7 @@ public static class MicrosoftTenantWorkloadHostingExtensions
         if (tenant.Resource.Apis.Any(a => string.Equals(a.ClientId, clientId, StringComparison.OrdinalIgnoreCase)))
             throw new ArgumentException($"API '{clientId}' is already seeded.", nameof(clientId));
 
-        tenant.Resource.Apis.Add(new(displayName, clientId, appIdUri.TrimEnd('/'), [.. appRoles], assignmentRequired));
+        tenant.Resource.Apis.Add(new(displayName, clientId, appIdUri.TrimEnd('/'), [.. appRoles], assignmentRequired, appIdUriAudience));
         return tenant;
     }
 

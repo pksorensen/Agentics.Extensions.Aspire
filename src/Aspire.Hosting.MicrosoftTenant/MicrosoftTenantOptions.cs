@@ -125,13 +125,19 @@ public sealed record MicrosoftTenantSeed(
 /// <paramref name="AssignmentRequired"/> mirrors "Assignment required?" on the
 /// enterprise app: a caller holding none of <paramref name="AppRoles"/> is refused
 /// a token, rather than given one without roles.
+///
+/// <paramref name="AppIdUriAudience"/> makes <c>aud</c> the application ID URI
+/// instead of the client id — the shape Microsoft's own first-party APIs get, such
+/// as Power BI (<c>https://analysis.windows.net/powerbi/api</c>). A registration
+/// with it also answers user scopes under its URI, whatever the scheme.
 /// </summary>
 public sealed record MicrosoftTenantApiRegistration(
     string DisplayName,
     string ClientId,
     string AppIdUri,
     IReadOnlyList<string> AppRoles,
-    bool AssignmentRequired = true);
+    bool AssignmentRequired = true,
+    bool AppIdUriAudience = false);
 
 /// <summary>
 /// A managed identity, as an Azure resource would have one. A workload uses it

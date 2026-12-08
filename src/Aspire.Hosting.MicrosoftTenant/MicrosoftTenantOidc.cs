@@ -368,8 +368,9 @@ public static class MicrosoftTenantOidc
         DateTimeOffset now)
     {
         var scopes = Scopes(scope);
+        string? ResourceOfScope(string s) => ResourceOf(s) ?? tenant.Workloads.FindApiByScope(s)?.AppIdUri;
         var resource = scopes
-            .Select(ResourceOf)
+            .Select(ResourceOfScope)
             .FirstOrDefault(r => r is not null);
 
         var claims = new Dictionary<string, object?>
@@ -395,7 +396,7 @@ public static class MicrosoftTenantOidc
         else
         {
             var names = scopes
-                .Where(s => string.Equals(ResourceOf(s), resource, StringComparison.OrdinalIgnoreCase))
+                .Where(s => string.Equals(ResourceOfScope(s), resource, StringComparison.OrdinalIgnoreCase))
                 .Select(s => s[(resource.Length + 1)..])
                 .Where(s => s.Length > 0 && s != ".default")
                 .ToArray();

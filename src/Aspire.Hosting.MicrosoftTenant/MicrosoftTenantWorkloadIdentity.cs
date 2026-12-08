@@ -38,6 +38,19 @@ internal sealed class WorkloadIdentities
     /// a <c>.default</c> scope names. Entra accepts the application ID URI and the
     /// bare client id alike.
     /// </summary>
+    /// <summary>
+    /// The seeded API whose application ID URI a user scope falls under, for the
+    /// registrations that answer that way (<see cref="MicrosoftTenantApiRegistration.AppIdUriAudience"/>):
+    /// <c>https://analysis.windows.net/powerbi/api/Dataset.Read.All</c> → that API.
+    /// </summary>
+    public MicrosoftTenantApiRegistration? FindApiByScope(string scope)
+    {
+        foreach (var api in _apisByAppIdUri.Values)
+            if (api.AppIdUriAudience && scope.StartsWith(api.AppIdUri + "/", StringComparison.OrdinalIgnoreCase))
+                return api;
+        return null;
+    }
+
     public MicrosoftTenantApiRegistration? FindApi(string resource)
     {
         var key = resource.Trim().TrimEnd('/');
@@ -112,14 +125,17 @@ internal static class WorkloadIdentityEndpoints
     }
 
     /// <summary><c>api://x/.default</c> → <c>api://x</c>, and a bare
-    /// <c>{guid}/.default</c> → <c>{guid}</c>; anything else → null, which keeps
-    /// the older opaque client-credentials token for Graph-style callers.</summary>
+    /// <c>{guid}/.default</c> → <c>{guid}</c>, <c>https://x/.default</c> →
+    /// <c>https://x</c>; anything else → null. A resource that is not a seeded API
+    /// still gets the older opaque client-credentials token Graph-style callers expect.</summary>
     public static string? ResourceOfDefaultScope(string scope)
     {
         var single = scope.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (single.Length != 1 || !single[0].EndsWith("/.default", StringComparison.OrdinalIgnoreCase)) return null;
         var resource = single[0][..^"/.default".Length];
-        return resource.StartsWith("api://", StringComparison.OrdinalIgnoreCase) || Guid.TryParse(resource, out _)
+        return resource.StartsWith("api://", StringComparison.OrdinalIgnoreCase)
+            || resource.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+            || Guid.TryParse(resource, out _)
             ? resource
             : null;
     }
@@ -183,7 +199,7 @@ internal static class WorkloadIdentityEndpoints
         var claims = new Dictionary<string, object?>
         {
             ["iss"] = tenant.Issuer(request),
-            ["aud"] = api.ClientId,
+            ["aud"] = api.AppIdUriAudience ? api.AppIdUri : api.ClientId,
             ["sub"] = principalObjectId,
             ["oid"] = principalObjectId,
             ["azp"] = principalClientId,
