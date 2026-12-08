@@ -15,7 +15,9 @@ builder.Services.AddSingleton<TokenService>();
 builder.Services.AddSingleton<IdentityProvider>();
 // Brokered sign-in reads the Location of the provider's sign-in redirect, so this client never follows one.
 builder.Services.AddHttpClient(IdentityProvider.ClientName, c => c.Timeout = TimeSpan.FromSeconds(15))
-    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false })
+    .AddHttpMessageHandler(sp => new BackchannelHandler(sp.GetRequiredService<EmulatorConfig>().SignIn?.Backchannel,
+        sp.GetRequiredService<EmulatorConfig>().SignIn?.Issuer));
 builder.Services.AddSingleton<SignInState>();
 builder.Services.AddSingleton<LimitWindows>();
 builder.Services.AddSingleton<UpstreamMirror>();

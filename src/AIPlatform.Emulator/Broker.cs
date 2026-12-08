@@ -8,6 +8,29 @@ using Microsoft.AspNetCore.WebUtilities;
 
 namespace AIPlatform.Emulator;
 
+/// <summary>
+/// Sends server-side calls for the issuer's origin to <c>signIn.backchannel</c> (a platform in a container
+/// reaches the tenant by its container name, not by the browser's <c>localhost</c> address). The request
+/// keeps the issuer's <c>Host</c>, so the provider builds the same issuer and endpoint URLs either way.
+/// </summary>
+public sealed class BackchannelHandler(string? backchannel, string? issuer) : DelegatingHandler
+{
+    private readonly Uri? _to = backchannel is null ? null : new Uri(backchannel);
+    private readonly Uri? _from = issuer is null ? null : new Uri(issuer);
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+    {
+        if (_to is not null && _from is not null && request.RequestUri is { } uri
+            && string.Equals(uri.Scheme, _from.Scheme, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(uri.Authority, _from.Authority, StringComparison.OrdinalIgnoreCase))
+        {
+            request.Headers.Host = _from.Authority;
+            request.RequestUri = new UriBuilder(uri) { Scheme = _to.Scheme, Host = _to.Host, Port = _to.Port }.Uri;
+        }
+        return base.SendAsync(request, ct);
+    }
+}
+
 /// <summary>A brokered sign-in in flight: the provider round trip for one device code.</summary>
 public sealed record PendingBrokeredLogin(string UserCode, string Verifier, string RedirectUri, DateTimeOffset ExpiresAt);
 

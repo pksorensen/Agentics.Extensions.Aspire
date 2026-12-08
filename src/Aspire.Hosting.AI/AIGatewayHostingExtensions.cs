@@ -3,6 +3,7 @@ using System.Text.Json;
 using Aspire.Hosting.AI;
 using Aspire.Hosting.ApplicationModel;
 using Aspire.Hosting.Foundry;
+using Aspire.Hosting.MicrosoftTenant;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Logging;
@@ -423,7 +424,10 @@ public static class AIGatewayHostingExtensions
             Models = gateway.Models.ToList(),
             TierDefaults = new Dictionary<string, string>(gateway.TierDefaults),
             SeedProjects = gateway.SeedProjects.ToList(),
-            SignIn = gateway.SignIn?.ToConfig(),
+            // A platform in a container reaches the tenant by its container address; the issuer stays public.
+            SignIn = gateway.SignIn is { } bound && container
+                ? bound.ToConfig() with { Backchannel = BackchannelToken(tokens, bound.Tenant) }
+                : gateway.SignIn?.ToConfig(),
             Branding = PageBranding(gateway, options),
         };
         var json = JsonSerializer.Serialize(config, AIPlatformEmulatorConfig.JsonOptions);
@@ -445,6 +449,14 @@ public static class AIGatewayHostingExtensions
         new("mikkel.lund@tangkraft.test", "Mikkel Lund", false),
         new("anders.berg@tangkraft.test", "Anders Berg", true),
     ];
+
+    private static string BackchannelToken(List<(string Token, EndpointReference Endpoint)> tokens,
+        MicrosoftTenantResource tenant)
+    {
+        const string token = "__AIP_SIGNIN_BACKCHANNEL__";
+        tokens.Add((token, new EndpointReference(tenant, MicrosoftTenantResource.HttpEndpointName)));
+        return token;
+    }
 
     private static ReferenceExpression Splice(string json, List<(string Token, EndpointReference Endpoint)> tokens)
     {

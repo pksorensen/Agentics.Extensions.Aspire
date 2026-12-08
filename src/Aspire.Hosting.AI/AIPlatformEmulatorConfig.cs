@@ -48,7 +48,7 @@ public sealed record AIPlatformPageBranding(string? AccentColor, string? Backgro
 public sealed record AIPlatformUser(string Username, string Name, bool Admin);
 
 /// <summary>The identity provider the platform brokers to (spec §7.2).</summary>
-public sealed record AIPlatformSignInConfig(string Issuer, string ClientId, string PortalClientId, string? Audience, string AdminRole, string? DisplayName);
+public sealed record AIPlatformSignInConfig(string Issuer, string ClientId, string PortalClientId, string? Audience, string AdminRole, string? DisplayName, string? Backchannel = null);
 
 public sealed record AIPlatformClient(string ClientId, IReadOnlyList<string> Grants, IReadOnlyList<string>? RedirectUris = null);
 

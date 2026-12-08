@@ -145,9 +145,16 @@ public sealed class SignInConfig
     /// <summary>Display name of the provider on the platform's own pages.</summary>
     public string? DisplayName { get; set; }
 
+    /// <summary>Where the platform itself reaches the provider, when that differs from the issuer's
+    /// address: a platform in a container cannot call <c>localhost:7365</c>. Server-side calls to the
+    /// issuer's origin go here instead, with the issuer's <c>Host</c>, so the provider still answers as
+    /// itself. Browsers keep the issuer's address. Unset means the issuer's address.</summary>
+    public string? Backchannel { get; set; }
+
     internal void Normalise(string publicUrl)
     {
         Issuer = Issuer.Trim().TrimEnd('/');
+        Backchannel = string.IsNullOrWhiteSpace(Backchannel) ? null : Backchannel.Trim().TrimEnd('/');
         if (string.IsNullOrWhiteSpace(Issuer)) throw new InvalidOperationException("signIn.issuer is required.");
         if (string.IsNullOrWhiteSpace(ClientId)) throw new InvalidOperationException("signIn.clientId is required.");
         if (string.IsNullOrWhiteSpace(Audience))
