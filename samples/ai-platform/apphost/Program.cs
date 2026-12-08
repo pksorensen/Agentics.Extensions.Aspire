@@ -1,4 +1,5 @@
 using Aspire.Hosting.Foundry;
+using Aspire.Hosting.MicrosoftTenant;
 using Microsoft.Extensions.Configuration;
 using System.Text.Json;
 
@@ -34,6 +35,27 @@ var foundry = builder.AddDotnetProject("foundry", "../../../src/Foundry.Emulator
     .WithEnvironment("DOTNET_hostBuilder__reloadConfigOnChange", "false")
     .WithHttpHealthCheck("/healthz");
 
+// Sign-in: the Microsoft tenant (Entra) emulator, built from this checkout so it matches the
+// platform. People are tenant users; the Platform.Admin app role makes an admin.
+const string TenantId = "7a4c0000-0000-4000-8000-0000000000a1";   // fictional
+var tenant = builder.AddMicrosoftTenant("tangkraft.test", TenantId, o =>
+        {
+            o.HostPort = P("Tenant", 7365);
+            o.AllowUnknownUsers = false;
+            o.DockerfileContext = Path.GetFullPath(Path.Combine(builder.AppHostDirectory, "../../.."));
+        }, name: "tangkraft-id")
+    .AddUser("mikkel.lund@tangkraft.test", "Mikkel Lund", "Developer", [])
+    .AddUser("anders.berg@tangkraft.test", "Anders Berg", "Platform owner", ["Platform.Admin"])
+    .WithCompanyBranding(b =>
+    {
+        b.Logo = "branding/tangkraft-wordmark.svg";   // drawn for the demo
+        b.AccentColor = "#0f5c4d";
+        b.BackgroundColor = "#eef5f2";
+        b.BackgroundImage = "branding/background.svg";
+        b.SignInText = "Fictional demo company. Pick a person to sign in as.";
+    })
+    .WithEnvironment("DOTNET_hostBuilder__reloadConfigOnChange", "false");
+
 // The platform: the ai-platform/1 emulator, from source, in front of Foundry.
 var ai = builder.AddAIGateway("ai")
     .RunAsEmulator(o =>
@@ -49,8 +71,7 @@ var ai = builder.AddAIGateway("ai")
         .Model("code-eu", "gpt-5.1-codex", "gpt-5.1-codex", ["SE"])
         .Model("chat-global", "gpt-5.1-global", "gpt-5.1", ["global"])
         .Default("chat", "chat-eu").Default("chat-small", "chat-small-eu").Default("code", "code-eu"))
-    .WithUser("mikkel.lund@tangkraft.test", "Mikkel Lund")
-    .WithUser("anders.berg@tangkraft.test", "Anders Berg", admin: true);
+    .WithSignIn(tenant, o => o.DisplayName = "Tangkraft sign-in");
 
 // The Home portal is the first consumer: it waits for its own registration in project "home".
 var mode = builder.Configuration["HomePortal:Mode"] ?? "ready";   // ready | codex

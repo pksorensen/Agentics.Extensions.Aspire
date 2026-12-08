@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="220" height="40" viewBox="0 0 220 40" role="img" aria-label="Tangkraft">
+  <!-- Drawn for the neutral demo. Tangkraft is fictional. -->
+  <g fill="none" stroke="#0f5c4d" stroke-width="3" stroke-linecap="round">
+    <path d="M6 30c6-14 10-20 14-22M14 32c4-10 8-16 13-19M22 33c3-7 6-11 10-13"/>
+  </g>
+  <text x="44" y="28" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="22" font-weight="700" letter-spacing="1.5" fill="#12312b">TANGKRAFT</text>
+</svg>

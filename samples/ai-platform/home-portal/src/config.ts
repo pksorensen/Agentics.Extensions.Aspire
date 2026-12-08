@@ -97,8 +97,8 @@ export async function boot(): Promise<Boot> {
   const base = config.platformUrl.replace(/\/+$/, '');
   const discovery = await json<Discovery>(`${base}/.well-known/ai-platform`, 'The AI platform');
   checkDiscovery(discovery, base);
-  if (discovery.auth.brokered) throw new Error('This platform brokers sign-in. Home signs people in directly with the issuer only.');
-  // spec §6.4 rule 4: with brokered false, the endpoints come from the issuer's own metadata.
+  // spec §6.4 rule 4: the endpoints come from the issuer's own metadata. A brokered platform
+  // (§7.2) brokers only the device flow for tools; a browser signs in at the issuer directly.
   const issuerUrl = `${discovery.auth.issuer.replace(/\/+$/, '')}/.well-known/openid-configuration`;
   let issuer: IssuerMetadata;
   try {

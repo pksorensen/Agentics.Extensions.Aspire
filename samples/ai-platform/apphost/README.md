@@ -6,6 +6,7 @@ exist, and every key in `Program.cs` is a local constant, not a secret.
 | Resource | What it is | URL |
 | --- | --- | --- |
 | `foundry` | the Foundry emulator, from source, with four deployments in one Swedish account | http://localhost:7381 |
+| `tangkraft-id` | the Microsoft tenant (Entra) emulator, built from this checkout: Tangkraft's sign-in, with Mikkel Lund and Anders Berg (admin, app role `Platform.Admin`) | http://localhost:7365 |
 | `ai` → `ai-emulator` | the ai-platform/1 emulator, "Tangkraft AI", in front of Foundry | http://localhost:7300 |
 | `home` | the Home portal: my access, my projects, my usage | http://localhost:7373 |
 | `home-ai` | Home's registration in project `home`; Home waits for it | — |
@@ -63,8 +64,9 @@ there is one, which may be another AppHost entirely. This folder's `aspire.confi
    pks ai login http://localhost:7300
    ```
 
-   Open the link and click **Mikkel Lund**; picking the person is the approval. Within a few
-   seconds `home-ai` moves on.
+   Open the link and press **Continue to Tangkraft sign-in**. The platform sends you on to
+   Tangkraft's sign-in page at the tenant emulator; pick **Mikkel Lund**. Within a few seconds
+   `home-ai` moves on. The token `pks ai` keeps is the tenant's own, not the platform's.
 3. It now asks for the project:
 
    ```bash
@@ -73,7 +75,8 @@ there is one, which may be another AppHost entirely. This folder's `aspire.confi
 
 4. `home-ai` turns `Running` with `home/home (dev): chat → chat-eu`, and `home` starts with
    `AI_URI`, `AI_KEY`, `AI_MODELNAME=chat` and the `OPENAI_*` variables.
-5. Open http://localhost:7373, click **Sign in** and pick **Mikkel Lund**. The portal has four
+5. Open http://localhost:7373, click **Sign in** and pick **Mikkel Lund** on the same Tangkraft
+   sign-in page. The portal has four
    pages:
    - **Overview**: your projects, tokens this month, and an *Ask the platform* box (the portal's
      own registration, role `chat`; try "What can I build on this platform?");
@@ -146,8 +149,13 @@ rm -rf .local                     # platform state, PKS_AI_HOME, CODEX_HOME and 
 - **State survives restarts.** Logins, projects and keys live in `.local/ai-platform/ai`; the
   sign-in and developer keys live in `$PKS_AI_HOME` (default `~/.pks-cli/ai`). After a restart
   the cached key is reused. Delete `.local/` for a clean demo.
-- **Ports** are in `appsettings.json` (`Ports:Platform`, `Ports:Foundry`, `Ports:Portal`). The
-  platform's address is its identity, so changing the port means signing in again.
+- **Ports** are in `appsettings.json` (`Ports:Platform`, `Ports:Foundry`, `Ports:Portal`,
+  `Ports:Tenant`). The platform's address is its identity, so changing the port means signing in
+  again.
+- **Sign-in is the tenant emulator** (`ai.WithSignIn(tenant)` in `Program.cs`). Its first start
+  builds a container image from this checkout, which takes a minute. It keeps its signing key in
+  memory: after restarting it, run `pks ai logout` and sign in again. Without a tenant
+  (`ai.WithUser(...)` instead), the platform serves its own simple picker at `/idp`.
 - **Scenarios.** Foundry plays scripted replies from `../scenarios`: the portal build for Codex,
   and `ask-anything.yaml` for any question on the chat role, so the Ask box never shows the
   emulator's echo.

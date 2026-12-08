@@ -94,7 +94,7 @@ function send(res: Parameters<Connect.NextHandleFunction>[1], status: number, bo
 
 function runtime(): Plugin {
   const config: Connect.NextHandleFunction = (_req, res) =>
-    send(res, 200, { platformUrl, project: env.AI_PROJECT || 'home', app: env.AI_APP || 'home', clientId: 'aip-portal', theme: theme() });
+    send(res, 200, { platformUrl, project: env.AI_PROJECT || 'home', app: env.AI_APP || 'home', clientId: env.AIP_PORTAL_CLIENT_ID || 'aip-portal', theme: theme() });
 
   // Fallback for the issuer's OpenID metadata when the browser cannot read it cross-origin. The
   // issuer is taken from the platform's own discovery document, never from the request.

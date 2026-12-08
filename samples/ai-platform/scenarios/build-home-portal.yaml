@@ -98,6 +98,45 @@ steps:
             `shape.radius` `--radius`. The marker is always shown; a marker that does not say "Fictional demo"
             gets it in front.
 
+            ### The signed-out front page
+
+            A signed-out person sees a full-bleed front page: wordmark, eyebrow, headline, lead, one sign-in
+            button and a note, with the marker in the footer. All of it comes from the theme's `hero` block:
+
+            ```json
+            {
+              "wordmarkSvg": "wordmark-light.svg",
+              "hero": {
+                "eyebrow": "{platform}",
+                "headline": "{wordmark} {product}:\nyour AI workspace",
+                "lead": "Your access, your projects and your token usage in one place.",
+                "button": "Sign in with your {wordmark} account",
+                "note": "Your keys, projects and token usage are tied to your account on {platform}.",
+                "background": "hero.svg",
+                "pattern": "currents",
+                "wordmarkSvg": "wordmark-light.svg",
+                "colors": {
+                  "background": "#0f3a31", "text": "#f3f6f1", "muted": "#b9cbc2", "eyebrow": "#e2bd73",
+                  "button": "#e2bd73", "onButton": "#10261f", "buttonHover": "#efcf8f",
+                  "line": "#4f8f7a", "lineAccent": "#e2bd73"
+                }
+              }
+            }
+            ```
+
+            - Text may use `{product}`, `{platform}` (the name in discovery) and `{wordmark}`; a `\n` in the
+              headline is a line break.
+            - `background` is an image (`.svg`, `.png`, `.jpg`, `.webp`, up to 512 KB) that covers the page,
+              anchored right; the left of the page is shaded with `colors.background`, so draw the image to
+              fade into that colour. Without an image the portal draws its own line field (`pattern:
+              "currents"`) in `colors.line` and `colors.lineAccent`; `"none"` leaves the colour plain.
+            - `wordmarkSvg` at the top level is the wordmark on the sidebar (on `colors.primaryDark`);
+              `hero.wordmarkSvg` overrides it on the front page. Without either, the wordmark is text.
+            - Image paths are relative to the theme file. The dev server inlines them into `/config.json`
+              as data URIs; nothing else is read from disk.
+
+            The neutral default is a deep green page with the generated line field.
+
             ## Checks
 
             ```bash
@@ -4006,9 +4045,11 @@ steps:
               'src/pages/Access.tsx': 'My access: scopes, project memberships and the platform\'s model catalogue.',
               'src/pages/Projects.tsx': 'My projects, with each app\'s grant: roles, the platform model each resolves to, where it runs, and the limits.',
               'src/pages/Usage.tsx': 'Usage this month, by project, by app and model, and my own share.',
+              'src/pages/SignIn.tsx': 'The signed-out front page: the theme\'s background or a generated line field, the wordmark, one headline and the sign-in button. All of it comes from the theme file.',
               'src/pages/NewProject.tsx': 'Start a project: create it, register its first app and ask for a dev grant, then show the next commands.',
               'src/styles/tokens.css': 'Design tokens. Every colour, the font stack and the radius are variables, so a theme file can change them.',
               'src/styles/base.css': 'Base styles and the shell layout.',
+              'src/styles/signin.css': 'Styles for the front page. Its colours are hero variables the theme sets.',
               'src/styles/components.css': 'Component styles: cards, tables, tags, forms.',
               'scripts/home-dev.sh': 'The start script the AppHost runs. It waits for package.json, installs once and starts Vite on the injected port.',
               'scripts/portal-check.mjs': 'A headless check: sign in through the picker, find the Home project, start a second one and wait for its grant.',
@@ -4271,7 +4312,8 @@ steps:
               await page.locator('body[data-aip-portal="1"]').waitFor({ state: 'attached' });
               await page.locator('[data-action="sign-in"]').click();
 
-              step(`pick ${user} on the platform's sign-in page`);
+              await page.waitForURL((u) => !u.toString().startsWith(portal));
+              step(`pick ${user} on the issuer's sign-in page (${new URL(page.url()).origin})`);
               const pick = page
                 .locator(`button[value="${css(user)}"], [data-username="${css(user)}"] button, button:has-text("${css(user)}"), [data-username="${css(user)}"]`)
                 .first();
@@ -4373,7 +4415,7 @@ steps:
           content: |
             import { useCallback, useEffect, useState, type ReactNode } from 'react';
             import { api, SIGNED_OUT, setBoot, type Me } from './api';
-            import { completeSignIn, isSignedIn, signOut, startSignIn } from './auth';
+            import { completeSignIn, isSignedIn, signOut } from './auth';
             import { boot as runBoot, type Boot } from './config';
             import { useRoute, type Route } from './router';
             import { Avatar, FictionalMarker, Problem } from './ui';
@@ -4382,6 +4424,7 @@ steps:
             import { Projects, ProjectPage } from './pages/Projects';
             import { UsagePage } from './pages/Usage';
             import { NewProject } from './pages/NewProject';
+            import { SignIn } from './pages/SignIn';
 
             type State =
               | { s: 'loading' }
@@ -4442,19 +4485,7 @@ steps:
                 );
               const theme = state.boot.config.theme;
               const marker = markerText(theme.marker);
-              if (state.s === 'signed-out')
-                return (
-                  <Gate title={`Sign in to ${theme.product ?? 'Home'}`} marker={marker} wordmark={theme.wordmark}>
-                    <p className="lead">
-                      {theme.product ?? 'Home'} shows your access on <strong>{state.boot.discovery.platform.name}</strong>, your projects and your token
-                      usage, and lets you start a project.
-                    </p>
-                    {state.note && <p className="note">{state.note}</p>}
-                    <button type="button" className="button primary" data-action="sign-in" onClick={() => void startSignIn(state.boot)}>
-                      Sign in
-                    </button>
-                  </Gate>
-                );
+              if (state.s === 'signed-out') return <SignIn boot={state.boot} note={state.note} marker={marker} />;
               return (
                 <Shell
                   boot={state.boot}
@@ -4473,11 +4504,10 @@ steps:
               return /fictional demo/i.test(text) ? text : `Fictional demo · ${text}`;
             }
 
-            function Gate({ title, marker, wordmark, children }: { title: string; marker: string; wordmark?: string; children: ReactNode }) {
+            function Gate({ title, marker, children }: { title: string; marker: string; children: ReactNode }) {
               return (
                 <div className="gate">
                   <div className="gate-card">
-                    {wordmark && <span className="wordmark-name">{wordmark}</span>}
                     <h1 className="display">{title}</h1>
                     {children}
                   </div>
@@ -4527,7 +4557,11 @@ steps:
                 <div className="shell">
                   <aside className="sidebar" aria-label="Main">
                     <a href="#/" className="wordmark" aria-label={product}>
-                      <span className="wordmark-name">{theme.wordmark ?? platform.name}</span>
+                      {theme.wordmarkSvg ? (
+                        <img className="wordmark-image" src={theme.wordmarkSvg} alt={theme.wordmark ?? platform.name} />
+                      ) : (
+                        <span className="wordmark-name">{theme.wordmark ?? platform.name}</span>
+                      )}
                       <span className="wordmark-sub">{product}</span>
                     </a>
                     <nav className="sidebar-nav">
@@ -4908,7 +4942,10 @@ steps:
                 response_type: 'code',
                 client_id: b.config.clientId,
                 redirect_uri: redirectUri(),
-                scope: b.discovery.auth.scopes.develop ?? 'ai.develop',
+                // A brokered platform's issuer is an Entra-style tenant: it gives a refresh token only for offline_access.
+                scope: b.discovery.auth.brokered
+                  ? `${b.discovery.auth.scopes.develop} openid profile offline_access`
+                  : b.discovery.auth.scopes.develop ?? 'ai.develop',
                 state: pending.state,
                 code_challenge: await challenge(pending.verifier),
                 code_challenge_method: 'S256',
@@ -4995,8 +5032,32 @@ steps:
               colors?: Record<string, string>;
               font?: { ui?: string; code?: string };
               shape?: { radius?: string };
+              /** The wordmark as an image for the sidebar, on colors.primaryDark (a path in the theme file, a data URI here). */
+              wordmarkSvg?: string;
               /** Example name shown in "Start a project" (the id placeholder is made from it). */
               newProject?: { placeholder?: string };
+              /** The signed-out front page. */
+              hero?: Hero;
+            };
+
+            /**
+             * The signed-out front page. Text may use {product}, {platform} and {wordmark}; a line break in
+             * the headline is kept. The background is an image when one is set, else the generated pattern.
+             */
+            export type Hero = {
+              eyebrow?: string;
+              headline?: string;
+              lead?: string;
+              button?: string;
+              note?: string;
+              /** An image covering the page, anchored right (a path in the theme file, a data URI here). */
+              background?: string;
+              /** The generated background when there is no image: "currents" or "none". */
+              pattern?: string;
+              /** The wordmark on the hero, when it needs another colour than the sidebar's. */
+              wordmarkSvg?: string;
+              /** background, text, muted, eyebrow, button, onButton, buttonHover, line, lineAccent. */
+              colors?: Record<string, string>;
             };
 
             export type RuntimeConfig = { platformUrl: string; project: string; app: string; clientId: string; theme: Theme };
@@ -5059,8 +5120,8 @@ steps:
               const base = config.platformUrl.replace(/\/+$/, '');
               const discovery = await json<Discovery>(`${base}/.well-known/ai-platform`, 'The AI platform');
               checkDiscovery(discovery, base);
-              if (discovery.auth.brokered) throw new Error('This platform brokers sign-in. Home signs people in directly with the issuer only.');
-              // spec §6.4 rule 4: with brokered false, the endpoints come from the issuer's own metadata.
+              // spec §6.4 rule 4: the endpoints come from the issuer's own metadata. A brokered platform
+              // (§7.2) brokers only the device flow for tools; a browser signs in at the issuer directly.
               const issuerUrl = `${discovery.auth.issuer.replace(/\/+$/, '')}/.well-known/openid-configuration`;
               let issuer: IssuerMetadata;
               try {
@@ -5150,6 +5211,7 @@ steps:
             import './styles/tokens.css';
             import './styles/base.css';
             import './styles/components.css';
+            import './styles/signin.css';
 
             createRoot(document.getElementById('root')!).render(
               <StrictMode>
@@ -5894,6 +5956,151 @@ steps:
       inputTokens: 300
       outputTokens: 200
       cachedTokens: 0
+  - text: "The signed-out front page: the theme's background or a generated line field, the wordmark, one headline and the sign-in button. All of it comes from the theme file."
+    calls:
+      - writeFile:
+          path: src/pages/SignIn.tsx
+          content: |
+            import { useMemo, type CSSProperties } from 'react';
+            import type { Boot, Hero } from '../config';
+            import { startSignIn } from '../auth';
+            import { FictionalMarker } from '../ui';
+
+            // The signed-out front page: a full-bleed background (the theme's image, or a generated line field
+            // in the theme's colours), the wordmark, one headline and one button. Everything on it comes from
+            // the theme file's "hero" block; this file only decides the layout.
+
+            const HERO_COLORS: Record<string, string> = {
+              background: '--hero-bg',
+              text: '--hero-text',
+              muted: '--hero-muted',
+              eyebrow: '--hero-eyebrow',
+              button: '--hero-button',
+              onButton: '--hero-on-button',
+              buttonHover: '--hero-button-hover',
+              line: '--hero-line',
+              lineAccent: '--hero-line-accent',
+            };
+
+            function fill(text: string | undefined, vars: Record<string, string>): string {
+              return (text ?? '').replace(/\{(\w+)\}/g, (all, key: string) => vars[key] ?? all);
+            }
+
+            export function SignIn({ boot, note, marker }: { boot: Boot; note?: string; marker: string }) {
+              const theme = boot.config.theme;
+              const hero: Hero = theme.hero ?? {};
+              const platform = boot.discovery.platform;
+              const product = theme.product ?? 'Home';
+              const vars = { product, platform: platform.name, wordmark: theme.wordmark ?? platform.name };
+
+              const style = {} as Record<string, string>;
+              for (const [key, value] of Object.entries(hero.colors ?? {})) if (HERO_COLORS[key] && typeof value === 'string') style[HERO_COLORS[key]] = value;
+
+              const headline = fill(hero.headline || `${product}: your AI workspace`, vars).split('\n');
+              const wordmarkImage = hero.wordmarkSvg ?? theme.wordmarkSvg;
+
+              return (
+                <div className="signin" style={style as CSSProperties}>
+                  {hero.background ? (
+                    <img className="signin-bg" src={hero.background} alt="" aria-hidden="true" />
+                  ) : hero.pattern !== 'none' ? (
+                    <Currents className="signin-bg" />
+                  ) : null}
+                  <div className="signin-panel">
+                    <div className="signin-brand">
+                      {wordmarkImage ? (
+                        <img className="signin-wordmark" src={wordmarkImage} alt={vars.wordmark} />
+                      ) : (
+                        <span className="signin-wordmark-text">{vars.wordmark}</span>
+                      )}
+                      <span className="signin-product">{product}</span>
+                    </div>
+
+                    <div className="signin-body">
+                      <p className="signin-eyebrow">{fill(hero.eyebrow || '{platform}', vars)}</p>
+                      <h1 className="signin-display">
+                        {headline.map((line, i) => (
+                          <span key={i}>
+                            {i > 0 && <br />}
+                            {line}
+                          </span>
+                        ))}
+                      </h1>
+                      <p className="signin-lead">
+                        {fill(hero.lead || `Your access on {platform}, your projects and your token usage, in one place.`, vars)}
+                      </p>
+                      {note && (
+                        <p className="signin-problem" role="alert">
+                          {note}
+                        </p>
+                      )}
+                      <button type="button" className="signin-button" data-action="sign-in" onClick={() => void startSignIn(boot)}>
+                        {fill(hero.button || 'Sign in', vars)}
+                      </button>
+                      {hero.note && <p className="signin-note">{fill(hero.note, vars)}</p>}
+                    </div>
+
+                    <div className="signin-foot">
+                      <FictionalMarker text={marker} />
+                      <span>
+                        {platform.name}
+                        {platform.operator ? ` · run by ${platform.operator}` : ''}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              );
+            }
+
+            // ---- The generated background: slow currents ------------------------------------------------------
+            // Horizontal lines that bend like water over a weed bed, calm on the left and livelier towards the
+            // right, faded in from the right. Drawn in --hero-line, with a few lines in --hero-line-accent.
+
+            const VIEW_W = 1400;
+            const VIEW_H = 900;
+            const STEP = 28;
+            const GAP = 24;
+            const ACCENT = new Set([9, 17, 22]);
+            const r = (v: number) => Math.round(v * 10) / 10;
+
+            function currentPath(i: number): string {
+              const base = GAP / 2 + i * GAP;
+              let d = '';
+              for (let x = -STEP; x <= VIEW_W + STEP; x += STEP) {
+                const t = x / VIEW_W;
+                const lively = 0.15 + 0.85 * t * t;
+                const y = base + lively * (26 * Math.sin(x / 190 + i * 0.33) + 9 * Math.sin(x / 61 + i * 0.91)) + 14 * Math.sin(i * 0.5 + t * 2.4) * t;
+                d += `${x < 0 ? 'M' : 'L'}${r(x)} ${r(y)}`;
+              }
+              return d;
+            }
+
+            export function Currents({ className }: { className?: string }) {
+              const lines = useMemo(() => Array.from({ length: Math.ceil(VIEW_H / GAP) + 1 }, (_, i) => ({ i, d: currentPath(i) })), []);
+              return (
+                <svg className={`currents ${className ?? ''}`} viewBox={`0 0 ${VIEW_W} ${VIEW_H}`} preserveAspectRatio="xMaxYMid slice" aria-hidden="true">
+                  <defs>
+                    <radialGradient id="currents-fade" cx="82%" cy="45%" r="72%">
+                      <stop offset="0" stopColor="#fff" stopOpacity="1" />
+                      <stop offset="0.5" stopColor="#fff" stopOpacity="0.5" />
+                      <stop offset="1" stopColor="#fff" stopOpacity="0" />
+                    </radialGradient>
+                    <mask id="currents-mask">
+                      <rect width={VIEW_W} height={VIEW_H} fill="url(#currents-fade)" />
+                    </mask>
+                  </defs>
+                  <g mask="url(#currents-mask)">
+                    {lines.map(({ i, d }) => (
+                      <path key={i} d={d} className={ACCENT.has(i) ? 'currents-line currents-accent' : 'currents-line'} style={{ animationDelay: `${i * 35}ms` }} />
+                    ))}
+                  </g>
+                </svg>
+              );
+            }
+    usage:
+      inputTokens: 300
+      outputTokens: 200
+      cachedTokens: 0
   - text: Usage this month, by project, by app and model, and my own share.
     calls:
       - writeFile:
@@ -6200,6 +6407,14 @@ steps:
               font-weight: 700;
               font-size: 1.15rem;
               letter-spacing: 0.02em;
+            }
+
+            .wordmark-image {
+              display: block;
+              height: 26px;
+              width: auto;
+              max-width: 100%;
+              margin-bottom: 0.2rem;
             }
 
             .wordmark-sub {
@@ -6865,6 +7080,209 @@ steps:
       inputTokens: 300
       outputTokens: 200
       cachedTokens: 0
+  - text: Styles for the front page. Its colours are hero variables the theme sets.
+    calls:
+      - writeFile:
+          path: src/styles/signin.css
+          content: |
+            /* The signed-out front page (pages/SignIn.tsx). Its colours are --hero-* variables, set from the
+               theme's hero.colors; the fallbacks below derive them from the ordinary tokens. */
+            .signin {
+              --hero-bg: var(--color-primary-dark);
+              --hero-text: var(--color-on-primary);
+              --hero-muted: color-mix(in srgb, var(--hero-text) 72%, transparent);
+              --hero-eyebrow: color-mix(in srgb, var(--hero-text) 82%, transparent);
+              --hero-button: var(--color-on-primary);
+              --hero-on-button: var(--color-primary-dark);
+              --hero-button-hover: color-mix(in srgb, var(--hero-button) 86%, var(--hero-bg));
+              --hero-line: color-mix(in srgb, var(--hero-text) 32%, transparent);
+              --hero-line-accent: var(--color-accent);
+
+              position: relative;
+              min-height: 100vh;
+              display: flex;
+              overflow: hidden;
+              isolation: isolate;
+              background: var(--hero-bg);
+              color: var(--hero-text);
+            }
+
+            .signin-bg {
+              position: absolute;
+              inset: 0;
+              width: 100%;
+              height: 100%;
+              z-index: -1;
+              object-fit: cover;
+              object-position: right center;
+            }
+
+            .signin-panel {
+              display: flex;
+              flex-direction: column;
+              justify-content: space-between;
+              gap: 40px;
+              width: min(780px, 100%);
+              min-height: 100vh;
+              padding: 44px clamp(28px, 7vw, 104px);
+              background: linear-gradient(90deg, var(--hero-bg) 58%, color-mix(in srgb, var(--hero-bg) 0%, transparent));
+            }
+
+            .signin-brand {
+              display: flex;
+              align-items: center;
+              gap: 14px;
+            }
+
+            .signin-wordmark {
+              display: block;
+              height: 30px;
+              width: auto;
+            }
+
+            .signin-wordmark-text {
+              font-size: 1.35rem;
+              font-weight: 700;
+              letter-spacing: 0.02em;
+            }
+
+            .signin-product {
+              padding-left: 14px;
+              border-left: 1px solid color-mix(in srgb, var(--hero-text) 30%, transparent);
+              font-size: 0.95rem;
+              color: var(--hero-muted);
+            }
+
+            .signin-body {
+              max-width: 580px;
+            }
+
+            .signin-eyebrow {
+              font-size: 0.8rem;
+              font-weight: 600;
+              letter-spacing: 0.14em;
+              text-transform: uppercase;
+              color: var(--hero-eyebrow);
+              margin-bottom: 1.1rem;
+            }
+
+            .signin-display {
+              font-size: clamp(2.4rem, 4.6vw, 3.9rem);
+              line-height: 1.03;
+              font-weight: 300;
+              letter-spacing: -0.03em;
+              text-wrap: balance;
+            }
+
+            .signin-lead {
+              margin-top: 1.4rem;
+              max-width: 34em;
+              font-size: 1.15rem;
+              font-weight: 300;
+              line-height: 1.5;
+              color: var(--hero-muted);
+              text-wrap: balance;
+            }
+
+            .signin-button {
+              margin-top: 2.2rem;
+              display: inline-flex;
+              align-items: center;
+              gap: 0.5rem;
+              padding: 0.85rem 1.5rem;
+              font: inherit;
+              font-size: 1rem;
+              font-weight: 600;
+              border: 0;
+              border-radius: var(--radius);
+              background: var(--hero-button);
+              color: var(--hero-on-button);
+              cursor: pointer;
+              transition: background 0.15s ease;
+            }
+
+            .signin-button::after {
+              content: '→';
+              transition: transform 0.15s ease;
+            }
+
+            .signin-button:hover {
+              background: var(--hero-button-hover);
+            }
+
+            .signin-button:hover::after {
+              transform: translateX(3px);
+            }
+
+            .signin-button:focus-visible {
+              outline: 2px solid var(--hero-text);
+              outline-offset: 3px;
+            }
+
+            .signin-note {
+              margin-top: 1.4rem;
+              max-width: 46ch;
+              font-size: 0.82rem;
+              color: var(--hero-muted);
+              opacity: 0.85;
+            }
+
+            .signin-problem {
+              margin-top: 1.6rem;
+              padding: 0.85rem 1rem;
+              border: 1px solid color-mix(in srgb, var(--hero-text) 35%, transparent);
+              border-radius: var(--radius);
+              font-size: 0.92rem;
+            }
+
+            .signin-foot {
+              display: flex;
+              flex-wrap: wrap;
+              gap: 8px 18px;
+              align-items: center;
+              font-size: 0.8rem;
+              color: var(--hero-muted);
+            }
+
+            .signin .fictional {
+              color: var(--hero-text);
+            }
+
+            .currents-line {
+              fill: none;
+              stroke: var(--hero-line);
+              stroke-width: 0.9;
+              opacity: 0;
+              animation: currents-in 1.2s ease-out forwards;
+            }
+
+            .currents-accent {
+              stroke: var(--hero-line-accent);
+              stroke-width: 1.4;
+            }
+
+            @keyframes currents-in {
+              to {
+                opacity: 1;
+              }
+            }
+
+            @media (prefers-reduced-motion: reduce) {
+              .currents-line {
+                animation: none;
+                opacity: 1;
+              }
+            }
+
+            @media (max-width: 720px) {
+              .signin-panel {
+                background: color-mix(in srgb, var(--hero-bg) 88%, transparent);
+              }
+            }
+    usage:
+      inputTokens: 300
+      outputTokens: 200
+      cachedTokens: 0
   - text: Design tokens. Every colour, the font stack and the radius are variables, so a theme file can change them.
     calls:
       - writeFile:
@@ -7115,6 +7533,25 @@ steps:
               },
               "newProject": {
                 "placeholder": "Kundeservice"
+              },
+              "hero": {
+                "eyebrow": "{platform}",
+                "headline": "{wordmark} {product}:\nyour AI workspace",
+                "lead": "Your access, your projects and your token usage in one place. A new project is a minute away.",
+                "button": "Sign in with your {wordmark} account",
+                "note": "Your keys, projects and token usage are tied to your account on {platform}.",
+                "pattern": "currents",
+                "colors": {
+                  "background": "#0f3a31",
+                  "text": "#f3f6f1",
+                  "muted": "#b9cbc2",
+                  "eyebrow": "#e2bd73",
+                  "button": "#e2bd73",
+                  "onButton": "#10261f",
+                  "buttonHover": "#efcf8f",
+                  "line": "#4f8f7a",
+                  "lineAccent": "#e2bd73"
+                }
               }
             }
     usage:
@@ -7186,14 +7623,55 @@ steps:
               return out;
             }
 
+            // Images a theme may name, by path relative to its own file. The browser cannot read those paths,
+            // so they travel inlined in /config.json as data URIs. Only these keys are ever read from disk.
+            const IMAGE_TYPES: Record<string, string> = { svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' };
+            const MAX_IMAGE_BYTES = 512 * 1024;
+
+            function inline(path: unknown, dir: string, what: string): string | undefined {
+              if (typeof path !== 'string' || !path) return undefined;
+              if (path.startsWith('data:image/')) return path;
+              const type = IMAGE_TYPES[path.split('.').pop()?.toLowerCase() ?? ''];
+              if (!type) {
+                console.warn(`Theme ${what} ${path}: use .svg, .png, .jpg or .webp.`);
+                return undefined;
+              }
+              try {
+                const bytes = readFileSync(resolve(dir, path));
+                if (bytes.length > MAX_IMAGE_BYTES) throw new Error(`${bytes.length} bytes, more than ${MAX_IMAGE_BYTES}`);
+                return `data:${type};base64,${bytes.toString('base64')}`;
+              } catch (error) {
+                console.warn(`Theme ${what} ${path} could not be read: ${(error as Error).message}`);
+                return undefined;
+              }
+            }
+
+            /** One theme file, its image paths resolved against the file's own folder. */
+            function readTheme(file: string): Json {
+              const t = JSON.parse(readFileSync(file, 'utf8')) as Json;
+              const dir = dirname(resolve(file));
+              if ('wordmarkSvg' in t) t.wordmarkSvg = inline(t.wordmarkSvg, dir, 'wordmarkSvg');
+              const hero = t.hero && typeof t.hero === 'object' ? ({ ...(t.hero as Json) }) : undefined;
+              if (hero) {
+                for (const key of ['background', 'wordmarkSvg']) if (key in hero) hero[key] = inline(hero[key], dir, `hero.${key}`);
+                t.hero = hero;
+              }
+              return t;
+            }
+
             // The neutral theme, overlaid with HOME_PORTAL_THEME_FILE when it is set. Read per request, so a
             // theme edit shows on the next reload.
             function theme(): Json {
-              const base = JSON.parse(readFileSync(resolve(here, 'theme.default.json'), 'utf8')) as Json;
+              const base = readTheme(resolve(here, 'theme.default.json'));
               const file = env.HOME_PORTAL_THEME_FILE;
               if (!file) return base;
               try {
-                return merge(base, JSON.parse(readFileSync(file, 'utf8')) as Json);
+                const over = readTheme(file);
+                // The default's hero colours belong to the default palette. A theme that brings its own
+                // palette but no hero colours gets hero colours derived from its tokens (signin.css) instead.
+                const overHero = over.hero as Json | undefined;
+                if (!overHero?.colors && base.hero) base.hero = { ...(base.hero as Json), colors: undefined };
+                return merge(base, over);
               } catch (error) {
                 console.warn(`HOME_PORTAL_THEME_FILE ${file} could not be read: ${(error as Error).message}`);
                 return base;
@@ -7209,7 +7687,7 @@ steps:
 
             function runtime(): Plugin {
               const config: Connect.NextHandleFunction = (_req, res) =>
-                send(res, 200, { platformUrl, project: env.AI_PROJECT || 'home', app: env.AI_APP || 'home', clientId: 'aip-portal', theme: theme() });
+                send(res, 200, { platformUrl, project: env.AI_PROJECT || 'home', app: env.AI_APP || 'home', clientId: env.AIP_PORTAL_CLIENT_ID || 'aip-portal', theme: theme() });
 
               // Fallback for the issuer's OpenID metadata when the browser cannot read it cross-origin. The
               // issuer is taken from the platform's own discovery document, never from the request.

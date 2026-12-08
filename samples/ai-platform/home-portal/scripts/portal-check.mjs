@@ -52,7 +52,8 @@ try {
   await page.locator('body[data-aip-portal="1"]').waitFor({ state: 'attached' });
   await page.locator('[data-action="sign-in"]').click();
 
-  step(`pick ${user} on the platform's sign-in page`);
+  await page.waitForURL((u) => !u.toString().startsWith(portal));
+  step(`pick ${user} on the issuer's sign-in page (${new URL(page.url()).origin})`);
   const pick = page
     .locator(`button[value="${css(user)}"], [data-username="${css(user)}"] button, button:has-text("${css(user)}"), [data-username="${css(user)}"]`)
     .first();

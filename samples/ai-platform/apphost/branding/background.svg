@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice">
+  <!-- Calm seaweed lines for the neutral demo's sign-in page. -->
+  <rect width="1600" height="1000" fill="#eef5f2"/>
+  <g fill="none" stroke="#cfe3dc" stroke-width="6" stroke-linecap="round">
+    <path d="M1180 1000c40-220 120-380 260-520"/>
+    <path d="M1260 1000c30-180 100-320 220-430"/>
+    <path d="M1340 1000c25-140 80-250 180-340"/>
+    <path d="M1100 1000c50-260 140-450 300-620"/>
+  </g>
+</svg>

@@ -52,7 +52,10 @@ export async function startSignIn(b: Boot): Promise<void> {
     response_type: 'code',
     client_id: b.config.clientId,
     redirect_uri: redirectUri(),
-    scope: b.discovery.auth.scopes.develop ?? 'ai.develop',
+    // A brokered platform's issuer is an Entra-style tenant: it gives a refresh token only for offline_access.
+    scope: b.discovery.auth.brokered
+      ? `${b.discovery.auth.scopes.develop} openid profile offline_access`
+      : b.discovery.auth.scopes.develop ?? 'ai.develop',
     state: pending.state,
     code_challenge: await challenge(pending.verifier),
     code_challenge_method: 'S256',
