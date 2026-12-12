@@ -177,6 +177,28 @@ public static class AIGatewayHostingExtensions
         return gateway;
     }
 
+    /// <summary>App roles and group ids a built-in person's access token carries when a tool catalog is wired
+    /// (toolgate contract T§10.1), so claim-mapped groups can match them. With <c>WithSignIn</c> the roles come
+    /// from the tenant (<c>AddUser(..., roles)</c>) instead.</summary>
+    public static IResourceBuilder<AIGatewayResource> WithUserClaims(this IResourceBuilder<AIGatewayResource> gateway,
+        string username, IEnumerable<string>? roles = null, IEnumerable<string>? groups = null)
+    {
+        ArgumentNullException.ThrowIfNull(gateway);
+        ArgumentException.ThrowIfNullOrWhiteSpace(username);
+        if (gateway.Resource.SignIn is { } signIn)
+            throw new InvalidOperationException(
+                $"'{gateway.Resource.Name}' signs people in at '{signIn.Tenant.Name}' (WithSignIn); give '{username}' roles there instead.");
+        var index = gateway.Resource.Users.FindIndex(u => string.Equals(u.Username, username, StringComparison.OrdinalIgnoreCase));
+        if (index < 0) throw new InvalidOperationException($"'{username}' is not a person on '{gateway.Resource.Name}'; add them with WithUser first.");
+        var user = gateway.Resource.Users[index];
+        gateway.Resource.Users[index] = user with
+        {
+            Roles = roles?.Distinct(StringComparer.Ordinal).ToList() ?? user.Roles,
+            Groups = groups?.Distinct(StringComparer.Ordinal).ToList() ?? user.Groups,
+        };
+        return gateway;
+    }
+
     /// <summary>A fictional person with a directory profile (P§4.7, P§7.2). With <c>WithSignIn</c>, use
     /// <see cref="AIGatewayDomainExtensions.WithUserProfile"/> instead: the people then come from the tenant.</summary>
     public static IResourceBuilder<AIGatewayResource> WithUser(this IResourceBuilder<AIGatewayResource> gateway,
@@ -450,10 +472,21 @@ public static class AIGatewayHostingExtensions
             Departments = gateway.Departments.Count == 0 ? null : gateway.Departments.ToList(),
             Catalogue = AIGatewayDomainExtensions.Catalogue(gateway, dataDir, copySnapshots: ctx.ExecutionContext.IsRunMode),
             SeedActivity = gateway.SeedActivity.Count == 0 ? null : gateway.SeedActivity.ToList(),
+            ToolCatalog = ToolCatalogConfig(gateway, tokens),
         };
         var json = JsonSerializer.Serialize(config, AIPlatformEmulatorConfig.JsonOptions);
         ctx.EnvironmentVariables[EnvConfig] = tokens.Count == 0 ? json : Splice(json, tokens);
+        // The shared key: an env var bound to the secret parameter, never in the JSON above (T§10.2).
+        if (gateway.ToolCatalog is { } catalog) ctx.EnvironmentVariables[AIToolCatalogExtensions.KeyVariable] = catalog.Catalog.PlatformKey;
         await AIGatewayGitExtensions.AddEmulatorEnvironmentAsync(gateway, ctx, container).ConfigureAwait(false);
+    }
+
+    private static AIPlatformToolCatalog? ToolCatalogConfig(AIGatewayResource gateway, List<(string Token, EndpointReference Endpoint)> tokens)
+    {
+        if (gateway.ToolCatalog is not { } binding) return null;
+        const string token = "__AIP_TOOL_CATALOG__";
+        tokens.Add((token, binding.Catalog.CatalogEndpoint));
+        return new AIPlatformToolCatalog(token, binding.Catalog.Declarations.Claims.ToList(), binding.Options.McpOAuth);
     }
 
     /// <summary>The platform's pages wear the sign-in tenant's company branding, read here (at start) so it

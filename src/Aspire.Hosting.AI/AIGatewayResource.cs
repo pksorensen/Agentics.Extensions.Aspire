@@ -91,6 +91,11 @@ public sealed class AIGatewayResource : Resource
         public ReferenceExpression ReaderValue => ReferenceExpression.Create($"aipgr_{Reader}");
     }
 
+    /// <summary>The tool catalog the platform delegates to (WithToolCatalog); null: none.</summary>
+    internal ToolCatalogBinding? ToolCatalog { get; set; }
+
+    internal sealed record ToolCatalogBinding(IToolCatalogResource Catalog, AIToolCatalogOptions Options);
+
     internal sealed record GatewayUpstream(string Id, EndpointReference Endpoint, string Account, Func<string> AccountKey);
 
     internal static string PackageVersion { get; } =

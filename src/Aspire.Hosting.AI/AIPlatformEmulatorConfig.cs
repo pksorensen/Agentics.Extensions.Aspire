@@ -45,6 +45,9 @@ public sealed record AIPlatformEmulatorConfig
     /// <summary>Activity lines written once into a fresh state (P§4.9); null when none.</summary>
     public IReadOnlyList<AIPlatformSeedActivity>? SeedActivity { get; init; }
 
+    /// <summary>The tool catalog implementation (toolgate contract T§10.1); null: none. Never carries the key.</summary>
+    public AIPlatformToolCatalog? ToolCatalog { get; init; }
+
     public static JsonSerializerOptions JsonOptions { get; } = new(JsonSerializerDefaults.Web)
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -58,8 +61,16 @@ public sealed record AIPlatformInfo(string Name, string Operator, string Instanc
 public sealed record AIPlatformPageBranding(string? AccentColor, string? BackgroundColor, string? BackgroundImage, string? Logo, string? Note);
 
 /// <summary>A person. <paramref name="Department"/>, <paramref name="JobTitle"/> and <paramref name="Site"/>
-/// are the directory profile (P§4.7) and are left out of the JSON when null.</summary>
-public sealed record AIPlatformUser(string Username, string Name, bool Admin, string? Department = null, string? JobTitle = null, string? Site = null);
+/// are the directory profile (P§4.7) and are left out of the JSON when null.
+/// <paramref name="Roles"/> and <paramref name="Groups"/> go into the person's built-in access token, only
+/// when a tool catalog is wired (T§10.1).</summary>
+public sealed record AIPlatformUser(string Username, string Name, bool Admin, string? Department = null, string? JobTitle = null, string? Site = null,
+    IReadOnlyList<string>? Roles = null, IReadOnlyList<string>? Groups = null);
+
+/// <summary><c>toolCatalog</c> in the emulator config: where the implementation answers, the claims the
+/// identity source emits, and whether <c>/mcp</c> offers OAuth metadata. The key travels as
+/// <c>AIPLATFORM_TOOLGATE_KEY</c>.</summary>
+public sealed record AIPlatformToolCatalog(string Url, IReadOnlyList<string>? Claims, bool McpOAuth);
 
 public sealed record AIPlatformDepartment(string Key, string Name);
 
