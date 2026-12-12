@@ -54,6 +54,13 @@ public sealed record Caller(string Subject, string Username, string Name, IReadO
 
     /// <summary>Abstract scope names for <c>/me</c> (spec §8.2): <c>develop</c>, <c>deploy</c>, <c>admin</c>.</summary>
     public IEnumerable<string> AbstractScopes => Scopes.Where(s => s.StartsWith("ai.", StringComparison.Ordinal)).Select(s => s[3..]).Order();
+
+    /// <summary>The token's claims named by <c>toolCatalog.claims</c> (toolgate contract T§10.1). Empty when no
+    /// tool catalog is wired.</summary>
+    public IReadOnlyDictionary<string, JsonNode> Claims { get; init; } = new Dictionary<string, JsonNode>();
+
+    /// <summary>The token said its <c>groups</c> claim was too large to include (T§4.4): no <c>groups</c> is recorded.</summary>
+    public bool ClaimsOverage { get; init; }
 }
 
 public sealed class TokenService(EmulatorConfig config, SigningKey key, IdentityProvider provider)
@@ -74,9 +81,7 @@ public sealed class TokenService(EmulatorConfig config, SigningKey key, Identity
     public string AccessToken(UserConfig user, string clientId, string scope, DateTimeOffset now)
     {
         var iat = now.ToUnixTimeSeconds();
-        return Sign(
-            new JsonObject { ["alg"] = "RS256", ["typ"] = "at+jwt", ["kid"] = key.Kid },
-            new JsonObject
+        var payload = new JsonObject
             {
                 ["iss"] = config.Issuer,
                 ["sub"] = Ids.SubjectOf(user.Username),
@@ -87,7 +92,14 @@ public sealed class TokenService(EmulatorConfig config, SigningKey key, Identity
                 ["preferred_username"] = user.Username,
                 ["iat"] = iat, ["nbf"] = iat, ["exp"] = iat + AccessTokenSeconds,
                 ["jti"] = Ids.Random(16),
-            });
+            };
+        // Only with a tool catalog wired: otherwise built-in tokens are exactly what they were (T§10.1).
+        if (config.ToolCatalogOn)
+        {
+            if (user.Roles.Count > 0) payload["roles"] = new JsonArray(user.Roles.Select(r => (JsonNode)r).ToArray());
+            if (user.Groups.Count > 0) payload["groups"] = new JsonArray(user.Groups.Select(g => (JsonNode)g).ToArray());
+        }
+        return Sign(new JsonObject { ["alg"] = "RS256", ["typ"] = "at+jwt", ["kid"] = key.Kid }, payload);
     }
 
     public string IdToken(UserConfig user, string clientId, DateTimeOffset now, string? nonce)
@@ -157,7 +169,8 @@ public sealed class TokenService(EmulatorConfig config, SigningKey key, Identity
         if (user is null) return (null, "The bearer token names an unknown person.");
         if (Str(payload, "sub") is not { Length: > 0 } sub) return (null, "The bearer token has no subject.");
         if (!user.Admin) scopes.Remove("ai.admin");
-        return (new Caller(sub, user.Username, user.Name, scopes, Str(payload, "client_id") ?? ""), null);
+        var (claims, overage) = CatalogClaims(payload);
+        return (new Caller(sub, user.Username, user.Name, scopes, Str(payload, "client_id") ?? "") { Claims = claims, ClaimsOverage = overage }, null);
     }
 
     /// <summary>
@@ -198,6 +211,25 @@ public sealed class TokenService(EmulatorConfig config, SigningKey key, Identity
         var subject = Str(payload, "oid") ?? Str(payload, "sub");
         if (string.IsNullOrEmpty(subject)) return (null, "The bearer token has no subject.");
         var name = Str(payload, "name") ?? config.FindUser(username)?.Name ?? username;
-        return (new Caller(subject, username, name, scopes, Str(payload, "azp") ?? Str(payload, "appid") ?? ""), null);
+        var (claims, overage) = CatalogClaims(payload);
+        return (new Caller(subject, username, name, scopes, Str(payload, "azp") ?? Str(payload, "appid") ?? "") { Claims = claims, ClaimsOverage = overage }, null);
+    }
+
+    /// <summary>
+    /// The claims a tool catalog may match on (T§10.1), copied from the token. An overage marker
+    /// (<c>_claim_names.groups</c> or <c>hasgroups</c>, T§4.4) drops <c>groups</c> and says so.
+    /// </summary>
+    private (IReadOnlyDictionary<string, JsonNode> Claims, bool Overage) CatalogClaims(JsonObject payload)
+    {
+        var claims = new Dictionary<string, JsonNode>(StringComparer.Ordinal);
+        if (!config.ToolCatalogOn) return (claims, false);
+        var overage = (payload["_claim_names"] is JsonObject names && names.ContainsKey("groups"))
+                      || (payload["hasgroups"] is JsonValue hg && hg.TryGetValue<bool>(out var has) && has);
+        foreach (var name in config.ToolCatalog!.Claims!)
+        {
+            if (overage && name == "groups") continue;
+            if (payload[name] is JsonValue or JsonArray && payload[name] is { } value) claims[name] = value.DeepClone();
+        }
+        return (claims, overage);
     }
 }

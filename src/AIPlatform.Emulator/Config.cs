@@ -61,6 +61,13 @@ public sealed class EmulatorConfig
     /// <summary>Activity lines written once into a fresh state, dated relative to the first start (P§4.9).</summary>
     public List<SeedActivityConfig> SeedActivity { get; set; } = [];
 
+    /// <summary>The tool catalog implementation the platform delegates its tool paths and <c>/mcp</c> to
+    /// (toolgate contract T§7, T§10.1). Null or without a URL and key: off, and the platform behaves as without it.</summary>
+    public ToolCatalogConfig? ToolCatalog { get; set; }
+
+    /// <summary>A tool catalog is wired: its URL and the shared key are both known.</summary>
+    public bool ToolCatalogOn => ToolCatalog is { Url.Length: > 0, Key.Length: > 0 };
+
     public DepartmentConfig? FindDepartment(string? key) =>
         key is null ? null : Departments.FirstOrDefault(d => string.Equals(d.Key, key, StringComparison.OrdinalIgnoreCase));
 
@@ -115,6 +122,27 @@ public sealed class EmulatorConfig
         if (MirrorIntervalSeconds <= 0) MirrorIntervalSeconds = 10;
         DataBoundaryMax ??= ["EU", "global"];
         Git.Normalise(configuration, Platform.Name);
+        NormaliseToolCatalog(configuration);
+    }
+
+    private void NormaliseToolCatalog(IConfiguration configuration)
+    {
+        var url = configuration[ToolCatalogConfig.UrlKey];
+        var key = configuration[ToolCatalogConfig.KeyKey];
+        if (ToolCatalog is null && string.IsNullOrWhiteSpace(url)) return;
+        ToolCatalog ??= new ToolCatalogConfig();
+        if (!string.IsNullOrWhiteSpace(url)) ToolCatalog.Url = url;
+        if (!string.IsNullOrWhiteSpace(key)) ToolCatalog.Key = key;
+        ToolCatalog.Url = string.IsNullOrWhiteSpace(ToolCatalog.Url) ? null : ToolCatalog.Url.Trim().TrimEnd('/');
+        ToolCatalog.Key = string.IsNullOrWhiteSpace(ToolCatalog.Key) ? null : ToolCatalog.Key.Trim();
+        // The claims the identity source actually emits (T§10.1): brokered, the tenant's roles; built-in,
+        // roles, plus groups when a configured person has any.
+        if (ToolCatalog.Claims is null || ToolCatalog.Claims.Count == 0)
+        {
+            ToolCatalog.Claims = ["roles"];
+            if (SignIn is null && Users.Any(u => u.Groups.Count > 0)) ToolCatalog.Claims.Add("groups");
+        }
+        ToolCatalog.Claims = ToolCatalog.Claims.Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c.Trim()).Distinct(StringComparer.Ordinal).ToList();
     }
 
     public bool Brokered => SignIn is not null;
@@ -392,6 +420,31 @@ public sealed class UserConfig
     public string? Site { get; set; }
 
     public bool HasProfile => Department is not null || JobTitle is not null || Site is not null;
+
+    /// <summary>App roles the built-in source puts in the person's access token (<c>roles</c>), only when a
+    /// tool catalog is wired (T§10.1). Brokered: the identity provider decides.</summary>
+    public List<string> Roles { get; set; } = [];
+
+    /// <summary>Group ids the built-in source puts in the person's access token (<c>groups</c>), only when a
+    /// tool catalog is wired.</summary>
+    public List<string> Groups { get; set; } = [];
+}
+
+/// <summary><c>toolCatalog</c> in the config (toolgate contract T§10.1). The key is never in the document
+/// the hosting package writes: it arrives as <c>AIPLATFORM_TOOLGATE_KEY</c>.</summary>
+public sealed class ToolCatalogConfig
+{
+    public const string UrlKey = "AIPLATFORM_TOOLGATE_URL";
+    public const string KeyKey = "AIPLATFORM_TOOLGATE_KEY";
+
+    /// <summary>Where the platform reaches the implementation's internal API, e.g. <c>http://localhost:5992</c>.</summary>
+    public string? Url { get; set; }
+    /// <summary>The shared secret sent as <c>Toolgate-Platform-Key</c>. Never in a response or a log line.</summary>
+    public string? Key { get; set; }
+    /// <summary>Claims the identity provider emits that membership rules may use. Null: derived from the sign-in config.</summary>
+    public List<string>? Claims { get; set; }
+    /// <summary>Serve the protected-resource metadata for <c>/mcp</c> and challenge credential-less calls (feature <c>mcpOAuth</c>).</summary>
+    public bool McpOAuth { get; set; }
 }
 
 public sealed class ClientConfig

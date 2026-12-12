@@ -39,6 +39,8 @@ internal static class ControlPlane
         // Not offered in slice 1 (contracts C§3.1): answer as protocol 404s rather than bare ones.
         api.Map("/projects/{p}/apps/{a}/stages/{s}/workloads/{id}", (HttpContext c) => Problem.NotFound(c, "Workload bindings are not offered by this platform."));
         api.Map("/projects/{p}/apps/{a}/stages/{s}/vault-target", (HttpContext c) => Problem.NotFound(c, "Secret-store targets are not offered by this platform."));
+        // Groups, the tool catalog, access requests, tool approvals and activity: forwarded when a tool catalog is wired (T§7.2).
+        ToolCatalogProxy.Map(app, api);
         api.Map("/{**rest}", (HttpContext c) => Problem.NotFound(c, $"No control-plane endpoint at {c.Request.Path}."));
     }
 

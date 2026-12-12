@@ -8,7 +8,7 @@ internal static class Discovery
 {
     public const string Implementation = "agentics-aip-emulator/0.1";
 
-    public static JsonObject Document(EmulatorConfig c)
+    public static JsonObject Document(EmulatorConfig c, JsonObject? toolCatalogCapabilities = null)
     {
         var platform = new JsonObject
         {
@@ -66,7 +66,7 @@ internal static class Discovery
             };
         if (McpProxy.Describe(c) is { } mcp) agentics["mcp"] = mcp;
 
-        return new JsonObject
+        var document = new JsonObject
         {
             ["contract"] = "ai-platform/1",
             ["conformance"] = "platform",
@@ -109,6 +109,9 @@ internal static class Discovery
             ["callerContext"] = new JsonObject { ["headerPrefix"] = DataPlane.ContextPrefix },
             ["extensions"] = new JsonObject { ["agentics"] = agentics },
         };
+        // inference.mcp and toolCatalog (toolgate contract T§3.1): only with a tool catalog wired and read.
+        ToolCatalogProxy.Describe(c, toolCatalogCapabilities, document);
+        return document;
     }
 
     /// <summary>
@@ -142,9 +145,10 @@ internal static class Discovery
 
     public static void Map(WebApplication app)
     {
-        app.MapGet("/.well-known/ai-platform", (HttpContext context, EmulatorConfig config) =>
+        app.MapGet("/.well-known/ai-platform", async (HttpContext context, EmulatorConfig config, ToolCatalogCapabilities catalog) =>
         {
-            var json = Document(config).ToJsonString(Wire.Options);
+            var capabilities = config.ToolCatalogOn ? await catalog.EnsureAsync(context.RequestAborted) : null;
+            var json = Document(config, capabilities).ToJsonString(Wire.Options);
             var etag = "\"d-" + Ids.Sha256Hex(json)[..12] + "\"";
             context.Response.Headers.CacheControl = "max-age=300";
             context.Response.Headers.ETag = etag;

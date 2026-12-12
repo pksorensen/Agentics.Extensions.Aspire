@@ -194,10 +194,12 @@ internal static class AgenticsExtensions
 /// </summary>
 internal sealed class Cors(RequestDelegate next, EmulatorConfig config)
 {
-    private static bool Covered(PathString path) =>
+    private bool Covered(PathString path) =>
         path.Equals("/.well-known/ai-platform") || path.StartsWithSegments("/api/v1")
         || path.Equals("/idp/token") || path.Equals("/idp/jwks") || path.Equals("/idp/.well-known/openid-configuration")
-        || ExtensionCovered(path);
+        || ExtensionCovered(path)
+        // The tool surface (toolgate contract T§7.2 item 6), only when a tool catalog is wired.
+        || (config.ToolCatalogOn && (path.Equals(ToolCatalogProxy.McpPath) || path.Equals(ToolCatalogProxy.ResourceMetadataPath)));
 
     /// <summary>P§3: everything under <c>/x/agentics</c> except the paths no browser portal calls: the demo
     /// hooks, MCP, git smart HTTP, webhooks, setup scripts, <c>pipeline.json</c> and data snapshots.</summary>
@@ -232,7 +234,9 @@ internal sealed class Cors(RequestDelegate next, EmulatorConfig config)
             if (allowed)
             {
                 context.Response.Headers.AccessControlAllowMethods = "GET, POST, PUT, DELETE";
-                context.Response.Headers.AccessControlAllowHeaders = "authorization, content-type, if-none-match";
+                context.Response.Headers.AccessControlAllowHeaders = config.ToolCatalogOn
+                    ? "authorization, content-type, if-none-match, if-match, mcp-protocol-version, api-key"
+                    : "authorization, content-type, if-none-match";
                 context.Response.Headers.AccessControlMaxAge = "600";
             }
             context.Response.StatusCode = allowed ? 204 : 403;

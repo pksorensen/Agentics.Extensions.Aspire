@@ -191,6 +191,21 @@ public sealed class StateDocument
     public List<AccessRequestRecord> AccessRequests { get; set; } = [];
     /// <summary>Set once <c>seedActivity</c> was written, so it is written into a fresh state only once.</summary>
     public bool SeedActivityWritten { get; set; }
+
+    /// <summary>username (lower case) → the last observed tool-catalog claims of that person (toolgate contract
+    /// T§5.2). Only with a tool catalog wired; left out of the file otherwise.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, ObservedClaimsRecord>? PersonClaims { get; set; }
+}
+
+/// <summary>The configured claims of a person token the platform validated, and when (T§5.2). A developer key
+/// carries these into the tool catalog; removing a person at the identity provider is not revocation.</summary>
+public sealed class ObservedClaimsRecord
+{
+    public JsonObject Claims { get; set; } = [];
+    public bool Overage { get; set; }
+    public string? Subject { get; set; }
+    public DateTimeOffset ObservedAt { get; set; }
 }
 
 public sealed class UsageRecord

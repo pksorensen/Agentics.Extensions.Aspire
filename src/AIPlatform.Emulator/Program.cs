@@ -30,6 +30,16 @@ builder.Services.AddHttpClient(UpstreamMirror.ClientName, c => c.Timeout = Timeo
         AutomaticDecompression = System.Net.DecompressionMethods.None,
     });
 
+// The tool catalog seam (toolgate contract T§7): capabilities poller and the forwarding client. Idle when off.
+builder.Services.AddSingleton<ToolCatalogCapabilities>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<ToolCatalogCapabilities>());
+builder.Services.AddHttpClient(ToolCatalogProxy.ClientName, c => c.Timeout = TimeSpan.FromSeconds(90))
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+    {
+        AllowAutoRedirect = false,
+        AutomaticDecompression = System.Net.DecompressionMethods.None,
+    });
+
 builder.Services.AddSingleton<IGitProvider>(GitProviders.Create);
 builder.Services.AddSingleton<GitHost>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<GitHost>());
