@@ -253,6 +253,45 @@ ai.WithMcp(o => o.CardTheme = AIMcpCardTheme.Load(Path.Combine(builder.AppHostDi
 A scenario sets the chat words around its project question with
 `picker: { lead: "…", otherwise: "…" }`; the defaults are Danish.
 
+## A tool catalog behind the platform: `WithToolCatalog`
+
+ai-platform/1 Draft 2 adds a tool catalog: connectors (MCP servers), groups of people, claim
+holders and workloads, and grants of a connector's tools to a group. The emulator does not keep a
+catalog itself. It delegates to an implementation behind it and stays the one public origin:
+
+- discovery gains `inference.mcp` (the platform's `{platform}/mcp`, its `serverName` read from the
+  implementation) and `toolCatalog`, once the implementation's capabilities have been read;
+- `/api/v1/groups`, `/catalog`, `/access-requests`, `/tool-approvals` and `/tool-activity` are
+  forwarded with the caller's identity; `{platform}/mcp` takes a project key or a person token;
+- the frozen `/x/agentics/mcp` (`home`) is not touched.
+
+An implementation brings its own hosting package that implements `IToolCatalogResource` (the
+reference implementation is `pks-agent-toolgate`, whose `WithToolgate` calls this method):
+
+```csharp
+var tools = builder.AddToolgate("tools").RunAsEmulator(o => o.SourceProject = "…/Toolgate.csproj")
+    .WithMcpConnector("field-service", connectors, "/field-service/mcp", c => c.AllTools())
+    .WithGroup("service-team", g => g.Claim("roles", "Tangkraft.Service"))
+    .Grant("service-team", "field-service");
+ai.WithToolgate(tools, o => o.ReconcileAs = "anders.berg@tangkraft.test");   // → WithToolCatalog
+```
+
+`WithToolCatalog` writes `toolCatalog {url, claims, mcpOAuth}` into the emulator's config and hands
+it the shared key only as `AIPLATFORM_TOOLGATE_KEY`, bound to the implementation's secret
+parameter. Under `aspire start` a child resource `<gateway>-tool-catalog` applies the declarations
+through the platform's public API, marked `managedBy: aspire:<AppHost name>`, and removes its own
+entries that are no longer declared. On the emulator it signs in as `ReconcileAs` by itself; against
+a real platform its **Sign in as admin** command runs the device flow. Its state reads
+`Applied N connectors, M groups, K grants`, or the last error.
+
+People get the claims groups match on from the sign-in: app roles at the tenant emulator
+(`AddUser(…, roles)`), or `ai.WithUserClaims(username, roles, groups)` with the platform's own
+picker. Without a catalog the emulator answers exactly as Draft 1.
+
+The emulator can also be pointed at a running implementation by configuration alone:
+`toolCatalog: { "url": "…" }` in `AIP_EMULATOR_JSON` plus `AIPLATFORM_TOOLGATE_KEY` (or both as
+`AIPLATFORM_TOOLGATE_URL` / `AIPLATFORM_TOOLGATE_KEY`). The key never goes in the JSON.
+
 ## Emulator modes
 
 - `o.SourceProject = ".../AIPlatform.Emulator.csproj"` runs it from source as a .NET project, on a

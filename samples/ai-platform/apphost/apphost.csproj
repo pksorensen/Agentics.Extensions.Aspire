@@ -36,6 +36,38 @@
     <PackageReference Include="Agentics.Extensions.Aspire.Foundry" Version="$(AgenticsKitVersion)" />
     <PackageReference Include="Agentics.Extensions.Aspire.MicrosoftTenant" Version="$(AgenticsKitVersion)" />
   </ItemGroup>
+  <!--
+    The tool catalog story (ai-platform/1 Draft 2) needs the toolgate reference implementation, which is
+    not published: it is a local path dependency on its source checkout, and only with the kit from
+    source (toolgate's hosting package references this kit's Aspire.Hosting.AI by path). Found through
+    AGENTICS_TOOLGATE_SOURCE, or as projects/pks-agent-toolgate in the workspace this kit is checked out
+    in. Without it (or with -p:AgenticsToolgate=false) the sample builds and runs exactly as before,
+    with no tool catalog.
+  -->
+  <PropertyGroup Condition="'$(AgenticsKitSource)' != '' and '$(AgenticsToolgate)' != 'false'">
+    <AgenticsToolgateSource Condition="'$(AgenticsToolgateSource)' == '' and '$(AGENTICS_TOOLGATE_SOURCE)' != ''">$([MSBuild]::EnsureTrailingSlash('$(AGENTICS_TOOLGATE_SOURCE)'))</AgenticsToolgateSource>
+    <AgenticsToolgateSource Condition="'$(AgenticsToolgateSource)' == '' and Exists('$(AgenticsKitSource)../projects/pks-agent-toolgate/src/Toolgate.Aspire.Hosting/Toolgate.Aspire.Hosting.csproj')">$(AgenticsKitSource)../projects/pks-agent-toolgate/</AgenticsToolgateSource>
+    <AgenticsToolgateSource Condition="'$(AgenticsToolgateSource)' == '' and Exists('$(AgenticsKitSource)../../projects/pks-agent-toolgate/src/Toolgate.Aspire.Hosting/Toolgate.Aspire.Hosting.csproj')">$(AgenticsKitSource)../../projects/pks-agent-toolgate/</AgenticsToolgateSource>
+    <DefineConstants Condition="'$(AgenticsToolgateSource)' != ''">$(DefineConstants);AGENTICS_TOOLGATE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(AgenticsToolgateSource)' != ''">
+    <ProjectReference Include="$(AgenticsToolgateSource)src/Toolgate.Aspire.Hosting/Toolgate.Aspire.Hosting.csproj" IsAspireProjectResource="false" />
+    <AssemblyMetadata Include="AgenticsToolgateSource" Value="$([System.IO.Path]::GetFullPath('$(AgenticsToolgateSource)'))" />
+  </ItemGroup>
+  <!--
+    Toolgate's hosting package finds the kit through its own AgenticsAiKitSource (AGENTICS_AI_KIT_SOURCE).
+    It must be this kit, or Aspire.Hosting.AI would be built from two places; say so instead of guessing.
+  -->
+  <Target Name="CheckToolgateKit" BeforeTargets="ResolveProjectReferences" Condition="'$(AgenticsToolgateSource)' != ''">
+    <PropertyGroup>
+      <_ToolgateKit Condition="'$(AGENTICS_AI_KIT_SOURCE)' != ''">$(AGENTICS_AI_KIT_SOURCE)</_ToolgateKit>
+      <_ToolgateKit Condition="'$(AGENTICS_AI_KIT_SOURCE)' == ''">$(AgenticsToolgateSource)src/Toolgate.Aspire.Hosting/../../../../.worktrees/aspire-toolgate</_ToolgateKit>
+      <_ToolgateKitFull>$([MSBuild]::EnsureTrailingSlash($([System.IO.Path]::GetFullPath('$(_ToolgateKit)'))))</_ToolgateKitFull>
+      <_ThisKitFull>$([MSBuild]::EnsureTrailingSlash($([System.IO.Path]::GetFullPath('$(AgenticsKitSource)'))))</_ThisKitFull>
+    </PropertyGroup>
+    <Error Condition="'$(_ToolgateKitFull)' != '$(_ThisKitFull)'"
+           Text="Toolgate's hosting package would use the kit at $(_ToolgateKitFull), not this one ($(_ThisKitFull)). Set AGENTICS_AI_KIT_SOURCE=$(_ThisKitFull), or build without the tool catalog: -p:AgenticsToolgate=false." />
+  </Target>
   <ItemGroup Condition="'$(AgenticsKitSource)' != ''">
     <!-- Tells Program.cs to run the emulators from this checkout instead of their images. -->
     <AssemblyMetadata Include="AgenticsKitSource" Value="$([System.IO.Path]::GetFullPath('$(AgenticsKitSource)'))" />

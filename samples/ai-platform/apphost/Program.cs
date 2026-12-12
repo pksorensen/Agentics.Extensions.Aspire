@@ -4,7 +4,7 @@ using Microsoft.Extensions.Configuration;
 using System.Reflection;
 using System.Text.Json;
 
-// The neutral ai-platform/1 demo. Tangkraft, Mikkel Lund and Anders Berg are fictional, and so
+// The neutral ai-platform/1 demo. Tangkraft and its people are fictional, and so
 // are the account key and every other constant here: none of them is a secret.
 //
 // Inside the Agentics.Extensions.Aspire checkout the emulators run from source, so what you change
@@ -75,6 +75,9 @@ var tenant = builder.AddMicrosoftTenant("tangkraft.test", TenantId, o =>
         }, name: "tangkraft-id")
     .AddUser("mikkel.lund@tangkraft.test", "Mikkel Lund", "Developer", [])
     .AddUser("anders.berg@tangkraft.test", "Anders Berg", "Platform owner", ["Platform.Admin"])
+    // Tangkraft.Service is the app role the tool catalog's service-team group is mapped to.
+    .AddUser("sara.holt@tangkraft.test", "Sara Holt", "Service technician", ["Tangkraft.Service"])
+    .AddUser("nina.vest@tangkraft.test", "Nina Vest", "Product manager", [])
     .WithCompanyBranding(b =>
     {
         b.Logo = "branding/tangkraft-wordmark.svg";   // drawn for the demo
@@ -109,6 +112,48 @@ var ai = builder.AddAIGateway("ai")
         Dark = new Dictionary<string, string> { ["--accent"] = "#7fd1b9", ["--accent-soft"] = "#14302a" },
         Mark = new AIMcpCardMark("#0f5c4d", "#ffffff"),
     });
+
+#if AGENTICS_TOOLGATE
+// The tool catalog (ai-platform/1 Draft 2): the toolgate reference implementation behind the platform,
+// two fictional MCP servers as connectors, a group mapped to the Tangkraft.Service app role, and a
+// grant. Tools reach agents at {platform}/mcp with a key or a person token. Only when the toolgate
+// source is next to this checkout (see apphost.csproj); without it the platform has no tool catalog.
+var toolgateSource = typeof(Program).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+    .First(m => m.Key == "AgenticsToolgateSource").Value!;
+var toolConnectors = builder.AddToolgateSampleConnectors("tool-connectors", o =>
+{
+    o.SourceProject = Path.Combine(toolgateSource, "src/Toolgate.SampleConnectors/Toolgate.SampleConnectors.csproj");
+    o.HostPort = P("ToolConnectors", 7395);
+});
+var tools = builder.AddToolgate("tools")
+    .RunAsEmulator(o =>
+    {
+        o.SourceProject = Path.Combine(toolgateSource, "src/Toolgate/Toolgate.csproj");
+        o.HostPort = P("Toolgate", 7394);
+        o.ServerName = "tangkraft-tools";
+    })
+    .WithMcpConnector("field-service", toolConnectors, "/field-service/mcp", c => c
+        .DisplayName("Field service").Description("Installed base, machines and service orders.")
+        .Owner("anders.berg@tangkraft.test")
+        .AllTools()
+        .Tool("create_service_order", ToolPolicy.Ask))     // held until someone approves the exact call
+    .WithMcpConnector("manuals", toolConnectors, "/manuals/mcp", c => c
+        .DisplayName("Manuals").Description("Service manuals and spare parts.")
+        .AllTools())
+    .WithGroup("service-team", g => g
+        .DisplayName("Service team")
+        .Owner("anders.berg@tangkraft.test")
+        .Claim("roles", "Tangkraft.Service"))
+    .Grant("service-team", "field-service")
+    .Grant("service-team", "manuals");
+ai.WithToolgate(tools, o => o.ReconcileAs = "anders.berg@tangkraft.test");
+
+// A project to call the tools from: Sara (via her role) and Mikkel (no role) are members, so a
+// developer key of each shows what the group decides. Also what the conformance run uses.
+ai.WithSeedProject("service-desk", "Service desk", p => p
+    .Owner("anders.berg@tangkraft.test").Member("sara.holt@tangkraft.test").Member("mikkel.lund@tangkraft.test")
+    .App("assistant", "Assistant", r => r.Role("chat")));
+#endif
 
 // The Home portal is the first consumer: it waits for its own registration in project "home".
 var mode = builder.Configuration["HomePortal:Mode"] ?? "ready";   // ready | codex

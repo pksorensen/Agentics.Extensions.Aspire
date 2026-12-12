@@ -1,15 +1,18 @@
 # ai-platform sample: Tangkraft AI
 
-A complete, fictional AI platform on your machine. Tangkraft, Mikkel Lund and Anders Berg do not
-exist, and every key in `Program.cs` is a local constant, not a secret.
+A complete, fictional AI platform on your machine. Tangkraft and its people (Mikkel Lund, Anders
+Berg, Sara Holt, Nina Vest) do not exist, and every key in `Program.cs` is a local constant, not a secret.
 
 | Resource | What it is | URL |
 | --- | --- | --- |
 | `foundry` | the Foundry emulator, from source, with four deployments in one Swedish account | http://localhost:7381 |
-| `tangkraft-id` | the Microsoft tenant (Entra) emulator, built from this checkout: Tangkraft's sign-in, with Mikkel Lund and Anders Berg (admin, app role `Platform.Admin`) | http://localhost:7365 |
+| `tangkraft-id` | the Microsoft tenant (Entra) emulator, built from this checkout: Tangkraft's sign-in, with Mikkel Lund, Anders Berg (admin, app role `Platform.Admin`), Sara Holt (app role `Tangkraft.Service`) and Nina Vest | http://localhost:7365 |
 | `ai` → `ai-emulator` | the ai-platform/1 emulator, "Tangkraft AI", in front of Foundry | http://localhost:7300 |
 | `home` | the Home portal: my access, my projects, my usage | http://localhost:7373 |
 | `home-ai` | Home's registration in project `home`; Home waits for it | — |
+| `tools` → `tools-server` | *optional, see [Tool catalog](#tool-catalog-optional)*: the toolgate reference implementation behind the platform | http://localhost:7394 |
+| `tool-connectors` | *optional*: two fictional MCP servers, field service and manuals | http://localhost:7395 |
+| `ai-tool-catalog` | *optional*: applies the declared connectors, groups and grants through the platform | — |
 
 The dashboard is on http://localhost:17300.
 
@@ -125,6 +128,46 @@ curl -s "$AI_URI/chat/completions" \
   -d '{"model":"chat","messages":[{"role":"user","content":"Hej"}]}'
 ```
 
+## Tool catalog (optional)
+
+The platform can put MCP tools behind it: connectors, groups and grants (ai-platform/1 Draft 2).
+The implementation is the toolgate reference implementation, which is not published. The sample
+therefore takes it only as a **local path dependency**, and only when the kit runs from source:
+
+- `AGENTICS_TOOLGATE_SOURCE=<a pks-agent-toolgate checkout>`, or
+- `projects/pks-agent-toolgate` in the workspace this kit is checked out in (found automatically).
+
+Toolgate's own hosting project references this kit by path too (`AGENTICS_AI_KIT_SOURCE`, default
+the workspace's `.worktrees/aspire-toolgate`). The build stops with the command to fix it if the two
+would point at different kits. Without the source, in a copied folder (NuGet mode), or with
+`-p:AgenticsToolgate=false`, the sample builds and runs exactly as described above.
+
+With it, `Program.cs` (under `#if AGENTICS_TOOLGATE`) adds:
+
+- `tool-connectors`: two fictional MCP servers, `field-service` and `manuals`;
+- `tools`: toolgate in front of them. `create_service_order` is `Ask`, so a call is held until
+  someone approves that exact call;
+- a group `service-team` for everyone with the app role `Tangkraft.Service` (Sara Holt), granted
+  both connectors;
+- project `service-desk` with app `assistant`. Anders owns it; Sara and Mikkel are members.
+
+Within a minute of starting, `ai-tool-catalog` reads **Applied 2 connectors, 1 groups, 2 grants**.
+Then tools reach an agent at `http://localhost:7300/mcp` with a project key (`api-key` header) or a
+person's token. Sara sees seven tools. Mikkel has no role and sees none until he is added to the
+group or asks for access (`POST /api/v1/access-requests`).
+
+```toml
+[mcp_servers.tangkraft-tools]
+url = "http://localhost:7300/mcp"
+env_http_headers = { "api-key" = "AI_KEY_SERVICE_DESK" }
+```
+
+The whole conformance list for a tool catalog behind this platform runs without the AppHost:
+
+```bash
+node samples/ai-platform/toolgate-conformance/conformance.mjs      # from the kit root; --keep keeps logs
+```
+
 ## Variant: Codex builds the portal
 
 The same demo, but the portal does not exist yet: Codex writes it, file by file, through the
@@ -169,7 +212,7 @@ rm -rf .local                     # platform state, PKS_AI_HOME, CODEX_HOME and 
   sign-in and developer keys live in `$PKS_AI_HOME` (default `~/.pks-cli/ai`). After a restart
   the cached key is reused. Delete `.local/` for a clean demo.
 - **Ports** are in `appsettings.json` (`Ports:Platform`, `Ports:Foundry`, `Ports:Portal`,
-  `Ports:Tenant`). The platform's address is its identity, so changing the port means signing in
+  `Ports:Tenant`, and `Ports:Toolgate`, `Ports:ToolConnectors` for the tool catalog). The platform's address is its identity, so changing the port means signing in
   again.
 - **Sign-in is the tenant emulator** (`ai.WithSignIn(tenant)` in `Program.cs`). Its first start
   builds a container image from this checkout, which takes a minute. It keeps its signing key in
