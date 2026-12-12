@@ -24,6 +24,7 @@ public static class AIGatewayHostingExtensions
     internal const string EnvConfig = "AIP_EMULATOR_JSON";
 
     /// <summary>Adds an AI platform. Call <see cref="RunAsEmulator"/> next.</summary>
+    [AspireExport]
     public static IResourceBuilder<AIGatewayResource> AddAIGateway(this IDistributedApplicationBuilder builder, [ResourceName] string name)
     {
         ArgumentNullException.ThrowIfNull(builder);
@@ -53,6 +54,7 @@ public static class AIGatewayHostingExtensions
     /// container (<see cref="AIGatewayEmulatorOptions.DockerfileContext"/> or image + tag) with
     /// <see cref="AIGatewayEmulatorOptions.DataDir"/> bind-mounted at <c>/data</c>.
     /// </summary>
+    [AspireExport(RunSyncOnBackgroundThread = true)]
     public static IResourceBuilder<AIGatewayResource> RunAsEmulator(this IResourceBuilder<AIGatewayResource> gateway,
         Action<AIGatewayEmulatorOptions>? configure = null)
     {
@@ -186,6 +188,7 @@ public static class AIGatewayHostingExtensions
 
     /// <summary>The project policy's data boundary (spec §12), the same as <see cref="AIGatewayEmulatorOptions.DataBoundary"/>.
     /// Call after <see cref="RunAsEmulator"/>.</summary>
+    [AspireExport]
     public static IResourceBuilder<AIGatewayResource> WithDataBoundary(this IResourceBuilder<AIGatewayResource> gateway, params string[] geographies)
     {
         ArgumentNullException.ThrowIfNull(gateway);
@@ -201,6 +204,7 @@ public static class AIGatewayHostingExtensions
     /// The answer names the upstream and the upstream model unless <paramref name="reply"/> says otherwise; it may
     /// use <c>{upstream}</c>, <c>{model}</c>, <c>{platformModel}</c>, <c>{protocol}</c> and <c>{prompt}</c>.
     /// </summary>
+    [AspireExport(RunSyncOnBackgroundThread = true)]
     public static IResourceBuilder<AIGatewayResource> WithFakeLlm(this IResourceBuilder<AIGatewayResource> gateway,
         Action<AIModelCatalogBuilder> models, string name = "fake", string? reply = null)
     {
@@ -218,29 +222,34 @@ public static class AIGatewayHostingExtensions
     /// <c>openai.chat</c>. Give <paramref name="anthropicBaseUrl"/> (the part before <c>/v1/messages</c>) when the
     /// service also speaks the Anthropic Messages API, so models may list <c>anthropic.messages</c>.
     /// </summary>
+    [AspireExport(RunSyncOnBackgroundThread = true)]
     public static IResourceBuilder<AIGatewayResource> WithOpenAICompatible(this IResourceBuilder<AIGatewayResource> gateway,
         string name, string baseUrl, IResourceBuilder<ParameterResource> apiKey, Action<AIModelCatalogBuilder> models,
         string? anthropicBaseUrl = null) =>
         WithOpenAICompatible(gateway, name, baseUrl, apiKey, models, anthropicBaseUrl, ChatOnly);
 
     /// <summary>OpenAI (<c>https://api.openai.com/v1</c>). Models default to <c>openai.chat</c> + <c>openai.responses</c>.</summary>
+    [AspireExport(RunSyncOnBackgroundThread = true)]
     public static IResourceBuilder<AIGatewayResource> WithOpenAI(this IResourceBuilder<AIGatewayResource> gateway,
         IResourceBuilder<ParameterResource> apiKey, Action<AIModelCatalogBuilder> models, string name = "openai") =>
         WithOpenAICompatible(gateway, name, "https://api.openai.com/v1", apiKey, models, null, FoundryProtocols);
 
     /// <summary>Vercel AI Gateway (<c>https://ai-gateway.vercel.sh/v1</c>), which also serves the Anthropic Messages API
     /// at <c>https://ai-gateway.vercel.sh/v1/messages</c>. Upstream model ids are <c>provider/model</c>.</summary>
+    [AspireExport(RunSyncOnBackgroundThread = true)]
     public static IResourceBuilder<AIGatewayResource> WithVercelAIGateway(this IResourceBuilder<AIGatewayResource> gateway,
         IResourceBuilder<ParameterResource> apiKey, Action<AIModelCatalogBuilder> models, string name = "vercel") =>
         WithOpenAICompatible(gateway, name, "https://ai-gateway.vercel.sh/v1", apiKey, models, "https://ai-gateway.vercel.sh", ChatOnly);
 
     /// <summary>Scaleway Generative APIs (<c>https://api.scaleway.ai/v1</c>), served in the EU.</summary>
+    [AspireExport(RunSyncOnBackgroundThread = true)]
     public static IResourceBuilder<AIGatewayResource> WithScaleway(this IResourceBuilder<AIGatewayResource> gateway,
         IResourceBuilder<ParameterResource> apiKey, Action<AIModelCatalogBuilder> models, string name = "scaleway") =>
         WithOpenAICompatible(gateway, name, "https://api.scaleway.ai/v1", apiKey, models, null, ChatOnly);
 
     /// <summary>Hetzner Inference API (<c>https://inference.hetzner.com/v1</c>). The catalogue is declared here, not read
     /// from the provider, so nothing depends on the provider listing its models.</summary>
+    [AspireExport(RunSyncOnBackgroundThread = true)]
     public static IResourceBuilder<AIGatewayResource> WithHetzner(this IResourceBuilder<AIGatewayResource> gateway,
         IResourceBuilder<ParameterResource> apiKey, Action<AIModelCatalogBuilder> models, string name = "hetzner") =>
         WithOpenAICompatible(gateway, name, "https://inference.hetzner.com/v1", apiKey, models, null, ChatOnly);

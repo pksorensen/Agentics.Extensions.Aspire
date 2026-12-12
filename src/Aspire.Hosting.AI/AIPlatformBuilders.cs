@@ -4,6 +4,7 @@ using Aspire.Hosting.AI;
 namespace Aspire.Hosting;
 
 /// <summary>The platform's model catalogue: platform models backed by Foundry deployments (spec §10).</summary>
+[AspireExport(ExposeMethods = true)]
 public sealed class AIModelCatalogBuilder
 {
     private readonly string _upstream;
@@ -21,6 +22,7 @@ public sealed class AIModelCatalogBuilder
     /// model id or deployment name). <paramref name="protocols"/> defaults to what the upstream speaks: <c>openai.chat</c>
     /// + <c>openai.responses</c> for Foundry and OpenAI, <c>openai.chat</c> for other OpenAI-compatible services, all three
     /// for the fake.</summary>
+    [AspireExportIgnore(Reason = "An optional parameter before params is not representable in ATS; polyglot AppHosts use AddModel as 'model'.")]
     public AIModelCatalogBuilder Model(string platformModel, string deployment, string family,
         string[] geography, string attestation = "declared", params string[] protocols)
     {
@@ -36,6 +38,13 @@ public sealed class AIModelCatalogBuilder
             geography, attestation, _upstream, deployment));
         return this;
     }
+
+    /// <summary>The same as <see cref="Model"/> with both protocols and attestation optional: the shape TypeScript and Go
+    /// AppHosts see as <c>model(...)</c> / <c>Model(...)</c>. Empty or null protocols mean what the upstream speaks.</summary>
+    [AspireExport("model", MethodName = "model")]
+    public AIModelCatalogBuilder AddModel(string platformModel, string deployment, string family, string[] geography,
+        string[]? protocols = null, string attestation = "declared") =>
+        Model(platformModel, deployment, family, geography, attestation, protocols ?? []);
 
     /// <summary>The tier default for a model role (<c>tierDefaults</c>, step 4 of spec §10.2).</summary>
     public AIModelCatalogBuilder Default(string role, string platformModel)

@@ -16,6 +16,7 @@ namespace Aspire.Hosting;
 /// is what <c>WaitFor(gateway)</c> waits on. Use <see cref="Endpoint"/> or <see cref="PlatformUrl"/>
 /// for the address; the gateway has no endpoints of its own.
 /// </remarks>
+[AspireExport]
 public sealed class AIGatewayResource : Resource
 {
     public const string HttpEndpointName = "http";
@@ -112,6 +113,7 @@ public sealed class AIGatewayResource : Resource
 }
 
 /// <summary>Options for <c>RunAsEmulator</c> (contracts C§5).</summary>
+[AspireExport(ExposeProperties = true)]
 public sealed class AIGatewayEmulatorOptions
 {
     /// <summary>A fixed host port, unproxied, so tools outside the AppHost (pks, Codex, curl) can reach it.</summary>

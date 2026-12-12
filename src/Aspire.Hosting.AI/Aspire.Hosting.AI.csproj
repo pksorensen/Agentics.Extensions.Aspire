@@ -3,6 +3,10 @@
     <PackageId>Agentics.Extensions.Aspire.AI</PackageId>
     <Description>Aspire hosting for an AI platform that speaks the open ai-platform/1 protocol: AddAIGateway(...).RunAsEmulator() runs a local platform in front of a Foundry emulator, and WithAIPlatform(...) registers an app in a project, mints a developer key from the `pks ai login` cache and injects AI_*, OPENAI_* and ANTHROPIC_* variables.</Description>
     <PackageTags>$(PackageTags);ai;openai;ai-platform;gateway;emulator</PackageTags>
+    <!-- Polyglot (TypeScript, Go) AppHosts: the platform and its model sources are exported to the Aspire
+         type system. The rest of the surface (sign-in, git, catalogue, registrations) is not yet. -->
+    <EnableAspireIntegrationAnalyzers>true</EnableAspireIntegrationAnalyzers>
+    <NoWarn>$(NoWarn);ASPIREEXPORT008</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Aspire.Hosting" Version="17.0.1" />
