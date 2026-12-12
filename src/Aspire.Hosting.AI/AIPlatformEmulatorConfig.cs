@@ -137,6 +137,13 @@ public sealed record AIPlatformClient(string ClientId, IReadOnlyList<string> Gra
 
 public sealed record AIPlatformTier(long TokensPerMinute, long TokensPerMonth);
 
+/// <summary>One model source behind the platform.</summary>
+/// <param name="Id">The name models refer to in their <c>upstream</c> field.</param>
+/// <param name="BaseUrl">Foundry: the emulator's root. <c>openai-compatible</c>: the OpenAI base URL (ends in <c>/v1</c>). Fake: empty.</param>
+/// <param name="Account">Foundry: the account the deployments live in. Otherwise empty.</param>
+/// <param name="AccountKey">Foundry: the account key the platform mirrors keys with. Otherwise empty.</param>
+/// <param name="AnthropicBaseUrl"><c>openai-compatible</c>: where the same service answers the Messages API, if it does.</param>
+/// <param name="Reply">Fake: the reply template (<c>{upstream}</c>, <c>{model}</c>, <c>{platformModel}</c>, <c>{protocol}</c>, <c>{prompt}</c>).</param>
 /// <param name="PlatformUrl">Where the upstream reaches the platform, when that is not the public URL
 /// (a Foundry container reaches a host-side platform at <c>host.docker.internal</c>).</param>
 /// <param name="Kind"><c>foundry-emulator</c>, <c>openai-compatible</c> or <c>fake</c>.</param>
