@@ -78,7 +78,7 @@ public sealed class SignInHostingTests
         var (_, ai, tenant, home) = Sample(o => o.DisplayName = "Tangkraft sign-in");
         Allocate(ai.Resource.Emulator!, 7300);
         Allocate(home.Resource, 7373);
-        Allocate(ai.Resource.Upstreams[0].Endpoint.Resource, 7381);
+        Allocate(ai.Resource.FoundryBindings["foundry"].Endpoint.Resource, 7381);
         var env = await EnvironmentAsync(ai.Resource.Emulator!);
         var raw = env[AIGatewayHostingExtensions.EnvConfig];
         var json = raw as string ?? await ((IValueProvider)raw).GetValueAsync();
@@ -108,7 +108,7 @@ public sealed class SignInHostingTests
         tenant.WithCompanyBranding(b => { b.AccentColor = "#0b6a0b"; b.BackgroundColor = "#123456"; });
         Allocate(ai.Resource.Emulator!, 7300);
         Allocate(home.Resource, 7373);
-        Allocate(ai.Resource.Upstreams[0].Endpoint.Resource, 7381);
+        Allocate(ai.Resource.FoundryBindings["foundry"].Endpoint.Resource, 7381);
         var env = await EnvironmentAsync(ai.Resource.Emulator!);
         var raw = env[AIGatewayHostingExtensions.EnvConfig];
         var config = JsonNode.Parse((raw as string ?? await ((IValueProvider)raw).GetValueAsync())!)!.AsObject();

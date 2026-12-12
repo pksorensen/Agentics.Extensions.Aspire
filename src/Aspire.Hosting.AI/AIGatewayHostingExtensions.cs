@@ -144,10 +144,10 @@ public static class AIGatewayHostingExtensions
     {
         ArgumentNullException.ThrowIfNull(gateway);
         ArgumentNullException.ThrowIfNull(models);
-        var foundries = gateway.Resource.Upstreams.Count(u => u.Kind == AIGatewayResource.GatewayUpstream.Foundry);
+        var foundries = gateway.Resource.Upstreams.Count(u => u.Kind == AIUpstreamKinds.Foundry);
         var id = foundries == 0 ? "foundry" : $"foundry-{foundries + 1}";
-        AddCatalog(gateway, new AIGatewayResource.GatewayUpstream(id, AIGatewayResource.GatewayUpstream.Foundry, endpoint, account, accountKey),
-            FoundryProtocols, models);
+        AddCatalog(gateway, new AIUpstreamDefinition(id, AIUpstreamKinds.Foundry), FoundryProtocols, models);
+        gateway.Resource.FoundryBindings[id] = new AIGatewayResource.FoundryBinding(endpoint, account, accountKey);
 
         gateway.Resource.Dependencies.Add(endpoint.Resource);
         if (gateway.Resource.Emulator is { } emulator) AddWait(emulator, gateway.ApplicationBuilder, endpoint.Resource);
@@ -161,7 +161,7 @@ public static class AIGatewayHostingExtensions
 
     /// <summary>Adds the upstream and its models. A model that lists a protocol its upstream cannot serve fails
     /// here, at build, rather than as a denial at the first grant (spec §10.3: no silent translation).</summary>
-    private static void AddCatalog(IResourceBuilder<AIGatewayResource> gateway, AIGatewayResource.GatewayUpstream upstream,
+    private static void AddCatalog(IResourceBuilder<AIGatewayResource> gateway, AIUpstreamDefinition upstream,
         string[] defaultProtocols, Action<AIModelCatalogBuilder> models)
     {
         ArgumentNullException.ThrowIfNull(models);
@@ -170,14 +170,14 @@ public static class AIGatewayHostingExtensions
             throw new DistributedApplicationException($"Upstream '{upstream.Id}' is added twice on '{resource.Name}'. Give the second one another name.");
         var catalog = new AIModelCatalogBuilder(upstream.Id, defaultProtocols);
         models(catalog);
-        var anthropic = upstream.Kind == AIGatewayResource.GatewayUpstream.Fake || upstream.AnthropicUrl is not null;
+        var anthropic = upstream.SpeaksAnthropic;
         foreach (var model in catalog.Models)
         {
-            if (resource.Models.Any(m => m.Id == model.Id))
-                throw new DistributedApplicationException($"Platform model '{model.Id}' is defined twice on '{resource.Name}'.");
+            if (resource.Models.Any(m => m.PlatformModel == model.PlatformModel))
+                throw new DistributedApplicationException($"Platform model '{model.PlatformModel}' is defined twice on '{resource.Name}'.");
             if (!anthropic && model.Protocols.Contains("anthropic.messages"))
                 throw new DistributedApplicationException(
-                    $"Platform model '{model.Id}' lists anthropic.messages, but upstream '{upstream.Id}' does not serve the Messages API.");
+                    $"Platform model '{model.PlatformModel}' lists anthropic.messages, but upstream '{upstream.Id}' does not serve the Messages API.");
         }
         resource.Upstreams.Add(upstream);
         resource.Models.AddRange(catalog.Models);
@@ -210,7 +210,7 @@ public static class AIGatewayHostingExtensions
     {
         ArgumentNullException.ThrowIfNull(gateway);
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        AddCatalog(gateway, new AIGatewayResource.GatewayUpstream(name, AIGatewayResource.GatewayUpstream.Fake, null, "", () => "", Reply: reply),
+        AddCatalog(gateway, new AIUpstreamDefinition(name, AIUpstreamKinds.Fake, Reply: reply),
             FakeProtocols, models);
         return gateway;
     }
@@ -267,8 +267,8 @@ public static class AIGatewayHostingExtensions
             throw new ArgumentException($"'{anthropicBaseUrl}' is not an absolute URL.", nameof(anthropicBaseUrl));
         if (!apiKey.Resource.Secret)
             throw new DistributedApplicationException($"The key for upstream '{name}' must be a secret parameter: AddParameter(\"{apiKey.Resource.Name}\", secret: true).");
-        AddCatalog(gateway, new AIGatewayResource.GatewayUpstream(name, AIGatewayResource.GatewayUpstream.OpenAICompatible, null, "", () => "",
-            baseUrl.TrimEnd('/'), apiKey.Resource, anthropicBaseUrl?.TrimEnd('/')), defaultProtocols, models);
+        AddCatalog(gateway, new AIUpstreamDefinition(name, AIUpstreamKinds.OpenAICompatible, baseUrl.TrimEnd('/'),
+            anthropicBaseUrl?.TrimEnd('/'), apiKey.Resource.Name) { ApiKey = apiKey.Resource }, defaultProtocols, models);
         return gateway;
     }
 
@@ -546,23 +546,29 @@ public static class AIGatewayHostingExtensions
         var users = AIGatewayDomainExtensions.WithProfiles(gateway,
             gateway.SignIn is { } signIn ? signIn.Users() : gateway.Users.Count > 0 ? gateway.Users.ToList() : DefaultUsers);
         var tokens = new List<(string Token, EndpointReference Endpoint)>();
-        var upstreams = gateway.Upstreams.Select((u, i) =>
+        // Translate the neutral catalog (AIGatewayResource.Catalog) into the emulator's configuration.
+        var neutral = gateway.Catalog;
+        var upstreams = neutral.Upstreams.Select((u, i) =>
         {
             switch (u.Kind)
             {
-                case AIGatewayResource.GatewayUpstream.Fake:
+                case AIUpstreamKinds.Fake:
                     return new AIPlatformUpstream(u.Id, u.Kind, "", "", "", Reply: u.Reply);
-                case AIGatewayResource.GatewayUpstream.OpenAICompatible:
+                case AIUpstreamKinds.OpenAICompatible:
                     // The key travels in its own variable, bound to the secret parameter, never in the JSON (spec §9.2).
                     var variable = UpstreamKeyVariable(i);
-                    ctx.EnvironmentVariables[variable] = u.ApiKey!;
-                    return new AIPlatformUpstream(u.Id, u.Kind, u.Url!, "", "", ApiKeyVariable: variable, AnthropicBaseUrl: u.AnthropicUrl);
-                default:
+                    ctx.EnvironmentVariables[variable] = u.ApiKey
+                        ?? throw new DistributedApplicationException($"Upstream '{u.Id}' names key parameter '{u.ApiKeyParameter}' but carries none.");
+                    return new AIPlatformUpstream(u.Id, u.Kind, u.BaseUrl!, "", "", ApiKeyVariable: variable, AnthropicBaseUrl: u.AnthropicBaseUrl);
+                case AIUpstreamKinds.Foundry:
+                    var foundry = gateway.FoundryBindings[u.Id];
                     var token = $"__AIP_UPSTREAM_{i}__";
-                    tokens.Add((token, u.Endpoint!));
+                    tokens.Add((token, foundry.Endpoint));
                     // A Foundry container reaches a host-side platform at host.docker.internal (P§4.5 pipelineUrl).
-                    return new AIPlatformUpstream(u.Id, u.Kind, token, u.Account, u.AccountKey(),
-                        u.Endpoint!.Resource.IsContainer() ? AIPlatformBinding.ForContainer(publicUrl) : null);
+                    return new AIPlatformUpstream(u.Id, "foundry-emulator", token, foundry.Account, foundry.AccountKey(),
+                        foundry.Endpoint.Resource.IsContainer() ? AIPlatformBinding.ForContainer(publicUrl) : null);
+                default:
+                    throw new DistributedApplicationException($"The emulator does not run upstream kind '{u.Kind}' ('{u.Id}').");
             }
         }).ToList();
 
@@ -583,8 +589,9 @@ public static class AIGatewayHostingExtensions
             ],
             Tiers = new Dictionary<string, AIPlatformTier>(gateway.Tiers),
             Upstreams = upstreams,
-            Models = gateway.Models.ToList(),
-            TierDefaults = new Dictionary<string, string>(gateway.TierDefaults),
+            Models = neutral.Models.Select(m => new AIPlatformModel(m.PlatformModel, m.Family, ["chat"], m.Protocols,
+                m.Geography, m.Attestation, m.Upstream, m.UpstreamModel)).ToList(),
+            TierDefaults = new Dictionary<string, string>(neutral.TierDefaults),
             ProjectPolicy = new AIPlatformProjectPolicy { DataBoundary = options.DataBoundary.Length == 0 ? ["EU"] : options.DataBoundary },
             SeedProjects = gateway.SeedProjects.ToList(),
             // A platform in a container reaches the tenant by its container address; the issuer stays public.

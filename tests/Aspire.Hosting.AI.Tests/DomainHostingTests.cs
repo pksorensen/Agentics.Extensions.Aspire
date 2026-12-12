@@ -45,7 +45,7 @@ public sealed class DomainHostingTests
     {
         var resource = ai.Resource.Emulator!;
         foreach (var e in resource.Annotations.OfType<EndpointAnnotation>()) e.AllocatedEndpoint = new AllocatedEndpoint(e, "localhost", 7300);
-        foreach (var u in ai.Resource.Upstreams)
+        foreach (var u in ai.Resource.FoundryBindings.Values)
             foreach (var e in u.Endpoint.Resource.Annotations.OfType<EndpointAnnotation>()) e.AllocatedEndpoint = new AllocatedEndpoint(e, "localhost", 7381);
         var env = new Dictionary<string, object>();
         var context = new EnvironmentCallbackContext(new DistributedApplicationExecutionContext(DistributedApplicationOperation.Run), resource, env);

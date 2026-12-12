@@ -49,9 +49,16 @@ public sealed class AIGatewayResource : Resource
         ["experiment"] = new(200_000, 5_000_000),
         ["standard"] = new(60_000, 10_000_000),
     };
-    internal List<GatewayUpstream> Upstreams { get; } = [];
-    internal List<AIPlatformModel> Models { get; } = [];
+    internal List<AIUpstreamDefinition> Upstreams { get; } = [];
+    internal List<AIModelRoute> Models { get; } = [];
     internal Dictionary<string, string> TierDefaults { get; } = new(StringComparer.Ordinal);
+    /// <summary>How the emulator reaches each Foundry upstream, by upstream id. Not part of the neutral catalog.</summary>
+    internal Dictionary<string, FoundryBinding> FoundryBindings { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>The upstreams, model routes and tier defaults the With* verbs declared: implementation-neutral and
+    /// serialisable. <c>RunAsEmulator</c> translates it into the emulator's configuration; another implementation
+    /// (a LiteLLM <c>model_list</c>, a Go gateway) can read the same snapshot.</summary>
+    public AIGatewayCatalog Catalog => new(Upstreams.ToList(), Models.ToList(), new Dictionary<string, string>(TierDefaults, StringComparer.Ordinal));
     internal List<(IResourceWithEndpoints Resource, string EndpointName)> Portals { get; } = [];
     internal List<string> AllowedOrigins { get; } = [];
     internal List<AIPlatformSeedProject> SeedProjects { get; } = [];
@@ -97,15 +104,8 @@ public sealed class AIGatewayResource : Resource
 
     internal sealed record ToolCatalogBinding(IToolCatalogResource Catalog, AIToolCatalogOptions Options);
 
-    /// <summary>One model source. Foundry: <see cref="Endpoint"/> + account + key. OpenAI-compatible: a fixed
-    /// <see cref="Url"/> and the secret <see cref="ApiKey"/>. Fake: neither.</summary>
-    internal sealed record GatewayUpstream(string Id, string Kind, EndpointReference? Endpoint, string Account, Func<string> AccountKey,
-        string? Url = null, ParameterResource? ApiKey = null, string? AnthropicUrl = null, string? Reply = null)
-    {
-        public const string Foundry = "foundry-emulator";
-        public const string OpenAICompatible = "openai-compatible";
-        public const string Fake = "fake";
-    }
+    /// <summary>Emulator-side binding of a Foundry upstream: its Aspire endpoint, account and account key.</summary>
+    internal sealed record FoundryBinding(EndpointReference Endpoint, string Account, Func<string> AccountKey);
 
     internal static string PackageVersion { get; } =
         (typeof(AIGatewayResource).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "latest")

@@ -15,7 +15,7 @@ public sealed class AIModelCatalogBuilder
         _defaultProtocols = defaultProtocols ?? ["openai.chat", "openai.responses"];
     }
 
-    internal List<AIPlatformModel> Models { get; } = [];
+    internal List<AIModelRoute> Models { get; } = [];
     internal Dictionary<string, string> Defaults { get; } = new(StringComparer.Ordinal);
 
     /// <summary>Adds a platform model served by this upstream as <paramref name="deployment"/> (the upstream's own
@@ -33,9 +33,8 @@ public sealed class AIModelCatalogBuilder
         if (!AIPlatformIds.IsValidRole(platformModel))
             throw new ArgumentException($"'{platformModel}' is not a valid platform model id (spec §5.4).", nameof(platformModel));
         if (geography.Length == 0) throw new ArgumentException("A model needs at least one geography.", nameof(geography));
-        Models.Add(new AIPlatformModel(platformModel, family, ["chat"],
-            protocols.Length == 0 ? _defaultProtocols : protocols,
-            geography, attestation, _upstream, deployment));
+        Models.Add(new AIModelRoute(platformModel, _upstream, deployment, family, geography,
+            protocols.Length == 0 ? _defaultProtocols : protocols, attestation));
         return this;
     }
 
