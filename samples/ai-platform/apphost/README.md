@@ -152,9 +152,11 @@ With it, `Program.cs` (under `#if AGENTICS_TOOLGATE`) adds:
 - project `service-desk` with app `assistant`. Anders owns it; Sara and Mikkel are members.
 
 Within a minute of starting, `ai-tool-catalog` reads **Applied 2 connectors, 1 groups, 2 grants**.
-Then tools reach an agent at `http://localhost:7300/mcp` with a project key (`api-key` header) or a
-person's token. Sara sees seven tools. Mikkel has no role and sees none until he is added to the
-group or asks for access (`POST /api/v1/access-requests`).
+Then tools reach an agent at `http://localhost:7300/mcp` with a person's token, or with a developer
+key on `service-desk` (`api-key` header; a developer key counts as its person and its workload).
+Sara sees seven tools either way. Mikkel has no role and sees none until he is added to the group
+or asks for access (`POST /api/v1/access-requests`). Below, `AI_KEY_SERVICE_DESK` holds a key of
+Sara's on `service-desk/assistant/dev`.
 
 ```toml
 [mcp_servers.tangkraft-tools]
