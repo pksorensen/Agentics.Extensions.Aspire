@@ -184,6 +184,17 @@ public static class AIGatewayHostingExtensions
 
     // ---- other model sources ------------------------------------------------------------------
 
+    /// <summary>The project policy's data boundary (spec §12), the same as <see cref="AIGatewayEmulatorOptions.DataBoundary"/>.
+    /// Call after <see cref="RunAsEmulator"/>.</summary>
+    public static IResourceBuilder<AIGatewayResource> WithDataBoundary(this IResourceBuilder<AIGatewayResource> gateway, params string[] geographies)
+    {
+        ArgumentNullException.ThrowIfNull(gateway);
+        if (geographies is not { Length: > 0 }) throw new ArgumentException("A boundary needs at least one geography.", nameof(geographies));
+        var options = gateway.Resource.Options ?? throw new InvalidOperationException($"Call RunAsEmulator on '{gateway.Resource.Name}' before WithDataBoundary.");
+        options.DataBoundary = geographies;
+        return gateway;
+    }
+
     /// <summary>
     /// The model source: a scripted fake LLM inside the platform. No network, no key, and every protocol spoken
     /// natively (models default to <c>openai.chat</c>, <c>openai.responses</c> and <c>anthropic.messages</c>).
