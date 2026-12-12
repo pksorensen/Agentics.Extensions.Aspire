@@ -139,7 +139,11 @@ public sealed record AIPlatformTier(long TokensPerMinute, long TokensPerMonth);
 
 /// <param name="PlatformUrl">Where the upstream reaches the platform, when that is not the public URL
 /// (a Foundry container reaches a host-side platform at <c>host.docker.internal</c>).</param>
-public sealed record AIPlatformUpstream(string Id, string Kind, string BaseUrl, string Account, string AccountKey, string? PlatformUrl = null);
+/// <param name="Kind"><c>foundry-emulator</c>, <c>openai-compatible</c> or <c>fake</c>.</param>
+/// <param name="ApiKeyVariable"><c>openai-compatible</c>: the environment variable holding the upstream key; the key
+/// itself is never in the config JSON.</param>
+public sealed record AIPlatformUpstream(string Id, string Kind, string BaseUrl, string Account, string AccountKey, string? PlatformUrl = null,
+    string? ApiKeyVariable = null, string? AnthropicBaseUrl = null, string? Reply = null);
 
 /// <summary><c>mcp</c> in the emulator config (P§8.2).</summary>
 public sealed record AIPlatformMcp(AIMcpCardTheme? CardTheme);

@@ -7,13 +7,20 @@ namespace Aspire.Hosting;
 public sealed class AIModelCatalogBuilder
 {
     private readonly string _upstream;
-    internal AIModelCatalogBuilder(string upstream) => _upstream = upstream;
+    private readonly string[] _defaultProtocols;
+    internal AIModelCatalogBuilder(string upstream, string[]? defaultProtocols = null)
+    {
+        _upstream = upstream;
+        _defaultProtocols = defaultProtocols ?? ["openai.chat", "openai.responses"];
+    }
 
     internal List<AIPlatformModel> Models { get; } = [];
     internal Dictionary<string, string> Defaults { get; } = new(StringComparer.Ordinal);
 
-    /// <summary>Adds a platform model. <paramref name="protocols"/> defaults to
-    /// <c>openai.chat</c> + <c>openai.responses</c>.</summary>
+    /// <summary>Adds a platform model served by this upstream as <paramref name="deployment"/> (the upstream's own
+    /// model id or deployment name). <paramref name="protocols"/> defaults to what the upstream speaks: <c>openai.chat</c>
+    /// + <c>openai.responses</c> for Foundry and OpenAI, <c>openai.chat</c> for other OpenAI-compatible services, all three
+    /// for the fake.</summary>
     public AIModelCatalogBuilder Model(string platformModel, string deployment, string family,
         string[] geography, string attestation = "declared", params string[] protocols)
     {
@@ -25,7 +32,7 @@ public sealed class AIModelCatalogBuilder
             throw new ArgumentException($"'{platformModel}' is not a valid platform model id (spec §5.4).", nameof(platformModel));
         if (geography.Length == 0) throw new ArgumentException("A model needs at least one geography.", nameof(geography));
         Models.Add(new AIPlatformModel(platformModel, family, ["chat"],
-            protocols.Length == 0 ? ["openai.chat", "openai.responses"] : protocols,
+            protocols.Length == 0 ? _defaultProtocols : protocols,
             geography, attestation, _upstream, deployment));
         return this;
     }

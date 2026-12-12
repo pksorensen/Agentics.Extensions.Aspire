@@ -142,23 +142,113 @@ public static class AIGatewayHostingExtensions
     {
         ArgumentNullException.ThrowIfNull(gateway);
         ArgumentNullException.ThrowIfNull(models);
-        var upstreams = gateway.Resource.Upstreams;
-        var id = upstreams.Count == 0 ? "foundry" : $"foundry-{upstreams.Count + 1}";
-        upstreams.Add(new AIGatewayResource.GatewayUpstream(id, endpoint, account, accountKey));
-
-        var catalog = new AIModelCatalogBuilder(id);
-        models(catalog);
-        foreach (var model in catalog.Models)
-        {
-            if (gateway.Resource.Models.Any(m => m.Id == model.Id))
-                throw new DistributedApplicationException($"Platform model '{model.Id}' is defined twice on '{gateway.Resource.Name}'.");
-            gateway.Resource.Models.Add(model);
-        }
-        foreach (var (role, model) in catalog.Defaults) gateway.Resource.TierDefaults[role] = model;
+        var foundries = gateway.Resource.Upstreams.Count(u => u.Kind == AIGatewayResource.GatewayUpstream.Foundry);
+        var id = foundries == 0 ? "foundry" : $"foundry-{foundries + 1}";
+        AddCatalog(gateway, new AIGatewayResource.GatewayUpstream(id, AIGatewayResource.GatewayUpstream.Foundry, endpoint, account, accountKey),
+            FoundryProtocols, models);
 
         gateway.Resource.Dependencies.Add(endpoint.Resource);
         if (gateway.Resource.Emulator is { } emulator) AddWait(emulator, gateway.ApplicationBuilder, endpoint.Resource);
         AIGatewayGitExtensions.AddUpstreamGitRead(gateway.Resource, endpoint.Resource);
+        return gateway;
+    }
+
+    private static readonly string[] FoundryProtocols = ["openai.chat", "openai.responses"];
+    private static readonly string[] ChatOnly = ["openai.chat"];
+    private static readonly string[] FakeProtocols = ["openai.chat", "openai.responses", "anthropic.messages"];
+
+    /// <summary>Adds the upstream and its models. A model that lists a protocol its upstream cannot serve fails
+    /// here, at build, rather than as a denial at the first grant (spec §10.3: no silent translation).</summary>
+    private static void AddCatalog(IResourceBuilder<AIGatewayResource> gateway, AIGatewayResource.GatewayUpstream upstream,
+        string[] defaultProtocols, Action<AIModelCatalogBuilder> models)
+    {
+        ArgumentNullException.ThrowIfNull(models);
+        var resource = gateway.Resource;
+        if (resource.Upstreams.Any(u => u.Id == upstream.Id))
+            throw new DistributedApplicationException($"Upstream '{upstream.Id}' is added twice on '{resource.Name}'. Give the second one another name.");
+        var catalog = new AIModelCatalogBuilder(upstream.Id, defaultProtocols);
+        models(catalog);
+        var anthropic = upstream.Kind == AIGatewayResource.GatewayUpstream.Fake || upstream.AnthropicUrl is not null;
+        foreach (var model in catalog.Models)
+        {
+            if (resource.Models.Any(m => m.Id == model.Id))
+                throw new DistributedApplicationException($"Platform model '{model.Id}' is defined twice on '{resource.Name}'.");
+            if (!anthropic && model.Protocols.Contains("anthropic.messages"))
+                throw new DistributedApplicationException(
+                    $"Platform model '{model.Id}' lists anthropic.messages, but upstream '{upstream.Id}' does not serve the Messages API.");
+        }
+        resource.Upstreams.Add(upstream);
+        resource.Models.AddRange(catalog.Models);
+        foreach (var (role, model) in catalog.Defaults) resource.TierDefaults[role] = model;
+    }
+
+    // ---- other model sources ------------------------------------------------------------------
+
+    /// <summary>
+    /// The model source: a scripted fake LLM inside the platform. No network, no key, and every protocol spoken
+    /// natively (models default to <c>openai.chat</c>, <c>openai.responses</c> and <c>anthropic.messages</c>).
+    /// The answer names the upstream and the upstream model unless <paramref name="reply"/> says otherwise; it may
+    /// use <c>{upstream}</c>, <c>{model}</c>, <c>{platformModel}</c>, <c>{protocol}</c> and <c>{prompt}</c>.
+    /// </summary>
+    public static IResourceBuilder<AIGatewayResource> WithFakeLlm(this IResourceBuilder<AIGatewayResource> gateway,
+        Action<AIModelCatalogBuilder> models, string name = "fake", string? reply = null)
+    {
+        ArgumentNullException.ThrowIfNull(gateway);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        AddCatalog(gateway, new AIGatewayResource.GatewayUpstream(name, AIGatewayResource.GatewayUpstream.Fake, null, "", () => "", Reply: reply),
+            FakeProtocols, models);
+        return gateway;
+    }
+
+    /// <summary>
+    /// The model source: any service that speaks the OpenAI API at <paramref name="baseUrl"/> (the part before
+    /// <c>/chat/completions</c>) with a bearer key. The key is the platform's: it is passed to the platform in its
+    /// own environment variable, used only towards this upstream, and never reaches a caller. Models default to
+    /// <c>openai.chat</c>. Give <paramref name="anthropicBaseUrl"/> (the part before <c>/v1/messages</c>) when the
+    /// service also speaks the Anthropic Messages API, so models may list <c>anthropic.messages</c>.
+    /// </summary>
+    public static IResourceBuilder<AIGatewayResource> WithOpenAICompatible(this IResourceBuilder<AIGatewayResource> gateway,
+        string name, string baseUrl, IResourceBuilder<ParameterResource> apiKey, Action<AIModelCatalogBuilder> models,
+        string? anthropicBaseUrl = null) =>
+        WithOpenAICompatible(gateway, name, baseUrl, apiKey, models, anthropicBaseUrl, ChatOnly);
+
+    /// <summary>OpenAI (<c>https://api.openai.com/v1</c>). Models default to <c>openai.chat</c> + <c>openai.responses</c>.</summary>
+    public static IResourceBuilder<AIGatewayResource> WithOpenAI(this IResourceBuilder<AIGatewayResource> gateway,
+        IResourceBuilder<ParameterResource> apiKey, Action<AIModelCatalogBuilder> models, string name = "openai") =>
+        WithOpenAICompatible(gateway, name, "https://api.openai.com/v1", apiKey, models, null, FoundryProtocols);
+
+    /// <summary>Vercel AI Gateway (<c>https://ai-gateway.vercel.sh/v1</c>), which also serves the Anthropic Messages API
+    /// at <c>https://ai-gateway.vercel.sh/v1/messages</c>. Upstream model ids are <c>provider/model</c>.</summary>
+    public static IResourceBuilder<AIGatewayResource> WithVercelAIGateway(this IResourceBuilder<AIGatewayResource> gateway,
+        IResourceBuilder<ParameterResource> apiKey, Action<AIModelCatalogBuilder> models, string name = "vercel") =>
+        WithOpenAICompatible(gateway, name, "https://ai-gateway.vercel.sh/v1", apiKey, models, "https://ai-gateway.vercel.sh", ChatOnly);
+
+    /// <summary>Scaleway Generative APIs (<c>https://api.scaleway.ai/v1</c>), served in the EU.</summary>
+    public static IResourceBuilder<AIGatewayResource> WithScaleway(this IResourceBuilder<AIGatewayResource> gateway,
+        IResourceBuilder<ParameterResource> apiKey, Action<AIModelCatalogBuilder> models, string name = "scaleway") =>
+        WithOpenAICompatible(gateway, name, "https://api.scaleway.ai/v1", apiKey, models, null, ChatOnly);
+
+    /// <summary>Hetzner Inference API (<c>https://inference.hetzner.com/v1</c>). The catalogue is declared here, not read
+    /// from the provider, so nothing depends on the provider listing its models.</summary>
+    public static IResourceBuilder<AIGatewayResource> WithHetzner(this IResourceBuilder<AIGatewayResource> gateway,
+        IResourceBuilder<ParameterResource> apiKey, Action<AIModelCatalogBuilder> models, string name = "hetzner") =>
+        WithOpenAICompatible(gateway, name, "https://inference.hetzner.com/v1", apiKey, models, null, ChatOnly);
+
+    private static IResourceBuilder<AIGatewayResource> WithOpenAICompatible(IResourceBuilder<AIGatewayResource> gateway,
+        string name, string baseUrl, IResourceBuilder<ParameterResource> apiKey, Action<AIModelCatalogBuilder> models,
+        string? anthropicBaseUrl, string[] defaultProtocols)
+    {
+        ArgumentNullException.ThrowIfNull(gateway);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentNullException.ThrowIfNull(apiKey);
+        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http"))
+            throw new ArgumentException($"'{baseUrl}' is not an absolute http(s) URL.", nameof(baseUrl));
+        if (anthropicBaseUrl is not null && !Uri.TryCreate(anthropicBaseUrl, UriKind.Absolute, out _))
+            throw new ArgumentException($"'{anthropicBaseUrl}' is not an absolute URL.", nameof(anthropicBaseUrl));
+        if (!apiKey.Resource.Secret)
+            throw new DistributedApplicationException($"The key for upstream '{name}' must be a secret parameter: AddParameter(\"{apiKey.Resource.Name}\", secret: true).");
+        AddCatalog(gateway, new AIGatewayResource.GatewayUpstream(name, AIGatewayResource.GatewayUpstream.OpenAICompatible, null, "", () => "",
+            baseUrl.TrimEnd('/'), apiKey.Resource, anthropicBaseUrl?.TrimEnd('/')), defaultProtocols, models);
         return gateway;
     }
 
@@ -419,6 +509,8 @@ public static class AIGatewayHostingExtensions
 
     /// <summary>Serialises the options into <c>AIP_EMULATOR_JSON</c> at start, after every With* call.
     /// Upstream URLs stay endpoint expressions, so Aspire resolves them for the runner's network.</summary>
+    internal static string UpstreamKeyVariable(int index) => $"AIP_UPSTREAM_KEY_{index}";
+
     internal static async Task ConfigureEmulatorEnvironmentAsync(AIGatewayResource gateway, EnvironmentCallbackContext ctx,
         string dataDir, bool container)
     {
@@ -436,11 +528,22 @@ public static class AIGatewayHostingExtensions
         var tokens = new List<(string Token, EndpointReference Endpoint)>();
         var upstreams = gateway.Upstreams.Select((u, i) =>
         {
-            var token = $"__AIP_UPSTREAM_{i}__";
-            tokens.Add((token, u.Endpoint));
-            // A Foundry container reaches a host-side platform at host.docker.internal (P§4.5 pipelineUrl).
-            return new AIPlatformUpstream(u.Id, "foundry-emulator", token, u.Account, u.AccountKey(),
-                u.Endpoint.Resource.IsContainer() ? AIPlatformBinding.ForContainer(publicUrl) : null);
+            switch (u.Kind)
+            {
+                case AIGatewayResource.GatewayUpstream.Fake:
+                    return new AIPlatformUpstream(u.Id, u.Kind, "", "", "", Reply: u.Reply);
+                case AIGatewayResource.GatewayUpstream.OpenAICompatible:
+                    // The key travels in its own variable, bound to the secret parameter, never in the JSON (spec §9.2).
+                    var variable = UpstreamKeyVariable(i);
+                    ctx.EnvironmentVariables[variable] = u.ApiKey!;
+                    return new AIPlatformUpstream(u.Id, u.Kind, u.Url!, "", "", ApiKeyVariable: variable, AnthropicBaseUrl: u.AnthropicUrl);
+                default:
+                    var token = $"__AIP_UPSTREAM_{i}__";
+                    tokens.Add((token, u.Endpoint!));
+                    // A Foundry container reaches a host-side platform at host.docker.internal (P§4.5 pipelineUrl).
+                    return new AIPlatformUpstream(u.Id, u.Kind, token, u.Account, u.AccountKey(),
+                        u.Endpoint!.Resource.IsContainer() ? AIPlatformBinding.ForContainer(publicUrl) : null);
+            }
         }).ToList();
 
         var config = new AIPlatformEmulatorConfig

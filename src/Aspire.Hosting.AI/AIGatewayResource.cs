@@ -96,7 +96,15 @@ public sealed class AIGatewayResource : Resource
 
     internal sealed record ToolCatalogBinding(IToolCatalogResource Catalog, AIToolCatalogOptions Options);
 
-    internal sealed record GatewayUpstream(string Id, EndpointReference Endpoint, string Account, Func<string> AccountKey);
+    /// <summary>One model source. Foundry: <see cref="Endpoint"/> + account + key. OpenAI-compatible: a fixed
+    /// <see cref="Url"/> and the secret <see cref="ApiKey"/>. Fake: neither.</summary>
+    internal sealed record GatewayUpstream(string Id, string Kind, EndpointReference? Endpoint, string Account, Func<string> AccountKey,
+        string? Url = null, ParameterResource? ApiKey = null, string? AnthropicUrl = null, string? Reply = null)
+    {
+        public const string Foundry = "foundry-emulator";
+        public const string OpenAICompatible = "openai-compatible";
+        public const string Fake = "fake";
+    }
 
     internal static string PackageVersion { get; } =
         (typeof(AIGatewayResource).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "latest")
