@@ -296,6 +296,49 @@ public sealed class ToolCatalogTests
         var big = await McpAsync(client, null, token, "{\"x\":\"" + new string('a', 1024 * 1024 + 10) + "\"}");
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, big.Status);
         Assert.DoesNotContain(toolgate.Seen, s => s.Request.RequestUri!.AbsolutePath == "/v1/mcp");
+
+        // The platform's own refusals before JSON-RPC: problem+json with invalid_request (spec §9.9.1, §19.3).
+        foreach (var refusal in new[] { (await SendAsync(client, HttpMethod.Get, "/mcp")).Response, big.Response })
+        {
+            Assert.Equal("application/problem+json", refusal.Content.Headers.ContentType?.MediaType);
+            Assert.Equal("invalid_request", JsonNode.Parse(await refusal.Content.ReadAsStringAsync())!["code"]!.GetValue<string>());
+        }
+    }
+
+    [Fact]
+    public async Task Mcp_passes_the_implementations_400_and_415_refusals_through_unchanged()
+    {
+        var (factory, client, toolgate) = Platform();
+        using var _ = factory;
+        var token = await TokenAsync(client, Mikkel);
+        toolgate.Answer = (request, _) =>
+        {
+            var version = request.Headers.TryGetValues("MCP-Protocol-Version", out var v) ? v.Single() : null;
+            var (status, title) = version == "2024-01-01" ? (400, "Unsupported MCP protocol version") : (415, "Unsupported media type");
+            return new HttpResponseMessage((HttpStatusCode)status)
+            {
+                Content = new StringContent($$"""{"type":"about:blank","title":"{{title}}","status":{{status}},"code":"invalid_request"}""",
+                    Encoding.UTF8, "application/problem+json"),
+            };
+        };
+
+        var version = await SendAsync(client, HttpMethod.Post, "/mcp", token, null, r =>
+        {
+            r.Content = new StringContent("""{"jsonrpc":"2.0","id":1,"method":"ping"}""", Encoding.UTF8, "application/json");
+            r.Headers.TryAddWithoutValidation("MCP-Protocol-Version", "2024-01-01");
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, version.Status);
+        Assert.Equal("2024-01-01", toolgate.Last("/v1/mcp").Request.Headers.GetValues("MCP-Protocol-Version").Single());
+
+        var media = await SendAsync(client, HttpMethod.Post, "/mcp", token, null, r =>
+            r.Content = new StringContent("""{"jsonrpc":"2.0","id":1,"method":"ping"}""", Encoding.UTF8, "text/plain"));
+        Assert.Equal(HttpStatusCode.UnsupportedMediaType, media.Status);
+
+        foreach (var refusal in new[] { version, media })
+        {
+            Assert.Equal("application/problem+json", refusal.Response.Content.Headers.ContentType?.MediaType);
+            Assert.Equal("invalid_request", refusal.Body!["code"]!.GetValue<string>());
+        }
     }
 
     [Fact]
