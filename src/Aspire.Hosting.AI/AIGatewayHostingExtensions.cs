@@ -565,6 +565,7 @@ public static class AIGatewayHostingExtensions
             Upstreams = upstreams,
             Models = gateway.Models.ToList(),
             TierDefaults = new Dictionary<string, string>(gateway.TierDefaults),
+            ProjectPolicy = new AIPlatformProjectPolicy { DataBoundary = options.DataBoundary.Length == 0 ? ["EU"] : options.DataBoundary },
             SeedProjects = gateway.SeedProjects.ToList(),
             // A platform in a container reaches the tenant by its container address; the issuer stays public.
             SignIn = gateway.SignIn is { } bound && container

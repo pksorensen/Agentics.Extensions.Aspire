@@ -76,6 +76,7 @@ public sealed class MultiUpstreamHostingTests
         Assert.Equal("vercel", models["claude-any"]["upstream"]!.GetValue<string>());
         Assert.Equal("anthropic/claude-sonnet-4.5", models["claude-any"]["deployment"]!.GetValue<string>());
         Assert.Equal("chat-eu", config["tierDefaults"]!["chat"]!.GetValue<string>());
+        Assert.Equal(["EU"], config["projectPolicy"]!["dataBoundary"]!.AsArray().Select(b => b!.GetValue<string>()));
 
         // A fake or a URL upstream is not a resource the emulator waits for.
         Assert.DoesNotContain(ai.Resource.Emulator!.Annotations.OfType<WaitAnnotation>(), w => !w.Resource.Name.StartsWith("__", StringComparison.Ordinal));

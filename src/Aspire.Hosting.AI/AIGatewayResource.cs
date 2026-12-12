@@ -146,6 +146,11 @@ public sealed class AIGatewayEmulatorOptions
 
     public string DefaultTier { get; set; } = "experiment";
 
+    /// <summary>The project policy's data boundary (spec §12): a model is granted only if its geography lies within
+    /// it. Default <c>["EU"]</c>. A platform in front of a provider that processes outside the EU, or that does not say
+    /// where (a routing gateway: <c>global</c>), must widen it, or those models are denied with a reason.</summary>
+    public string[] DataBoundary { get; set; } = ["EU"];
+
     /// <summary>One line under every page the platform serves itself (device code, callback, picker),
     /// e.g. "Fictional demo". With <c>WithSignIn</c> those pages also take the tenant's company branding
     /// (accent, wordmark, background), so the person sees one look from the code page to the sign-in.</summary>
