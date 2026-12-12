@@ -152,12 +152,12 @@ internal static partial class Usage
     /// Tokens spent straight on the Foundry emulator, past the platform (P§4.9): its usage rows whose
     /// subscription is not a platform credential. Grouped by deployment, not model, because two platform
     /// models may share one model name; each deployment maps back to its platform model id. Null when
-    /// the first upstream is not a Foundry emulator or does not answer.
+    /// no upstream is a Foundry emulator, or it does not answer.
     /// </summary>
     private static async Task<JsonObject?> NotAttributedAsync(HttpContext context, EmulatorConfig config, PlatformStore store,
         DateTimeOffset from, DateTimeOffset to)
     {
-        if (config.Upstreams.FirstOrDefault() is not { Kind: "foundry-emulator", BaseUrl.Length: > 0 } upstream) return null;
+        if (config.FoundryUpstreams.FirstOrDefault() is not { } upstream) return null;
         JsonArray? rows;
         try
         {

@@ -71,9 +71,11 @@ public sealed class EmulatorConfig
     public DepartmentConfig? FindDepartment(string? key) =>
         key is null ? null : Departments.FirstOrDefault(d => string.Equals(d.Key, key, StringComparison.OrdinalIgnoreCase));
 
-    /// <summary>The upstream that serves MCP: the first one, when it is a Foundry emulator with an address.</summary>
-    public UpstreamConfig? McpUpstream =>
-        Upstreams.FirstOrDefault() is { } u && u.Kind == "foundry-emulator" && !string.IsNullOrWhiteSpace(u.BaseUrl) ? u : null;
+    /// <summary>The upstream that serves MCP: the first Foundry emulator with an address.</summary>
+    public UpstreamConfig? McpUpstream => FoundryUpstreams.FirstOrDefault();
+
+    /// <summary>Foundry emulators with an address: the upstreams that get mirrored keys (contracts C§3.7).</summary>
+    public IEnumerable<UpstreamConfig> FoundryUpstreams => Upstreams.Where(u => u.IsFoundry && !string.IsNullOrWhiteSpace(u.BaseUrl));
 
     internal static readonly JsonSerializerOptions ReadOptions = new(JsonSerializerDefaults.Web)
     {
@@ -105,6 +107,7 @@ public sealed class EmulatorConfig
         DataDir = configuration["AIP_DATA_DIR"] is { Length: > 0 } envDir && string.IsNullOrWhiteSpace(DataDir) ? envDir : DataDir;
         if (string.IsNullOrWhiteSpace(DataDir)) DataDir = Path.Combine(AppContext.BaseDirectory, ".local", "ai-platform");
 
+        foreach (var upstream in Upstreams) upstream.Normalise(configuration);
         if (SignIn is not null) SignIn.Normalise(PublicUrl!);
         if (Users.Count == 0 && SignIn is null)
         {
@@ -462,13 +465,61 @@ public sealed class TierConfig
     public long TokensPerMonth { get; set; }
 }
 
+/// <summary>
+/// One model source. <see cref="Kind"/> is <c>foundry</c> (alias <c>foundry-emulator</c>): a Foundry emulator
+/// that gets a mirrored key per credential; <c>openai-compatible</c>: any service that speaks the OpenAI API
+/// at <see cref="BaseUrl"/> with a bearer key; or <c>fake</c>: scripted answers made inside the platform, no
+/// network and no key. Models name their upstream by <see cref="Id"/>.
+/// </summary>
 public sealed class UpstreamConfig
 {
+    public const string Foundry = "foundry";
+    public const string OpenAICompatible = "openai-compatible";
+    public const string Fake = "fake";
+
     public string Id { get; set; } = "foundry";
     public string Kind { get; set; } = "foundry-emulator";
     public string BaseUrl { get; set; } = "";
     public string Account { get; set; } = "";
     public string AccountKey { get; set; } = "";
+
+    /// <summary><c>openai-compatible</c>: the name of the environment variable that holds the upstream's key.
+    /// The key itself is never in this document, so it does not show where the document does.</summary>
+    public string? ApiKeyVariable { get; set; }
+
+    /// <summary><c>openai-compatible</c>: where the upstream serves the Anthropic Messages API
+    /// (<c>{AnthropicBaseUrl}/v1/messages</c>), when it does. Null: models on this upstream cannot list
+    /// <c>anthropic.messages</c>, because the platform does not translate (spec §10.3).</summary>
+    public string? AnthropicBaseUrl { get; set; }
+
+    /// <summary>Send the caller-context headers (spec §9.5) to this upstream. Default: yes for <c>foundry</c> and
+    /// <c>fake</c>, no for <c>openai-compatible</c>, so a third-party provider does not learn developer names.</summary>
+    public bool? CallerContext { get; set; }
+
+    /// <summary><c>fake</c>: the answer text. <c>{upstream}</c>, <c>{model}</c> (the upstream model id),
+    /// <c>{platformModel}</c>, <c>{protocol}</c> and <c>{prompt}</c> (the last user message) are replaced.</summary>
+    public string? Reply { get; set; }
+
+    [JsonIgnore] public string? ApiKey { get; private set; }
+    [JsonIgnore] public bool IsFoundry => Kind is Foundry or "foundry-emulator";
+    [JsonIgnore] public bool IsFake => Kind == Fake;
+    [JsonIgnore] public bool IsOpenAICompatible => Kind == OpenAICompatible;
+    [JsonIgnore] public bool SendsCallerContext => CallerContext ?? !IsOpenAICompatible;
+
+    internal void Normalise(IConfiguration configuration)
+    {
+        var kind = (Kind ?? "").Trim().ToLowerInvariant();
+        if (kind.Length == 0) kind = "foundry-emulator";
+        if (kind == "openai") kind = OpenAICompatible;
+        if (kind is not ("foundry-emulator" or Foundry or OpenAICompatible or Fake))
+            throw new InvalidOperationException($"Upstream '{Id}' has kind '{Kind}'. Use foundry, openai-compatible or fake.");
+        Kind = kind;
+        if (IsOpenAICompatible)
+        {
+            if (string.IsNullOrWhiteSpace(BaseUrl)) throw new InvalidOperationException($"Upstream '{Id}' (openai-compatible) needs a baseUrl.");
+            if (ApiKeyVariable is { Length: > 0 } name) ApiKey = configuration[name] is { Length: > 0 } v ? v : null;
+        }
+    }
 
     /// <summary>Where the upstream reaches this platform (port contract P§4.5): the base of the
     /// <c>pipelineUrl</c> in the key mirror. Hosting sets it for a Foundry container

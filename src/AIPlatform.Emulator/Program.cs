@@ -65,7 +65,8 @@ app.UseMiddleware<Cors>();
 app.MapGet("/healthz", async (UpstreamMirror mirror, IHttpClientFactory http, PlatformStore store, GitHost git) =>
 {
     var foundry = false;
-    if (config.Upstreams.FirstOrDefault() is { BaseUrl.Length: > 0 } upstream)
+    // Only a Foundry emulator is probed: an external provider (openai-compatible) is never called for health.
+    if (config.FoundryUpstreams.FirstOrDefault() is { } upstream)
     {
         try
         {
@@ -80,6 +81,12 @@ app.MapGet("/healthz", async (UpstreamMirror mirror, IHttpClientFactory http, Pl
         ["status"] = "ok",
         ["foundry"] = foundry,
         ["keysMirrored"] = mirror.KeysMirrored,
+        ["upstreams"] = new JsonArray(config.Upstreams.Select(u => (JsonNode)new JsonObject
+        {
+            ["id"] = u.Id, ["kind"] = u.Kind,
+            ["models"] = new JsonArray(config.Models.Where(m => config.FindUpstream(m.Upstream) == u).Select(m => (JsonNode)m.Id).ToArray()),
+            ["keyConfigured"] = u.IsOpenAICompatible ? u.ApiKey is not null : null,
+        }).ToArray()),
         ["lastMirrorUtc"] = Time.Iso(mirror.LastMirrorUtc),
     };
     // Only when git is wired; the platform itself is healthy without it (repos then stay pending).

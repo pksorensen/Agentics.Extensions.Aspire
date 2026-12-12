@@ -26,13 +26,19 @@ public sealed class UpstreamMirror(EmulatorConfig config, PlatformStore store, I
 
     private string Customer => Ids.Slug(config.Platform.Name) ?? "ai-platform";
 
-    private UpstreamConfig? UpstreamFor(CredentialRecord credential) => config.Upstreams.FirstOrDefault();
-
-    /// <summary>Registers one credential's upstream key now. Used right after minting and on an upstream 401.</summary>
+    /// <summary>Registers one credential's upstream key now, at every Foundry upstream. Used right after minting
+    /// and on an upstream 401. True when every Foundry upstream took it, and when there is none: only Foundry
+    /// emulators hold mirrored keys; <c>openai-compatible</c> and <c>fake</c> upstreams need none.</summary>
     public async Task<bool> PushAsync(CredentialRecord credential, CancellationToken ct)
     {
-        var upstream = UpstreamFor(credential);
-        if (upstream is null || string.IsNullOrEmpty(upstream.BaseUrl)) return false;
+        var ok = true;
+        foreach (var upstream in config.FoundryUpstreams)
+            ok &= await PushAsync(upstream, credential, ct);
+        return ok;
+    }
+
+    public async Task<bool> PushAsync(UpstreamConfig upstream, CredentialRecord credential, CancellationToken ct)
+    {
         string label;
         bool hasRepo;
         lock (store.Gate)
@@ -72,8 +78,14 @@ public sealed class UpstreamMirror(EmulatorConfig config, PlatformStore store, I
 
     public async Task<bool> RemoveAsync(CredentialRecord credential, CancellationToken ct)
     {
-        var upstream = UpstreamFor(credential);
-        if (upstream is null || string.IsNullOrEmpty(upstream.BaseUrl)) return false;
+        var ok = true;
+        foreach (var upstream in config.FoundryUpstreams)
+            ok &= await RemoveAsync(upstream, credential, ct);
+        return ok;
+    }
+
+    private async Task<bool> RemoveAsync(UpstreamConfig upstream, CredentialRecord credential, CancellationToken ct)
+    {
         using var request = new HttpRequestMessage(HttpMethod.Delete, $"{upstream.BaseUrl.TrimEnd('/')}/_emulator/keys/{Uri.EscapeDataString(credential.Id)}");
         request.Headers.TryAddWithoutValidation("api-key", upstream.AccountKey);
         using var response = await http.CreateClient(ClientName).SendAsync(request, ct);
@@ -83,6 +95,13 @@ public sealed class UpstreamMirror(EmulatorConfig config, PlatformStore store, I
 
     public async Task SyncAsync(CancellationToken ct)
     {
+        if (!config.FoundryUpstreams.Any())
+        {
+            // Nothing holds mirrored keys: fake and openai-compatible upstreams take no per-credential key.
+            UpstreamReachable = true;
+            LastMirrorUtc = DateTimeOffset.UtcNow;
+            return;
+        }
         await _lock.WaitAsync(ct);
         try
         {

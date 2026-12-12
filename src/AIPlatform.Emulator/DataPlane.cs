@@ -6,9 +6,12 @@ using Microsoft.AspNetCore.Http.Features;
 namespace AIPlatform.Emulator;
 
 /// <summary>
-/// L3 at the origin root (spec §9): <c>/openai/v1</c> proxied to the upstream (the Foundry emulator) with
-/// role → platform model → deployment resolution, the kill switch, limits, caller context and the usage
-/// tee (contracts C§3.7). <c>/anthropic</c> is not offered in slice 1 (gap G-05) and answers native 404s.
+/// L3 at the origin root (spec §9): <c>/openai/v1</c> and <c>/anthropic</c>, each request routed to the
+/// upstream of the platform model it resolves to (role → platform model → upstream + upstream model), with
+/// the kill switch, limits, caller context and the usage tee (contracts C§3.7). An upstream is a Foundry
+/// emulator (mirrored key), an OpenAI-compatible service (the platform's own key for it, never the
+/// caller's), or the in-process fake. <c>/anthropic</c> is served when some model lists
+/// <c>anthropic.messages</c>; the platform never translates between protocols (spec §10.3).
 /// </summary>
 internal static class DataPlane
 {
@@ -38,6 +41,10 @@ internal static class DataPlane
         || name.StartsWith("x-envoy-", StringComparison.OrdinalIgnoreCase)
         || name.StartsWith("azureml-", StringComparison.OrdinalIgnoreCase)
         || name.StartsWith("apim-", StringComparison.OrdinalIgnoreCase) // §9.8: upstream identifiers stay upstream
+        || name.StartsWith("openai-", StringComparison.OrdinalIgnoreCase)      // openai-organization, openai-project, …
+        || name.StartsWith("x-vercel-", StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("anthropic-organization", StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("cf-", StringComparison.OrdinalIgnoreCase)
         || name.Equals("Set-Cookie", StringComparison.OrdinalIgnoreCase)
         || name.Equals("WWW-Authenticate", StringComparison.OrdinalIgnoreCase);
 
@@ -48,13 +55,24 @@ internal static class DataPlane
         app.MapGet("/openai/v1/models", Models);
         app.Map("/openai/{**rest}", (HttpContext c) =>
             OpenAIError(c, 404, null, $"Unknown path {c.Request.Path}. This platform serves {string.Join(", ", ServedOpenAI)}.", "invalid_request_error", null));
-        app.Map("/anthropic/{**rest}", (HttpContext c) => Results.Json(new JsonObject
-        {
-            ["type"] = "error",
-            ["error"] = new JsonObject { ["type"] = "not_found_error", ["message"] = "not_found: anthropic.messages is not offered by this platform." },
-        }, Wire.Options, statusCode: 404));
+        app.MapPost("/anthropic/v1/messages", (HttpContext c) =>
+            AnthropicOffered(c) ? Inference(c, "v1/messages", Anthropic) : NotOffered(c).ExecuteAsync(c));
+        app.MapPost("/anthropic/v1/messages/count_tokens", (HttpContext c) =>
+            AnthropicOffered(c) ? Inference(c, "v1/messages/count_tokens", Anthropic, countOnly: true) : NotOffered(c).ExecuteAsync(c));
+        app.MapGet("/anthropic/v1/models", (HttpContext c) => AnthropicOffered(c) ? AnthropicModels(c) : NotOffered(c));
+        app.Map("/anthropic/{**rest}", (HttpContext c) => AnthropicOffered(c)
+            ? AnthropicError(c, 404, null, $"not_found: Unknown path {c.Request.Path}. This platform serves POST /v1/messages, POST /v1/messages/count_tokens and GET /v1/models.")
+            : NotOffered(c));
         app.Map("/mcp/{**rest}", (HttpContext c) => Results.NotFound());
     }
+
+    public const string Anthropic = "anthropic.messages";
+
+    private static bool AnthropicOffered(HttpContext c) =>
+        c.RequestServices.GetRequiredService<EmulatorConfig>().Models.Any(m => m.Protocols.Contains(Anthropic));
+
+    private static IResult NotOffered(HttpContext c) =>
+        AnthropicError(c, 404, null, "not_found: anthropic.messages is not offered by this platform.");
 
     private static readonly string[] ServedOpenAI = ["GET /models", "POST /chat/completions", "POST /responses"];
 
@@ -72,11 +90,40 @@ internal static class DataPlane
         }, Wire.Options, statusCode: status);
     }
 
-    private static IResult Invalid(HttpContext c) =>
-        OpenAIError(c, 401, "invalid_credential", "Missing, unknown, expired or revoked key.", "invalid_request_error", null);
+    // On /anthropic: the Messages error shape, the protocol code first in the message (spec §9.8).
+    private static IResult AnthropicError(HttpContext context, int status, string? code, string message, int? retryAfter = null, string? limit = null)
+    {
+        if (retryAfter is not null) context.Response.Headers.RetryAfter = retryAfter.Value.ToString();
+        if (limit is not null) context.Response.Headers[ContextPrefix + "limit"] = limit;
+        var type = status switch
+        {
+            400 or 413 or 422 => "invalid_request_error",
+            401 => "authentication_error",
+            403 => "permission_error",
+            404 => "not_found_error",
+            429 => "rate_limit_error",
+            529 => "overloaded_error",
+            _ => "api_error",
+        };
+        return Results.Json(new JsonObject
+        {
+            ["type"] = "error",
+            ["error"] = new JsonObject { ["type"] = type, ["message"] = code is null ? message : $"{code}: {message}" },
+        }, Wire.Options, statusCode: status);
+    }
 
-    private static IResult Forbidden(HttpContext c, string code, string message, string? param = null) =>
-        OpenAIError(c, 403, code, message, "invalid_request_error", param);
+    /// <summary>One refusal in the surface's own shape: OpenAI on <c>/openai</c>, Messages on <c>/anthropic</c>.</summary>
+    private static IResult Refuse(HttpContext c, string protocol, int status, string? code, string message, string openAIType, string? param = null,
+        int? retryAfter = null, string? limit = null) =>
+        protocol == Anthropic
+            ? AnthropicError(c, status, code, message, retryAfter, limit)
+            : OpenAIError(c, status, code, message, openAIType, param, retryAfter, limit);
+
+    private static IResult Invalid(HttpContext c, string protocol = "openai.chat") =>
+        Refuse(c, protocol, 401, "invalid_credential", "Missing, unknown, expired or revoked key.", "invalid_request_error");
+
+    private static IResult Forbidden(HttpContext c, string code, string message, string? param = null, string protocol = "openai.chat") =>
+        Refuse(c, protocol, 403, code, message, "invalid_request_error", param);
 
     // ---- credential (spec §9.2) ----
 
@@ -145,9 +192,48 @@ internal static class DataPlane
         }, Wire.Options);
     }
 
+    // ---- GET {anthropic}/v1/models (spec §9.3) ----
+
+    private static IResult AnthropicModels(HttpContext context)
+    {
+        var holder = Authenticate(context);
+        if (holder is null) return Invalid(context, Anthropic);
+        var config = context.RequestServices.GetRequiredService<EmulatorConfig>();
+        var reg = holder.Registration;
+        if (reg.Suspended) return Forbidden(context, "registration_suspended", $"The registration {Name(holder)} is suspended.", protocol: Anthropic);
+        if (reg.Status == "pending") return Forbidden(context, "registration_pending", $"The registration {Name(holder)} is waiting for approval.", protocol: Anthropic);
+        // The same set as {openai}/models, limited to what is reachable over Messages.
+        var reachable = reg.Status == "active"
+            ? reg.Roles.Where(r => config.FindModel(r.Value.Model)?.Protocols.Contains(Anthropic) == true)
+                .SelectMany(r => new[] { r.Key, r.Value.Model }).Distinct().Order(StringComparer.Ordinal).ToList()
+            : [];
+        var geographies = reg.Status == "active"
+            ? reg.Roles.Values.Select(r => config.FindModel(r.Model)).Where(m => m is not null && m.Protocols.Contains(Anthropic))
+                .SelectMany(m => m!.Geography).Distinct().Order(StringComparer.Ordinal).ToArray()
+            : [];
+        var limit = int.TryParse(context.Request.Query["limit"], out var l) ? Math.Clamp(l, 1, 1000) : 20;
+        var afterId = context.Request.Query["after_id"].ToString();
+        var page = reachable.SkipWhile(id => afterId.Length > 0 && string.CompareOrdinal(id, afterId) <= 0).Take(limit).ToList();
+        context.Response.Headers[GeographyHeader] = string.Join(",", geographies);
+        context.Response.Headers[ContextPrefix + "project"] = reg.Project;
+        context.Response.Headers[ContextPrefix + "app"] = reg.App;
+        context.Response.Headers[ContextPrefix + "stage"] = reg.Stage;
+        var created = Time.Iso(reg.CreatedAt);
+        return Results.Json(new JsonObject
+        {
+            ["data"] = new JsonArray(page.Select(id => (JsonNode)new JsonObject
+            {
+                ["type"] = "model", ["id"] = id, ["display_name"] = id, ["created_at"] = created,
+            }).ToArray()),
+            ["has_more"] = reachable.Count > 0 && page.Count > 0 && page[^1] != reachable[^1],
+            ["first_id"] = page.FirstOrDefault(),
+            ["last_id"] = page.LastOrDefault(),
+        }, Wire.Options);
+    }
+
     // ---- inference ----
 
-    private static async Task Inference(HttpContext context, string path, string protocol)
+    private static async Task Inference(HttpContext context, string path, string protocol, bool countOnly = false)
     {
         var services = context.RequestServices;
         var config = services.GetRequiredService<EmulatorConfig>();
@@ -156,21 +242,22 @@ internal static class DataPlane
         var mirror = services.GetRequiredService<UpstreamMirror>();
         var http = services.GetRequiredService<IHttpClientFactory>();
         var log = services.GetRequiredService<ILoggerFactory>().CreateLogger("AIPlatform.Emulator.DataPlane");
+        Task Fail(IResult result) => result.ExecuteAsync(context);
 
         // 1. Credential.
         var holder = Authenticate(context);
-        if (holder is null) { await Invalid(context).ExecuteAsync(context); return; }
+        if (holder is null) { await Fail(Invalid(context, protocol)); return; }
         var reg = holder.Registration;
 
         // 2. Registration state, read from memory on every request (the kill switch, spec §8.10).
         if (reg.Suspended)
         {
-            await Forbidden(context, "registration_suspended", $"The registration {Name(holder)} is suspended.").ExecuteAsync(context);
+            await Fail(Forbidden(context, "registration_suspended", $"The registration {Name(holder)} is suspended.", protocol: protocol));
             return;
         }
         if (reg.Status == "pending")
         {
-            await Forbidden(context, "registration_pending", $"The registration {Name(holder)} is waiting for approval.").ExecuteAsync(context);
+            await Fail(Forbidden(context, "registration_pending", $"The registration {Name(holder)} is waiting for approval.", protocol: protocol));
             return;
         }
 
@@ -186,7 +273,7 @@ internal static class DataPlane
         catch (JsonException) { body = null; }
         if (body is null)
         {
-            await OpenAIError(context, 400, null, "The request body must be a JSON object.", "invalid_request_error", null).ExecuteAsync(context);
+            await Fail(Refuse(context, protocol, 400, null, "The request body must be a JSON object.", "invalid_request_error"));
             return;
         }
         var callerModel = Grants.Str(body["model"]);
@@ -194,37 +281,51 @@ internal static class DataPlane
         if (model is null)
         {
             var why = reg.Status == "denied" ? $" The registration's grant is denied." : "";
-            await Forbidden(context, "model_not_allowed", $"Model '{callerModel}' is not granted to {Name(holder)}.{why}", "model").ExecuteAsync(context);
+            await Fail(Forbidden(context, "model_not_allowed", $"Model '{callerModel}' is not granted to {Name(holder)}.{why}", "model", protocol));
             return;
         }
         if (!Geo.Within(model.Geography, reg.Boundary) || !Geo.Within(model.Geography, config.ProjectPolicy.DataBoundary))
         {
-            await Forbidden(context, "boundary_violation", $"Model '{callerModel}' is served in {string.Join(", ", model.Geography)}, outside the boundary of {Name(holder)}.", "model").ExecuteAsync(context);
+            await Fail(Forbidden(context, "boundary_violation", $"Model '{callerModel}' is served in {string.Join(", ", model.Geography)}, outside the boundary of {Name(holder)}.", "model", protocol));
             return;
         }
         if (!model.Protocols.Contains(protocol))
         {
-            await Forbidden(context, "model_not_allowed", $"Model '{callerModel}' is not reachable over {protocol} for {Name(holder)}.", "model").ExecuteAsync(context);
+            await Fail(Forbidden(context, "model_not_allowed", $"Model '{callerModel}' is not reachable over {protocol} for {Name(holder)}.", "model", protocol));
             return;
         }
 
         // 4. Limits.
         var now = DateTimeOffset.UtcNow;
-        if (windows.Exceeded(reg.Key, reg.Limits, now) is { } hit)
+        if (!countOnly && windows.Exceeded(reg.Key, reg.Limits, now) is { } hit)
         {
-            await OpenAIError(context, 429, "token_limit_exceeded", $"Token limit reached for {Name(holder)}: {hit.Limit}.", "rate_limit_error", null,
-                hit.RetryAfter, hit.Limit).ExecuteAsync(context);
+            await Fail(Refuse(context, protocol, 429, "token_limit_exceeded", $"Token limit reached for {Name(holder)}: {hit.Limit}.", "rate_limit_error", null,
+                hit.RetryAfter, hit.Limit));
             return;
         }
 
+        // 5. The upstream of this platform model (spec §10.1: the upstream model is the platform's configuration only).
         var upstream = config.FindUpstream(model.Upstream);
-        if (upstream is null || string.IsNullOrEmpty(upstream.BaseUrl))
+        var reachable = upstream switch
         {
-            await OpenAIError(context, 502, null, "No upstream is configured for this model.", "api_error", null).ExecuteAsync(context);
+            null => false,
+            { IsFake: true } => true,
+            { IsFoundry: true } => !string.IsNullOrEmpty(upstream.BaseUrl) && protocol != Anthropic,
+            _ => !string.IsNullOrEmpty(protocol == Anthropic ? upstream.AnthropicBaseUrl : upstream.BaseUrl),
+        };
+        if (!reachable)
+        {
+            await Fail(Refuse(context, protocol, 502, null, $"No model service is configured for '{callerModel}'.", "api_error"));
+            return;
+        }
+        if (upstream!.IsOpenAICompatible && upstream.ApiKey is null)
+        {
+            log.LogWarning("Upstream {Upstream} has no key in {Variable}", upstream.Id, upstream.ApiKeyVariable);
+            await Fail(Refuse(context, protocol, 502, null, $"The model service for '{callerModel}' is not configured with a key.", "api_error"));
             return;
         }
 
-        // 5. Forward: deployment in `model`, usage requested for streamed chat (gap G-16).
+        // 6. Forward: upstream model id in `model`, usage requested for streamed chat (gap G-16).
         body["model"] = model.Deployment;
         var stream = body["stream"] is JsonValue sv && sv.GetValueKind() == JsonValueKind.True;
         var dropUsageChunk = false;
@@ -241,7 +342,13 @@ internal static class DataPlane
             }
         }
         var forwardBody = Encoding.UTF8.GetBytes(body.ToJsonString(Wire.Options));
-        var target = $"{upstream.BaseUrl.TrimEnd('/')}/{Uri.EscapeDataString(upstream.Account)}/openai/v1/{path}";
+        var target = upstream switch
+        {
+            { IsFake: true } => "",
+            { IsFoundry: true } => $"{upstream.BaseUrl.TrimEnd('/')}/{Uri.EscapeDataString(upstream.Account)}/openai/v1/{path}",
+            _ when protocol == Anthropic => $"{upstream.AnthropicBaseUrl!.TrimEnd('/')}/{path}",
+            _ => $"{upstream.BaseUrl.TrimEnd('/')}/{path}",
+        };
 
         HttpRequestMessage Build()
         {
@@ -253,44 +360,70 @@ internal static class DataPlane
                 if (name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)) continue;
                 if (name.StartsWith(ContextPrefix, StringComparison.OrdinalIgnoreCase))
                 {
+                    if (!upstream.SendsCallerContext) continue;
                     var key = name[ContextPrefix.Length..];
                     // Reserved keys and the registration's own keys are the platform's to set.
                     if (Reserved.Contains(key, StringComparer.OrdinalIgnoreCase) || reg.Context.Keys.Any(k => k.Equals(key, StringComparison.OrdinalIgnoreCase))) continue;
                 }
                 message.Headers.TryAddWithoutValidation(name, values.ToArray());
             }
-            foreach (var (key, value) in reg.Context) message.Headers.TryAddWithoutValidation(ContextPrefix + key, value);
-            message.Headers.TryAddWithoutValidation(ContextPrefix + "project", reg.Project);
-            message.Headers.TryAddWithoutValidation(ContextPrefix + "app", reg.App);
-            message.Headers.TryAddWithoutValidation(ContextPrefix + "stage", reg.Stage);
-            if (holder.Credential.Developer is { } dev) message.Headers.TryAddWithoutValidation(ContextPrefix + "developer", dev);
-            message.Headers.TryAddWithoutValidation("api-key", mirror.UpstreamKey(holder.Credential.Id));
+            if (upstream.SendsCallerContext)
+            {
+                foreach (var (key, value) in reg.Context) message.Headers.TryAddWithoutValidation(ContextPrefix + key, value);
+                message.Headers.TryAddWithoutValidation(ContextPrefix + "project", reg.Project);
+                message.Headers.TryAddWithoutValidation(ContextPrefix + "app", reg.App);
+                message.Headers.TryAddWithoutValidation(ContextPrefix + "stage", reg.Stage);
+                if (holder.Credential.Developer is { } dev) message.Headers.TryAddWithoutValidation(ContextPrefix + "developer", dev);
+            }
+            if (upstream.IsFoundry)
+                message.Headers.TryAddWithoutValidation("api-key", mirror.UpstreamKey(holder.Credential.Id));
+            else
+            {
+                // The platform's own key for this upstream (spec §9.2: the caller's credential never goes upstream).
+                message.Headers.TryAddWithoutValidation("Authorization", "Bearer " + upstream.ApiKey);
+                if (protocol == Anthropic) message.Headers.TryAddWithoutValidation("x-api-key", upstream.ApiKey);
+            }
             return message;
         }
 
-        var client = http.CreateClient(UpstreamMirror.ClientName);
         HttpResponseMessage response;
-        try
+        if (upstream.IsFake)
         {
-            using var first = Build();
-            response = await client.SendAsync(first, HttpCompletionOption.ResponseHeadersRead, context.RequestAborted);
-            if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+            response = countOnly ? FakeLlm.CountTokens(body) : FakeLlm.Respond(upstream, model, protocol, body, stream);
+        }
+        else
+        {
+            var client = http.CreateClient(UpstreamMirror.ClientName);
+            try
             {
-                // The upstream forgot the key (it restarted): mirror it now and try once more.
+                using var first = Build();
+                response = await client.SendAsync(first, HttpCompletionOption.ResponseHeadersRead, context.RequestAborted);
+                if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized && upstream.IsFoundry)
+                {
+                    // The upstream forgot the key (it restarted): mirror it now and try once more.
+                    response.Dispose();
+                    await mirror.PushAsync(upstream, holder.Credential, context.RequestAborted);
+                    using var second = Build();
+                    response = await client.SendAsync(second, HttpCompletionOption.ResponseHeadersRead, context.RequestAborted);
+                }
+            }
+            catch (HttpRequestException e)
+            {
+                log.LogWarning("Upstream {Upstream} unreachable for {Registration}: {Message}", upstream.Id, reg.Key, e.Message);
+                await Fail(Refuse(context, protocol, 502, null, "The model service is not reachable.", "api_error"));
+                return;
+            }
+            if (upstream.IsOpenAICompatible && response.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
+            {
+                // The provider refused the platform's key. Not the caller's fault, and its body may name the key.
+                log.LogWarning("Upstream {Upstream} refused the platform's key: {Status}", upstream.Id, (int)response.StatusCode);
                 response.Dispose();
-                await mirror.PushAsync(holder.Credential, context.RequestAborted);
-                using var second = Build();
-                response = await client.SendAsync(second, HttpCompletionOption.ResponseHeadersRead, context.RequestAborted);
+                await Fail(Refuse(context, protocol, 502, null, "The model service refused the platform's credentials.", "api_error"));
+                return;
             }
         }
-        catch (HttpRequestException e)
-        {
-            log.LogWarning("Upstream unreachable for {Registration}: {Message}", reg.Key, e.Message);
-            await OpenAIError(context, 502, null, "The model service is not reachable.", "api_error", null).ExecuteAsync(context);
-            return;
-        }
 
-        // 6. Response.
+        // 7. Response.
         using (response)
         {
             context.Response.StatusCode = (int)response.StatusCode;
@@ -333,8 +466,8 @@ internal static class DataPlane
                 await context.Response.Body.WriteAsync(bytes, context.RequestAborted);
             }
 
-            // 7. Usage tee.
-            if (response.IsSuccessStatusCode)
+            // 8. Usage tee. Counting tokens is not inference.
+            if (response.IsSuccessStatusCode && !countOnly)
             {
                 var record = new UsageRecord
                 {
@@ -375,10 +508,15 @@ internal static class DataPlane
                 }
                 if (json is null) { output.Append(line).Append('\n'); continue; }
 
-                if (json["usage"] is JsonObject chatUsage) usage = TokenCount.From(chatUsage) ?? usage;
+                if (json["usage"] is JsonObject chatUsage) usage = TokenCount.Merge(usage, TokenCount.From(chatUsage));
+                if (json["message"] is JsonObject m)   // Messages: message_start carries the model and the input tokens
+                {
+                    if (m["usage"] is JsonObject messageUsage) usage = TokenCount.Merge(usage, TokenCount.From(messageUsage));
+                    if (m["model"] is JsonValue) m["model"] = callerModel;
+                }
                 if (json["response"] is JsonObject r)
                 {
-                    if (r["usage"] is JsonObject responsesUsage) usage = TokenCount.From(responsesUsage) ?? usage;
+                    if (r["usage"] is JsonObject responsesUsage) usage = TokenCount.Merge(usage, TokenCount.From(responsesUsage));
                     if (r["model"] is JsonValue) r["model"] = callerModel;
                 }
                 if (json["model"] is JsonValue) json["model"] = callerModel;
@@ -405,6 +543,10 @@ internal static class DataPlane
 /// <summary>Tokens from either API's usage object.</summary>
 internal sealed record TokenCount(long Input, long Output, long Cached)
 {
+    /// <summary>A stream may report usage in parts (Messages: input at the start, output at the end).</summary>
+    public static TokenCount? Merge(TokenCount? a, TokenCount? b) =>
+        a is null ? b : b is null ? a : new(Math.Max(a.Input, b.Input), Math.Max(a.Output, b.Output), Math.Max(a.Cached, b.Cached));
+
     public static TokenCount? From(JsonObject? usage)
     {
         if (usage is null) return null;
