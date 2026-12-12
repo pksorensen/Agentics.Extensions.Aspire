@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.3.1](https://github.com/pksorensen/Agentics.Extensions.Aspire/compare/v0.3.0...v0.3.1) (2026-12-12)
+
+
+### Features
+
+* **fabric-emulator:** Power BI and Fabric REST, a DAX engine and MCP over in-memory models ([006839e](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/006839e0929b884c69953725845240bb42852ccb))
+* **fabric:** hosting — AddFabric, workspaces, semantic models, RunAsEmulator and WithReference ([2f040ab](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/2f040ab9ab13ea82a624caf7a61f963e5eebb7eb))
+* **fabric:** MCP auth discovery, release plumbing, spec and READMEs ([2c731aa](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/2c731aa308689d3fb47dceeeaba481fb5d6bfe7a))
+* **fabric:** the emulator's portal and the Tangkraft sample ([0c5fdf8](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/0c5fdf8a61d65c8f40d0738ba956478e6d4dd2da))
+* **git:** the default emulator image is registry.agentics.dk/agentics/pks-agent-git, public pull ([91ed0e0](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/91ed0e034111c4958605df583538b6eedb70c0c3))
+* **git:** the emulator pulls the published pks-agent-git image, behind the AGXGIT001 acceptance ([d985ae2](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/d985ae239f049a5d8dfa1b0f7487a82f8b3e5e70))
+* **microsoft-tenant:** let an API registration take its application ID URI as audience ([fb6e4de](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/fb6e4de2c18cb2c9262b7292cc2772eff850cfab))
+
+
+### Bug Fixes
+
+* **fabric-emulator:** refuse impersonatedUserName, name row-level security roles as not applied ([1c0418f](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/1c0418f042fa8498330fe4087d69bdc412a693af))
+* **fabric-emulator:** refuse what it cannot evaluate, compute calculated columns, test real tenant tokens ([9cbc6e4](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/9cbc6e48cdc67679c00ba22c828a5c4f52667319))
+* **fabric:** let the containerised emulator reach the tenant ([47b077f](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/47b077f93a0e9dbc8fb75268aac4cdafc21a9bbf))
+
 ## [0.3.0](https://github.com/pksorensen/Agentics.Extensions.Aspire/compare/v0.2.15...v0.3.0) (2026-12-08)
 
 

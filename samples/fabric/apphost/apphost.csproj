@@ -22,7 +22,7 @@
   -->
   <PropertyGroup>
     <AgenticsKitSource Condition="'$(AgenticsKitSource)' == '' and Exists('$(MSBuildThisFileDirectory)../../../src/Aspire.Hosting.Fabric/Aspire.Hosting.Fabric.csproj')">$(MSBuildThisFileDirectory)../../../</AgenticsKitSource>
-    <AgenticsKitVersion Condition="'$(AgenticsKitVersion)' == ''">0.3.0</AgenticsKitVersion><!-- x-release-please-version -->
+    <AgenticsKitVersion Condition="'$(AgenticsKitVersion)' == ''">0.3.1</AgenticsKitVersion><!-- x-release-please-version -->
   </PropertyGroup>
   <ItemGroup Condition="'$(AgenticsKitSource)' != ''">
     <ProjectReference Include="$(AgenticsKitSource)src/Aspire.Hosting.Fabric/Aspire.Hosting.Fabric.csproj" IsAspireProjectResource="false" />
