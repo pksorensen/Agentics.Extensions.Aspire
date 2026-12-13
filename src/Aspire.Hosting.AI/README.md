@@ -62,11 +62,17 @@ ai.WithHetzner(hetznerKey, h =>
 | `Pool(n, rotateEvery?, costCap?)` | Mints `n` tokens, spreads requests over them, skips a capped or rate-limited one, rotates new-token-first. |
 | `PerRegistration(eurPerMillionTokens?, costCap?)` | One token per registration (1:1); cap = `tokensPerMonth` × price, clamped to 1.00–20000.00 EUR; deleted on suspend and on the last revoke, minted again on resume. |
 
-Tokens the platform mints carry the labels `aip-platform`, `aip-upstream` and `aip-mode` (plus `h.Labels`), and
-it never lists, changes or deletes a token without them. Hetzner allows 20 tokens per account; at the limit a
-request answers `502` with a clear message, not a `500`. A used-up cost cap answers `429 token_limit_exceeded`
-(`tokensPerMonth`), Hetzner's 401 for an unserved model is never `invalid_credential`, and the answer names the
-caller's model alias. Models default to geography `EU`.
+Tokens the platform mints carry the labels `aip-platform`, `aip-upstream` and `aip-mode` (plus `h.Labels`, whose
+keys are checked against Hetzner's label syntax at build time), and it never changes or deletes a token without
+them. Reconcile keeps only what the current mode uses: flip the toggle (or lower the pool size) and the platform
+deletes its own tokens of the earlier mode, also in `Shared` when `h.ApiToken` is still set. `aip-platform` is
+derived from the platform's data directory (or `h.Instance`) and must be unique per running platform; a platform
+whose data directory was lost cannot see its old tokens, so delete those in the Hetzner Console. Hetzner allows 20
+tokens per account; at the limit a request answers `502` with a clear message, not a `500`, and the platform waits a
+minute before asking Hetzner again. A used-up cost cap answers `429 token_limit_exceeded` (`tokensPerMonth`; the
+cap's wording is not yet captured live, and a pool parks a token only once Hetzner's numbers confirm the cap is
+spent). A catalogue entry Hetzner does not serve is a `502`, never `invalid_credential`, and costs no Hetzner API
+call. Answers and error bodies name the caller's model alias. Models default to geography `EU`.
 
 **A Hetzner key never reaches a consumer** (credential, discovery, error body, log, header): apps get `aip_` keys
 only. Exposing upstream keys is an open question for spec Draft 3 and is not implemented.

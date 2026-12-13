@@ -146,6 +146,12 @@ public sealed class HetznerHostingTests
         Assert.Contains("no models", Assert.ThrowsAny<Exception>(() => ai.WithHetzner(key, (HetznerOptions _) => { })).Message);
         Assert.Contains("aip-", Assert.ThrowsAny<Exception>(() =>
             ai.WithHetzner(key, h => { h.Labels["aip-platform"] = "x"; h.Models(m => m.Add("chat-eu", "zai-org/GLM-5.3-Flash")); })).Message);
+        // Hetzner's label-key syntax is checked at build time, not at the first mint.
+        foreach (var bad in new[] { "cost center", "-lead", "hetzner.cloud/x", "Bad_Prefix/x", new string('k', 64) })
+            Assert.Contains("Hetzner accepts", Assert.ThrowsAny<Exception>(() =>
+                ai.WithHetzner(key, h => { h.Labels[bad] = "x"; h.Models(m => m.Add("chat-eu", "zai-org/GLM-5.3-Flash")); })).Message);
+        foreach (var good in new[] { "team", "example.com/cost-center", "a", "Cost.Center_1" })
+            Assert.True(AIGatewayHetznerExtensions.IsHetznerLabelKey(good), good);
         Assert.Throws<ArgumentOutOfRangeException>(() => HetznerUpstreamKeys.Pool(21));
         Assert.Throws<ArgumentOutOfRangeException>(() => HetznerUpstreamKeys.Pool(2, costCap: 0.5m));
         Assert.Throws<ArgumentOutOfRangeException>(() => HetznerUpstreamKeys.PerRegistration(costCap: 20000.01m));

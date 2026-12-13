@@ -12,7 +12,7 @@ aspire start                                   # platform on http://localhost:77
 
 ## The key toggle
 
-`Hetzner:UpstreamKeys` in `appsettings.json` (or `--Hetzner:UpstreamKeys=pool`):
+`Hetzner:UpstreamKeys` in `appsettings.json` (or `--Hetzner:UpstreamKeys=pool`); any other value stops the AppHost:
 
 | Mode | What the platform does at Hetzner |
 | --- | --- |
@@ -23,8 +23,11 @@ aspire start                                   # platform on http://localhost:77
 Hetzner allows 20 inference tokens per account. When the account is full a registration still gets its
 platform key, and a request answers `502` saying no key could be issued, until there is room.
 
-The platform only ever lists, changes or deletes tokens that carry its own labels; your own tokens in the
-same project are never touched. `GET /api/v1/admin/upstreams/hetzner/native-usage` (admin) shows each of the
+The platform only ever changes or deletes tokens that carry its own labels; your own tokens in the same project
+are never touched. Flipping the toggle is safe: on the next start (same data directory) the platform deletes the
+tokens it minted in the earlier mode, also in `shared` as long as the API token is still configured. If you delete
+`.local/` (the data directory) while in `pool` or `registration`, the platform can no longer recognise its old
+tokens: delete them in the Hetzner Console (they carry `aip-mode`). `GET /api/v1/admin/upstreams/hetzner/native-usage` (admin) shows each of the
 platform's tokens with its month-to-date usage per model, by token id, never by key.
 
 ## What a consumer sees
@@ -35,6 +38,7 @@ hand out the upstream key is open for spec Draft 3 and is not implemented.
 
 | Hetzner says | The caller gets |
 | --- | --- |
-| 401 for a model it does not serve | `403 model_not_allowed` from the platform's own gate, before Hetzner is asked; a 401 that still arrives is a `502`, never `invalid_credential` |
-| 429 "token limit exceeded" (cost cap) | `429 token_limit_exceeded`, `ai-platform-limit: tokensPerMonth`, `Retry-After` to the end of the month |
+| (a model the platform does not grant) | `403 model_not_allowed` from the platform's own gate, before Hetzner is asked |
+| 401 `inference error: …` (a catalogue entry Hetzner does not serve, e.g. a retired id) | `502`, never `invalid_credential`; no Hetzner API call, no second request |
+| 429 naming the cost cap (wording not yet captured live) | `429 token_limit_exceeded`, `ai-platform-limit: tokensPerMonth`, Hetzner's `Retry-After` or else to the end of the month; a pool parks the token only once Hetzner's usage confirms the cap is spent |
 | 429 rate limit | a native `429` with Hetzner's `Retry-After` |

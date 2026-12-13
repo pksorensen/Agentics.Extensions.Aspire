@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
 using Microsoft.Extensions.Configuration;
@@ -19,7 +20,9 @@ var kitSource = Environment.GetEnvironmentVariable("AGENTICS_KIT_SOURCE") is { L
     : typeof(Program).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(m => m.Key == "AgenticsKitSource")?.Value;
 
 var hetznerKey = builder.AddParameter("hetzner-key", secret: true);
-var mode = hetznerConfig["UpstreamKeys"] ?? "shared";
+var mode = (hetznerConfig["UpstreamKeys"] ?? "shared").Trim().ToLowerInvariant();
+if (mode is not ("shared" or "pool" or "registration"))
+    throw new InvalidOperationException($"Hetzner:UpstreamKeys is '{hetznerConfig["UpstreamKeys"]}'. Use shared, pool or registration.");
 var hetznerApi = mode == "shared" ? null : builder.AddParameter("hetzner-api-token", secret: true);
 
 var ai = builder.AddAIGateway("ai")
@@ -40,7 +43,8 @@ var ai = builder.AddAIGateway("ai")
             "pool" => HetznerUpstreamKeys.Pool(hetznerConfig.GetValue("PoolSize", 2)),
             "registration" => HetznerUpstreamKeys.PerRegistration(
                 decimal.Parse(hetznerConfig["EurPerMillionTokens"] ?? "0.40", CultureInfo.InvariantCulture)),
-            _ => HetznerUpstreamKeys.Shared,
+            "shared" => HetznerUpstreamKeys.Shared,
+            _ => throw new UnreachableException(),
         };
         foreach (var label in (hetznerConfig["Labels"] ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries))
             if (label.Split('=', 2) is [var k, var v]) h.Labels[k.Trim()] = v.Trim();

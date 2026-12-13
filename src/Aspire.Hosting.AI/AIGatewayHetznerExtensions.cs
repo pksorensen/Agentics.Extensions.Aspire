@@ -237,8 +237,14 @@ public static class AIGatewayHetznerExtensions
         if (options.Geography is not { Length: > 0 })
             throw new DistributedApplicationException($"Upstream '{name}' needs at least one geography.");
         foreach (var (key, value) in options.Labels)
+        {
             if (key.StartsWith("aip-", StringComparison.Ordinal) || string.IsNullOrWhiteSpace(key) || key.Contains('=') || key.Contains(',') || value.Contains(','))
                 throw new DistributedApplicationException($"Label '{key}' on upstream '{name}' is not allowed: aip-* is the platform's own, and keys and values cannot hold ',' or '='.");
+            // Hetzner refuses a token whose label key breaks its syntax; found here, not at the first mint.
+            if (!IsHetznerLabelKey(key))
+                throw new DistributedApplicationException(
+                    $"Label key '{key}' on upstream '{name}' is not one Hetzner accepts: an optional DNS-subdomain prefix and '/', then a name of at most 63 characters of [A-Za-z0-9._-] that begins and ends alphanumeric; hetzner.cloud/ is reserved.");
+        }
 
         var root = (options.InferenceUrl ?? InferenceUrl).TrimEnd('/');
         var geography = options.Geography;
@@ -275,7 +281,20 @@ public static class AIGatewayHetznerExtensions
         if (options.Labels.Count > 0) settings["labels"] = string.Join(",", options.Labels.Select(l => $"{l.Key}={l.Value}"));
         if (!string.IsNullOrWhiteSpace(options.Instance)) settings["instance"] = options.Instance.Trim();
 
-        // Shared mode needs no API token; give it anyway and the admin report still works.
+        // Shared mode needs no API token. Given anyway, the admin report works and the platform deletes the tokens it
+        // minted in an earlier pool or registration run (same instance label), so flipping back to shared strands none.
         return gateway.WithNativeKeys(name, Kind, options.ApiToken, options.ApiUrl, AINativeKeys.Mirrored, settings);
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex LabelName = new(@"^[A-Za-z0-9]([A-Za-z0-9._-]{0,61}[A-Za-z0-9])?$");
+    private static readonly System.Text.RegularExpressions.Regex DnsSubdomain = new(@"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$");
+
+    /// <summary>Hetzner's label-key syntax (its API documentation, "Labels").</summary>
+    internal static bool IsHetznerLabelKey(string key)
+    {
+        var slash = key.LastIndexOf('/');
+        if (slash < 0) return LabelName.IsMatch(key);
+        var prefix = key[..slash];
+        return prefix.Length is > 0 and <= 253 && DnsSubdomain.IsMatch(prefix) && prefix != "hetzner.cloud" && LabelName.IsMatch(key[(slash + 1)..]);
     }
 }
