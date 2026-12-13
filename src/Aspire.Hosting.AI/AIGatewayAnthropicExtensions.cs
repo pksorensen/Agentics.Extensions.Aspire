@@ -96,8 +96,9 @@ public sealed class AnthropicOptions
     internal List<IResourceBuilder<ParameterResource>> PolyglotPool { get; } = [];
 
     /// <summary>An Admin API key (<c>sk-ant-admin…</c>), a secret parameter. Optional; used by the platform only,
-    /// server-side: usage and cost reconciliation (Usage and Cost Analytics API, filtered to the platform's own keys
-    /// and user profiles), the organisation's rate limits, and the status of pool keys. It is never needed for
+    /// server-side: usage and cost reconciliation (Usage and Cost Analytics API, filtered to the keys the platform
+    /// holds and the user profiles it made; per key is key-wide, so a key also used outside the platform includes
+    /// that traffic), the organisation's rate limits, and the status of pool keys. It is never needed for
     /// <see cref="AnthropicUpstreamKeys.Shared"/>, and the platform changes no key with it except a pool member an
     /// admin suspends or resumes.</summary>
     [AspireExportIgnore(Reason = "Polyglot AppHosts use withAdminKey(...).")]
@@ -111,12 +112,12 @@ public sealed class AnthropicOptions
     /// (developer role or higher), carrying an opaque reference and never a person's name or email, sent as
     /// <c>anthropic-user-profile-id</c> on every request of that registration, so a safety restriction lands on the
     /// registration and not on the whole organisation. Off: no profile, and a caller's own header is still dropped.</summary>
-    [AspireExportIgnore(Reason = "Polyglot AppHosts use withoutAttribution() and requireAttribution().")]
+    [AspireExportIgnore(Reason = "Polyglot AppHosts use withoutAttribution() and requireAttributionForEveryRequest().")]
     public bool Attribution { get; set; } = true;
 
     /// <summary>Refuse a request (502) when its registration's profile cannot be made, instead of sending it
-    /// unattributed. Off by default.</summary>
-    [AspireExportIgnore(Reason = "Set with requireAttribution().")]
+    /// unattributed. Off by default; needs <see cref="Attribution"/> on (both set otherwise fails at build).</summary>
+    [AspireExportIgnore(Reason = "Set with requireAttributionForEveryRequest().")]
     public bool RequireAttribution { get; set; }
 
     /// <summary>The profiles' <c>access_type</c>: <c>application</c> (default: the platform's own app calls the
@@ -124,7 +125,12 @@ public sealed class AnthropicOptions
     [AspireExportIgnore(Reason = "C# only; polyglot AppHosts keep application.")]
     public string AttributionAccessType { get; set; } = "application";
 
-    /// <summary>Where the models run, as the platform declares them (spec §12): <c>global</c> by default.</summary>
+    /// <summary>Where the models run, as the platform declares them (spec §12): <c>global</c> by default, which is
+    /// what Anthropic's API offers. The platform's own default data boundary is <c>EU</c>, and a <c>global</c> model
+    /// lies outside it, so with both defaults every grant that names one of these models is refused for its boundary.
+    /// Widen the boundary (<c>ai.WithDataBoundary("global")</c>) when Anthropic is meant to serve; the AppHost logs a
+    /// warning at start for a model outside the boundary. A narrower geography is only true for a regional
+    /// deployment that really runs there.</summary>
     [AspireExportIgnore(Reason = "C# only; polyglot AppHosts keep the default, global.")]
     public string[] Geography { get; set; } = ["global"];
 
@@ -132,7 +138,9 @@ public sealed class AnthropicOptions
     [AspireExportIgnore(Reason = "Set with passthrough().")]
     public AIDataPlane DataPlane { get; set; } = AIDataPlane.Full;
 
-    /// <summary>Only these <c>anthropic-beta</c> values travel to Anthropic; empty: all a caller sends.</summary>
+    /// <summary>Only these <c>anthropic-beta</c> values are offered; empty: all a caller sends. A request naming any
+    /// other value is refused whole (400 <c>invalid_request_error</c>, nothing sent to Anthropic): the header itself
+    /// is never edited, because spec §9.1 says it travels unchanged.</summary>
     [AspireExportIgnore(Reason = "Set with allowBeta(...).")]
     public List<string> AllowedBetas { get; } = [];
 
@@ -262,6 +270,8 @@ public static class AIGatewayAnthropicExtensions
             throw new DistributedApplicationException($"Upstream '{name}': a pool key is listed twice.");
         if (options.Geography is not { Length: > 0 })
             throw new DistributedApplicationException($"Upstream '{name}' needs at least one geography.");
+        if (options.RequireAttribution && !options.Attribution)
+            throw new DistributedApplicationException($"Upstream '{name}': RequireAttribution needs Attribution on; with Attribution off no request carries a profile.");
         if (options.AttributionAccessType is not ("application" or "passthrough"))
             throw new DistributedApplicationException($"Upstream '{name}': AttributionAccessType is application or passthrough, not '{options.AttributionAccessType}'.");
         if (options.AdminUrl is not null && !Uri.TryCreate(options.AdminUrl, UriKind.Absolute, out _))

@@ -622,11 +622,26 @@ public static class AIGatewayHostingExtensions
             SeedActivity = gateway.SeedActivity.Count == 0 ? null : gateway.SeedActivity.ToList(),
             ToolCatalog = ToolCatalogConfig(gateway, tokens),
         };
+        WarnOutsideBoundary(ctx.Logger, gateway.Name, config.ProjectPolicy.DataBoundary, neutral.Models.Select(m => (m.PlatformModel, (IReadOnlyList<string>)m.Geography)));
         var json = JsonSerializer.Serialize(config, AIPlatformEmulatorConfig.JsonOptions);
         ctx.EnvironmentVariables[EnvConfig] = tokens.Count == 0 ? json : Splice(json, tokens);
         // The shared key: an env var bound to the secret parameter, never in the JSON above (T§10.2).
         if (gateway.ToolCatalog is { } catalog) ctx.EnvironmentVariables[AIToolCatalogExtensions.KeyVariable] = catalog.Catalog.PlatformKey;
         await AIGatewayGitExtensions.AddEmulatorEnvironmentAsync(gateway, ctx, container).ConfigureAwait(false);
+    }
+
+    /// <summary>A model declared <c>global</c> (e.g. every Anthropic model by default) lies outside any boundary that
+    /// does not itself include <c>global</c> (spec §12; the default boundary is EU), so every grant naming it is
+    /// refused for its boundary. Legitimate in a multi-provider catalogue, so a warning at start, not a build error.</summary>
+    internal static IReadOnlyList<string> WarnOutsideBoundary(ILogger logger, string gateway, IReadOnlyList<string> boundary,
+        IEnumerable<(string Model, IReadOnlyList<string> Geography)> models)
+    {
+        if (boundary.Any(b => string.Equals(b, "global", StringComparison.OrdinalIgnoreCase))) return [];
+        var outside = models.Where(m => m.Geography.Any(g => string.Equals(g, "global", StringComparison.OrdinalIgnoreCase))).Select(m => m.Model).ToList();
+        if (outside.Count > 0)
+            logger.LogWarning("AI gateway '{Gateway}': model(s) {Models} are declared global, outside the data boundary {Boundary}; grants for them are refused until the boundary includes global (WithDataBoundary(\"global\")).",
+                gateway, string.Join(", ", outside), string.Join(", ", boundary));
+        return outside;
     }
 
     private static AIPlatformToolCatalog? ToolCatalogConfig(AIGatewayResource gateway, List<(string Token, EndpointReference Endpoint)> tokens)

@@ -147,6 +147,7 @@ public sealed class AnthropicHostingTests
         Fails("declared twice", a => a.Models(m => m.Add("x", "claude-haiku-5-5").Add("x", "claude-sonnet-5-5")));
         Fails("application or passthrough", a => { a.AttributionAccessType = "person"; a.Models(m => m.Add("x", "claude-haiku-5-5")); });
         Fails("one value", a => { a.AllowedBetas.Add("a,b"); a.Models(m => m.Add("x", "claude-haiku-5-5")); });
+        Fails("RequireAttribution needs Attribution on", a => { a.RequireAttribution = true; a.Attribution = false; a.Models(m => m.Add("x", "claude-haiku-5-5")); });
         Assert.Throws<ArgumentException>(() => AnthropicUpstreamKeys.Pool());
 
         var (ai2, k2) = Sample();
@@ -158,6 +159,27 @@ public sealed class AnthropicHostingTests
         var (ai4, k4) = Sample();
         var plainPool = Assert.Throws<DistributedApplicationException>(() => ai4.WithAnthropic(k4.Key, a => { a.UpstreamKeys = AnthropicUpstreamKeys.Pool(k4.Plain); a.Models(m => m.Add("x", "claude-haiku-5-5")); }));
         Assert.Contains("secret parameter", plainPool.Message);
+    }
+
+    [Fact]
+    public void A_global_model_outside_the_data_boundary_is_warned_about_and_not_inside_a_global_one()
+    {
+        var logger = new ListLogger();
+        var models = new (string, IReadOnlyList<string>)[] { ("chat", ["global"]), ("chat-eu", ["EU"]) };
+        Assert.Equal(["chat"], AIGatewayHostingExtensions.WarnOutsideBoundary(logger, "ai", ["EU"], models));
+        Assert.Contains(logger.Lines, l => l.Contains("chat") && l.Contains("WithDataBoundary"));
+        var quiet = new ListLogger();
+        Assert.Empty(AIGatewayHostingExtensions.WarnOutsideBoundary(quiet, "ai", ["global"], models));
+        Assert.Empty(quiet.Lines);
+    }
+
+    private sealed class ListLogger : Microsoft.Extensions.Logging.ILogger
+    {
+        public List<string> Lines { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel level) => true;
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel level, Microsoft.Extensions.Logging.EventId id, TState state, Exception? e, Func<TState, Exception?, string> format) =>
+            Lines.Add(format(state, e));
     }
 
     [Theory]
