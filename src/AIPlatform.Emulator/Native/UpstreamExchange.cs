@@ -18,8 +18,10 @@ internal static class UpstreamExchange
 
     /// <summary>Sends, and when the upstream refuses the key or the key's cap, lets the native layer repair it and
     /// sends once more. Returns null and writes the refusal when no key can be had.</summary>
+    /// <param name="upstreamModel">The model id the upstream was asked for; in a relayed error body it is replaced by
+    /// <paramref name="callerModel"/>, the name the caller used (spec §9.8: upstream identifiers removed).</param>
     public static async Task<Outcome?> SendAsync(HttpContext context, string protocol, NativeKeys native, UpstreamConfig upstream,
-        CredentialRecord credential, Func<string?, HttpRequestMessage> build, CancellationToken ct)
+        CredentialRecord credential, Func<string?, HttpRequestMessage> build, CancellationToken ct, string? upstreamModel = null, string? callerModel = null)
     {
         var (key, why) = await native.ResolveAsync(upstream, credential, ct);
         if (why is not null)
@@ -36,16 +38,18 @@ internal static class UpstreamExchange
                 response = await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, ct);
             if (response.IsSuccessStatusCode) return new Outcome(response, null, null, key);
 
-            byte[]? body = null;
-            UpstreamRefusal? refusal;
-            if (response.StatusCode == HttpStatusCode.Unauthorized) refusal = new UpstreamRefusal(UpstreamRefusalKind.KeyRejected);
-            else
+            var body = await ReadCappedAsync(response, ct);
+            var refusal = provider.Classify(upstream, (int)response.StatusCode, Encoding.UTF8.GetString(body));
+            if (response.StatusCode == HttpStatusCode.Unauthorized && refusal is null) refusal = new UpstreamRefusal(UpstreamRefusalKind.KeyRejected);
+            // The upstream's own Retry-After, when the provider did not know better: a pool skips the key that long.
+            if (refusal is { RetryAfterSeconds: null } && RetryAfter(response) is { } wait) refusal = refusal with { RetryAfterSeconds = wait };
+            if (refusal is null || refusal.Kind == UpstreamRefusalKind.ModelNotServed || attempt > 0
+                || !await native.RefusedAsync(upstream, credential, key, refusal, ct))
             {
-                body = await ReadCappedAsync(response, ct);
-                refusal = provider.Classify(upstream, (int)response.StatusCode, Encoding.UTF8.GetString(body));
+                // A 401/403 body never reaches the caller (Map answers 502), so it is not kept.
+                var relayed = response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden ? null : Scrub(body, key, upstreamModel, callerModel);
+                return new Outcome(response, relayed, refusal, key);
             }
-            if (refusal is null || attempt > 0 || !await native.RefusedAsync(upstream, credential, key, refusal, ct))
-                return new Outcome(response, body is null ? null : Redact(body, key), refusal, key);
 
             response.Dispose();
             (key, why) = await native.ResolveAsync(upstream, credential, ct);
@@ -61,6 +65,12 @@ internal static class UpstreamExchange
     public static IResult? Map(HttpContext context, string protocol, Outcome outcome, ILogger log, UpstreamConfig upstream, string registration)
     {
         var status = outcome.Response.StatusCode;
+        if (outcome.Refusal?.Kind == UpstreamRefusalKind.ModelNotServed)
+        {
+            // Granted by the platform, but the upstream does not serve that id (a retired or misdeclared deployment).
+            log.LogWarning("Upstream {Upstream} does not serve the model it was asked for ({Registration}): check the platform's catalogue", upstream.Id, registration);
+            return DataPlane.Refuse(context, protocol, 502, null, "The model service does not serve this model right now.", "api_error");
+        }
         if (status is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
         {
             // The platform accepted this caller, so the upstream refusing the key is the platform's problem, and the
@@ -105,6 +115,17 @@ internal static class UpstreamExchange
         while (buffer.Length < MaxErrorBody && (read = await stream.ReadAsync(chunk.AsMemory(0, (int)Math.Min(chunk.Length, MaxErrorBody - buffer.Length)), ct)) > 0)
             buffer.Write(chunk, 0, read);
         return buffer.ToArray();
+    }
+
+    /// <summary><see cref="Redact"/>, and the upstream's model id replaced by the caller's name for it.</summary>
+    public static byte[] Scrub(byte[] body, string? key, string? upstreamModel, string? callerModel)
+    {
+        body = Redact(body, key);
+        if (string.IsNullOrEmpty(upstreamModel) || string.IsNullOrEmpty(callerModel) || body.Length == 0
+            || string.Equals(upstreamModel, callerModel, StringComparison.Ordinal)) return body;
+        var text = Encoding.UTF8.GetString(body);
+        if (!text.Contains(upstreamModel, StringComparison.OrdinalIgnoreCase)) return body;
+        return Encoding.UTF8.GetBytes(text.Replace(upstreamModel, callerModel, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>The key, and its first 12 characters (what a provider shows as a key prefix), never reach the caller

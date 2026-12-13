@@ -144,6 +144,9 @@ public sealed class NativeKeys : BackgroundService
         if (caps.ProviderPicksKey && !caps.PerCredentialKeys)
             return key is not null && await ProviderOf(upstream).KeyRefusedAsync(upstream, key, refusal, ct);
         if (refusal.Kind != UpstreamRefusalKind.KeyRejected || !caps.PerCredentialKeys || upstream.Native!.IsCaller) return false;
+        string? keyId;
+        lock (_store.Gate) keyId = State(credential, upstream)?.KeyId;
+        if (!await ProviderOf(upstream).ShouldRepairAsync(upstream, keyId, ct)) return false;
         try
         {
             await EnsureAsync(upstream, credential, null, ct);

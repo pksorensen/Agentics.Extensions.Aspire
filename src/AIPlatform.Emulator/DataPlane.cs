@@ -407,7 +407,7 @@ internal static class DataPlane
                 }
                 else
                 {
-                    var outcome = await Native.UpstreamExchange.SendAsync(context, protocol, native, upstream, holder.Credential, Build, context.RequestAborted);
+                    var outcome = await Native.UpstreamExchange.SendAsync(context, protocol, native, upstream, holder.Credential, Build, context.RequestAborted, model.Deployment, callerModel);
                     if (outcome is null) return;
                     if (Native.UpstreamExchange.Map(context, protocol, outcome, log, upstream, reg.Key) is { } mapped)
                     {

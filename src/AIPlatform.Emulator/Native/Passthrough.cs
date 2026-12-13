@@ -15,9 +15,11 @@ namespace AIPlatform.Emulator.Native;
 /// <para>What it gives up against <c>full</c>, because each needs the body: the response's <c>model</c> stays
 /// the upstream's name (§9.4 SHOULD); usage is not read from the answer (§14.1), so it must come from the
 /// upstream (<see cref="INativeKeyProvider.UsageAsync"/>) or stays a request count; the platform's token limits
-/// (§9.7) therefore lag or do not bite, and a limit the upstream enforces itself reaches the caller in the
-/// upstream's own error shape, not as <c>token_limit_exceeded</c>; and <c>stream_options.include_usage</c> is
-/// not added to a streamed chat request.</para>
+/// (§9.7) therefore lag or do not bite; and <c>stream_options.include_usage</c> is not added to a streamed chat
+/// request. Upstream refusals are handled as in <c>full</c> (<see cref="UpstreamExchange"/>): a refusal the
+/// upstream's provider classifies (a cost cap, a rate limit, a model it does not serve) is answered in the
+/// protocol's terms, e.g. <c>429 token_limit_exceeded</c> for a used-up cost cap; a 401/403 is a 502; any other
+/// error is relayed with the key and the upstream's model id scrubbed out.</para>
 /// </summary>
 internal static class Passthrough
 {
@@ -68,7 +70,7 @@ internal static class Passthrough
         try
         {
             // The key, one repair when the upstream refuses it, and the meaning of an error answer: as in full mode.
-            outcome = await UpstreamExchange.SendAsync(context, protocol, native, upstream, holder.Credential, Build, ct);
+            outcome = await UpstreamExchange.SendAsync(context, protocol, native, upstream, holder.Credential, Build, ct, model.Deployment, peek.Model);
             if (outcome is null) return;
         }
         catch (Exception e) when (e is HttpRequestException or InvalidOperationException or JsonException)

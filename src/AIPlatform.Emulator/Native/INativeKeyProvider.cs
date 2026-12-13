@@ -56,13 +56,19 @@ public interface INativeKeyProvider
     /// platform's back, or it reached its cost cap. Returns true when another key is worth trying now.</summary>
     Task<bool> KeyRefusedAsync(UpstreamConfig upstream, string key, UpstreamRefusal refusal, CancellationToken ct) => Task.FromResult(false);
 
+    /// <summary><see cref="NativeCapabilities.PerCredentialKeys"/>: the upstream refused a credential's stored key
+    /// (<see cref="UpstreamRefusalKind.KeyRejected"/>). Returns false when the provider knows a repair cannot help
+    /// (e.g. it just confirmed the key exists), so the platform neither re-mints nor sends again. Default: repair.</summary>
+    Task<bool> ShouldRepairAsync(UpstreamConfig upstream, string? keyId, CancellationToken ct) => Task.FromResult(true);
+
     /// <summary><see cref="NativeCapabilities.Maintained"/>: called by the platform's background loop every
     /// <c>mirrorIntervalSeconds</c>, and once on demand before the first key is picked: reconcile, top up,
     /// rotate.</summary>
     Task MaintainAsync(UpstreamConfig upstream, CancellationToken ct) => Task.CompletedTask;
 
     /// <summary>What an error answer of the upstream means, when the provider knows the upstream's own wording
-    /// (e.g. a cost cap vs. a rate limit, both 429). Null: relay it as it came. Only called for non-2xx answers;
+    /// (e.g. a cost cap vs. a rate limit, both 429; an unknown model vs. a bad key, both 401). Null: relay it as it
+    /// came (a 401 then counts as <see cref="UpstreamRefusalKind.KeyRejected"/>). Only called for non-2xx answers;
     /// <paramref name="body"/> is at most a few KB of the answer and never reaches the caller from here.</summary>
     UpstreamRefusal? Classify(UpstreamConfig upstream, int status, string body) => null;
 }
@@ -81,6 +87,9 @@ public enum UpstreamRefusalKind
     CostCap,
     /// <summary>The upstream's own request rate limit: relayed as a native 429.</summary>
     RateLimit,
+    /// <summary>The upstream does not serve the requested model under this key (an unknown or retired model id).
+    /// The key is fine: no key repair, no retry; the platform answers 502.</summary>
+    ModelNotServed,
 }
 
 /// <summary>A provider could not make a native key and knows why: the platform then refuses on the data plane with
