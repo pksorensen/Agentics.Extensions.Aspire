@@ -57,7 +57,8 @@ namespace AIPlatform.Emulator.Native;
 ///   "native": { "kind": "openai", "adminKeyVariable": "OPENAI_ADMIN_KEY",
 ///     "settings": { "upstreamKeys": "registration", "usdPerMillionTokens": "2.00", "projectName": "aipp-tangkraft" } } }
 /// </code>
-/// <para>Settings: <c>upstreamKeys</c> (<c>shared</c> | <c>pool</c> | <c>registration</c> | <c>project</c>),
+/// <para>Settings: <c>upstreamKeys</c> (<c>shared</c> | <c>pool</c> | <c>registration</c> | <c>project</c>; absent means
+/// <c>project</c> with the old project prefix <c>aip</c> when there is an admin key, as before the toggle, else <c>shared</c>),
 /// <c>poolSize</c> (default 2), <c>rotateMinutes</c> (0 = on demand), <c>graceSeconds</c> (60), <c>spendLimitUsd</c>
 /// (per key and month; pool default none, registration default 10.00), <c>usdPerMillionTokens</c>, <c>projectId</c>
 /// (an operator's existing project to mint in), <c>projectName</c> (default <c>aipp-{instance}-{upstream}</c>; in
@@ -154,7 +155,10 @@ public sealed partial class OpenAIProvider : INativeKeyProvider, INativeKeyAdmin
                     throw new InvalidOperationException($"Upstream '{upstream.Id}': native.settings.{name} must be a positive amount in USD like 10.00.");
                 return d;
             }
-            var mode = (Get("upstreamKeys") ?? "shared").ToLowerInvariant() switch
+            // Without upstreamKeys, an admin key means what it meant before the toggle existed (WithOpenAIProjects up
+            // to this version wrote no mode): a project per registration, named "aip:{project}/{app}/{stage}".
+            var legacy = Get("upstreamKeys") is null && !string.IsNullOrEmpty(native.AdminKey);
+            var mode = (Get("upstreamKeys") ?? (legacy ? "project" : "shared")).ToLowerInvariant() switch
             {
                 "shared" => KeyMode.Shared,
                 "pool" => KeyMode.Pool,
@@ -176,7 +180,7 @@ public sealed partial class OpenAIProvider : INativeKeyProvider, INativeKeyAdmin
                 throw new InvalidOperationException($"Upstream '{upstream.Id}': native.settings.projectId '{projectId}' is not an OpenAI project id (proj_…).");
             var instance = Get("instance") is { } i ? Safe(i)
                 : Convert.ToHexStringLower(HMACSHA256.HashData(store.UpstreamSecret, Encoding.UTF8.GetBytes("openai-instance")))[..10];
-            var projectName = Get("projectName") ?? Get("projectPrefix") ?? $"aipp-{instance}-{Safe(upstream.Id)}";
+            var projectName = Get("projectName") ?? Get("projectPrefix") ?? (legacy ? "aip" : $"aipp-{instance}-{Safe(upstream.Id)}");
             var adminUrl = (native.AdminUrl ?? upstream.BaseUrl).TrimEnd('/') + "/organization";
             return new Settings(mode, Int("poolSize", 2, 1), TimeSpan.FromMinutes(Int("rotateMinutes", 0, 0)), TimeSpan.FromSeconds(Int("graceSeconds", 60, 0)),
                 Money("spendLimitUsd") is { } pool ? Cents(pool) : null, Cents(Money("spendLimitUsd") ?? 10.00m), Money("usdPerMillionTokens"),

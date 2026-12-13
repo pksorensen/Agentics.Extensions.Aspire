@@ -149,6 +149,18 @@ public sealed class OpenAIProviderTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Settings_from_before_the_toggle_still_mean_a_project_per_registration_named_aip()
+    {
+        // What WithOpenAIProjects wrote before upstreamKeys existed: an admin key and no mode.
+        var (_, c) = Platform(Seed(settings: """{ "usageIntervalSeconds": "0" }"""));
+        var (_, key, id) = await RegisterAllAsync(c);
+        var project = Assert.Single(_oa.Projects.Values);
+        Assert.Equal("aip:thin/app/dev", project.Name);
+        Assert.EndsWith("-cred-" + id.ToLowerInvariant(), Assert.Single(project.ServiceAccounts.Values).Name);
+        Assert.Equal(HttpStatusCode.OK, (await ChatAsync(c, key, "chat")).Status);
+    }
+
+    [Fact]
     public async Task The_key_openai_chose_is_still_presented_after_the_grant_changed()
     {
         var (factory, c) = Platform(Seed());

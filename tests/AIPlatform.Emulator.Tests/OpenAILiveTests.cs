@@ -65,7 +65,7 @@ public sealed class OpenAILiveTests
         return client;
     }
 
-    /// <summary>Active projects whose name is exactly this run's.</summary>
+    /// <summary>Active projects whose name starts with this run's (unique) name; <paramref name="run"/> "" lists all.</summary>
     private static async Task<List<string>> ProjectsAsync(HttpClient admin, string run)
     {
         var found = new List<string>();
@@ -73,7 +73,7 @@ public sealed class OpenAILiveTests
         for (var page = 0; page < 50; page++)
         {
             var list = JsonNode.Parse(await admin.GetStringAsync($"projects?limit=100{(after is null ? "" : "&after=" + after)}", Ct))!;
-            found.AddRange(list["data"]!.AsArray().Where(p => p!["name"]!.GetValue<string>() == run).Select(p => p!["id"]!.GetValue<string>()));
+            found.AddRange(list["data"]!.AsArray().Where(p => p!["name"]!.GetValue<string>().StartsWith(run, StringComparison.Ordinal)).Select(p => p!["id"]!.GetValue<string>()));
             after = list["has_more"]?.GetValue<bool>() == true ? list["last_id"]?.GetValue<string>() : null;
             if (after is null) break;
         }
@@ -83,18 +83,49 @@ public sealed class OpenAILiveTests
     private static async Task<List<JsonNode>> AccountsAsync(HttpClient admin, string project) =>
         JsonNode.Parse(await admin.GetStringAsync($"projects/{project}/service_accounts?limit=100", Ct))!["data"]!.AsArray().Select(a => a!).ToList();
 
+    /// <summary>Waits up to 30 s for a list OpenAI may still be catching up on.</summary>
+    private static async Task<T> EventuallyAsync<T>(Func<Task<T>> read, Func<T, bool> done)
+    {
+        var value = await read();
+        for (var i = 0; i < 10 && !done(value); i++) { await Task.Delay(TimeSpan.FromSeconds(3), Ct); value = await read(); }
+        return value;
+    }
+
+    /// <summary>Every step is tried for every project of this run, whatever failed before it; the asserts come last.</summary>
     private static async Task CleanUpAsync(HttpClient admin, string run)
     {
-        foreach (var project in await ProjectsAsync(admin, run))
+        var errors = new List<string>();
+        async Task Try(string what, Func<Task> step)
         {
-            var keys = JsonNode.Parse(await admin.GetStringAsync($"projects/{project}/api_keys?limit=100", Ct))!["data"]!.AsArray();
-            foreach (var key in keys) await admin.DeleteAsync($"projects/{project}/api_keys/{key!["id"]!.GetValue<string>()}", Ct);
-            foreach (var account in await AccountsAsync(admin, project)) await admin.DeleteAsync($"projects/{project}/service_accounts/{account["id"]!.GetValue<string>()}", Ct);
-            Assert.Empty(await AccountsAsync(admin, project));
-            using var archived = await admin.PostAsync($"projects/{project}/archive", null, Ct);
-            Say($"cleanup: project {project} archived: {(int)archived.StatusCode}");
+            try { await step(); } catch (Exception e) { errors.Add($"{what}: {e.GetType().Name} {e.Message}"); }
         }
-        Assert.Empty(await ProjectsAsync(admin, run));
+        var projects = new List<string>();
+        await Try("list projects", async () => projects = await ProjectsAsync(admin, run));
+        foreach (var project in projects)
+        {
+            await Try("delete keys", async () =>
+            {
+                var keys = JsonNode.Parse(await admin.GetStringAsync($"projects/{project}/api_keys?limit=100", Ct))!["data"]!.AsArray();
+                foreach (var key in keys) await admin.DeleteAsync($"projects/{project}/api_keys/{key!["id"]!.GetValue<string>()}", Ct);
+            });
+            await Try("delete accounts", async () =>
+            {
+                foreach (var account in await AccountsAsync(admin, project)) await admin.DeleteAsync($"projects/{project}/service_accounts/{account["id"]!.GetValue<string>()}", Ct);
+                var left = await EventuallyAsync(() => AccountsAsync(admin, project), l => l.Count == 0);
+                if (left.Count > 0) errors.Add($"{left.Count} service accounts left in {project}");
+            });
+            await Try("archive", async () =>
+            {
+                using var archived = await admin.PostAsync($"projects/{project}/archive", null, Ct);
+                Say($"cleanup: project {project} archived: {(int)archived.StatusCode}");
+            });
+        }
+        await Try("check", async () =>
+        {
+            var left = await EventuallyAsync(() => ProjectsAsync(admin, run), l => l.Count == 0);
+            if (left.Count > 0) errors.Add($"projects still active: {string.Join(", ", left)}");
+        });
+        Assert.True(errors.Count == 0, string.Join("\n", errors));
     }
 
     private static (WebApplicationFactory<Program>, HttpClient) Platform(string seed, string dataDir, List<string> seen)
@@ -164,6 +195,8 @@ public sealed class OpenAILiveTests
         var keys = new List<string> { Environment.GetEnvironmentVariable(AdminVariable)! };
         var dataDir = NewDataDir();
         Say($"run {run}");
+        // Read only: the organisation's other active projects must be exactly the same afterwards.
+        var before = (await ProjectsAsync(admin, "")).ToHashSet();
         try
         {
             // ---- registration (1:1) ----
@@ -201,9 +234,9 @@ public sealed class OpenAILiveTests
                 // Suspend: OpenAI cannot disable a key, so the account goes; resume mints a new one.
                 var adminToken = await TokenAsync(c, Anders, "ai.develop ai.admin");
                 Assert.Equal(HttpStatusCode.OK, (await SendAsync(c, HttpMethod.Post, "/api/v1/projects/oa/apps/app/stages/dev/suspend", adminToken, new { reason = "live test" })).Status);
-                Assert.Empty(await AccountsAsync(admin, project));
+                Assert.Empty(await EventuallyAsync(() => AccountsAsync(admin, project), l => l.Count == 0));
                 Assert.Equal(HttpStatusCode.OK, (await SendAsync(c, HttpMethod.Post, "/api/v1/projects/oa/apps/app/stages/dev/resume", adminToken, new { })).Status);
-                Assert.Single(await AccountsAsync(admin, project));
+                Assert.Single(await EventuallyAsync(() => AccountsAsync(admin, project), l => l.Count == 1));
                 keys.AddRange(MintedKeys(factory));
                 var (again, tookAgain, triesAgain) = await UntilServedAsync(c, key, "/openai/v1/chat/completions", Chat());
                 Say($"resume → first 200: {tookAgain.TotalSeconds:0.0} s in {triesAgain} tries; last {again.Status}");
@@ -237,8 +270,14 @@ public sealed class OpenAILiveTests
         }
         finally
         {
-            await CleanUpAsync(admin, run);
-            try { Directory.Delete(dataDir, recursive: true); } catch (DirectoryNotFoundException) { }
+            try { await CleanUpAsync(admin, run); }
+            finally
+            {
+                // The data directory holds the minted keys: it goes whatever the cleanup did.
+                try { Directory.Delete(dataDir, recursive: true); } catch (DirectoryNotFoundException) { }
+            }
         }
+        var after = (await ProjectsAsync(admin, "")).ToHashSet();
+        Assert.True(before.SetEquals(after), $"active projects changed: -{string.Join(",", before.Except(after))} +{string.Join(",", after.Except(before))}");
     }
 }
