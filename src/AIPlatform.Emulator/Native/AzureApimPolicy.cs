@@ -38,9 +38,15 @@ public static class AzureApimPolicy
     public const string GateFragment = "aip-registration-gate";
     public const string RegistrationVariable = "aip-registration";
 
-    /// <summary>The product that stands for a registration. API Management entity ids may not contain
-    /// <c>* # &amp; + : &lt; &gt; ?</c>; the platform's own ids are narrower than that.</summary>
-    public static string ProductId(string project, string app, string stage) => $"aip-{Safe(project)}.{Safe(app)}.{Safe(stage)}";
+    /// <summary>The product that stands for a registration.
+    /// API Management refuses anything but letters, digits and hyphens here (measured on a live instance), so the
+    /// parts are joined with <c>--</c> and a short hash of the exact triple keeps two registrations apart even when
+    /// their ids differ only in characters this mapping folds.</summary>
+    public static string ProductId(string project, string app, string stage)
+    {
+        var hash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes($"{project}\n{app}\n{stage}")))[..8];
+        return $"aip-{Safe(project)}--{Safe(app)}--{Safe(stage)}-{hash}";
+    }
 
     /// <summary>The counter that all of a registration's credentials share (<c>llm-token-limit</c>).</summary>
     public static string CounterKey(string project, string app, string stage) => ProductId(project, app, stage);
@@ -48,8 +54,8 @@ public static class AzureApimPolicy
     private static string Safe(string value)
     {
         var builder = new StringBuilder(value.Length);
-        foreach (var c in value) builder.Append(char.IsAsciiLetterOrDigit(c) || c is '-' or '_' ? c : '_');
-        return builder.ToString();
+        foreach (var c in value) builder.Append(char.IsAsciiLetterOrDigit(c) ? c : '-');
+        return builder.ToString().Trim('-') is { Length: > 0 } t ? t : "x";
     }
 
     /// <summary>The JSON document the gate reads. Strings from a registration (context values, display names) must

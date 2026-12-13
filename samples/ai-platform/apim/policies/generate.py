@@ -368,7 +368,7 @@ glob = r'''<!--
                     }
                     if (kind == "rate")
                     {
-                        var given = context.Variables.ContainsKey("aip-retry-after") ? context.Variables["aip-retry-after"].ToString() : "";
+                        var given = Convert.ToString(context.Variables.GetValueOrDefault("aip-retry-after", (object)""));
                         return given.Length > 0 && given != "0" ? given : "60";
                     }
                     return "";

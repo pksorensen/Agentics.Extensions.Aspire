@@ -265,6 +265,23 @@ sealed class Probe(Options o)
         return null;
     }
 
+    /// <summary>A gateway that is the origin may take a while before a freshly minted key works (API Management
+    /// v2: about ten seconds, measured). With AIP_PROBE_SETTLE=&lt;seconds&gt; the probe waits up to that long for
+    /// the key to stop answering 401 and reports how long it took, so the rows below test the gateway and not
+    /// its propagation. Unset, it does not wait: §8.8 says nothing about how soon a key works.</summary>
+    private async Task Settle(string key)
+    {
+        if (!int.TryParse(Environment.GetEnvironmentVariable("AIP_PROBE_SETTLE"), out var seconds) || seconds <= 0) return;
+        var started = DateTimeOffset.UtcNow;
+        while (DateTimeOffset.UtcNow - started < TimeSpan.FromSeconds(seconds))
+        {
+            var answer = await Send(HttpMethod.Get, $"{_openai}/models", bearer: key);
+            if (answer.Status != 401) { Console.WriteLine($"  key usable after {(DateTimeOffset.UtcNow - started).TotalSeconds:0.0}s"); return; }
+            await Task.Delay(1000);
+        }
+        Console.WriteLine($"  key still 401 after {seconds}s");
+    }
+
     private async Task<(JsonNode Grant, string Key, string CredentialId)> Register(string token, string app, JsonObject request)
     {
         var put = await Send(HttpMethod.Put, $"{_api}/projects/{o.Project}/apps/{app}", new JsonObject { ["displayName"] = app }, token);
@@ -273,6 +290,7 @@ sealed class Probe(Options o)
         if (grant.Status != 200 || (string?)grant.Json?["status"] != "active") throw new Exception($"registration {app}: {grant.Status} {grant.Body}");
         var minted = await Send(HttpMethod.Post, $"{_api}/projects/{o.Project}/apps/{app}/stages/dev/credentials", new JsonObject { ["label"] = "probe" }, token);
         if (minted.Status != 201) throw new Exception($"mint key for {app}: {minted.Status} {minted.Body}");
+        await Settle((string)minted.Json!["key"]!);
         return (grant.Json!, (string)minted.Json!["key"]!, (string)minted.Json["id"]!);
     }
 
@@ -530,6 +548,7 @@ sealed class Probe(Options o)
         {
             var second = await Send(HttpMethod.Post, $"{_api}/projects/{o.Project}/apps/probe-main/stages/dev/credentials", new JsonObject { ["label"] = "probe-revoke" }, token);
             var (secondKey, secondId) = ((string)second.Json!["key"]!, (string)second.Json["id"]!);
+            await Settle(secondKey);
             var before = await Call(secondKey);
             var revoke = await Send(HttpMethod.Delete, $"{_api}/projects/{o.Project}/apps/probe-main/stages/dev/credentials/{secondId}", bearer: token);
             var started = DateTimeOffset.UtcNow; Answer after;

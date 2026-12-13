@@ -1,11 +1,11 @@
 <!--
-  Product policy of ONE registration (product id "aip-invoice-bot.api.prod"). An example of what the platform's
+  Product policy of ONE registration (project invoice-bot, app api, stage prod). An example of what the platform's
   azure-apim provider writes through Resource Manager; never edit one by hand, the next grant change replaces it.
   It holds data only: the registration as JSON, one header per context key, and the token limits as numbers.
   The logic is in fragment-aip-registration-gate.xml and api-inference.policy.xml.
 
   This file is checked against the generator by the test suite (AzureApimProviderTests).
-  NOT RUN: never loaded into an API Management instance.
+  Loaded into a live API Management Basic v2 instance on 2026-12-13 (conformance probe: 19 of 21 MUST rows pass).
 -->
 <policies>
   <inbound>
@@ -18,7 +18,7 @@
     <set-header name="ai-platform-team" exists-action="override">
       <value>@((string)((JObject)context.Variables["aip-reg"])["context"]["team"])</value>
     </set-header>
-    <llm-token-limit counter-key="aip-invoice-bot.api.prod" tokens-per-minute="200000" token-quota="50000000" token-quota-period="Monthly" estimate-prompt-tokens="false" retry-after-variable-name="aip-retry-after" />
+    <llm-token-limit counter-key="aip-invoice-bot--api--prod-1c993ad3" tokens-per-minute="200000" token-quota="50000000" token-quota-period="Monthly" estimate-prompt-tokens="false" retry-after-variable-name="aip-retry-after" />
   </inbound>
   <backend>
     <base />

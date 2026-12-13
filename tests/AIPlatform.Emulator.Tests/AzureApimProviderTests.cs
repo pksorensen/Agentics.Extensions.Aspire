@@ -103,7 +103,7 @@ public sealed class AzureApimProviderTests : IAsyncLifetime
     private static JsonObject Registration(XElement policy) =>
         JsonNode.Parse(policy.Element("inbound")!.Elements("set-variable").Single(e => (string)e.Attribute("name")! == "aip-registration").Attribute("value")!.Value)!.AsObject();
 
-    private XElement Policy(string product = "aip-apim.app.dev") => XElement.Parse(_arm.Policies[product]);
+    private XElement Policy(string? product = null) => XElement.Parse(_arm.Policies[product ?? AzureApimPolicy.ProductId("apim", "app", "dev")]);
 
     // ---- the life of a credential ----
 
@@ -114,22 +114,22 @@ public sealed class AzureApimProviderTests : IAsyncLifetime
         var (_, key, id) = await RegisterAsync(c);
 
         // The registration: a published product that requires a subscription, reaching the two inference APIs.
-        var product = _arm.Products["aip-apim.app.dev"];
+        var product = _arm.Products[AzureApimPolicy.ProductId("apim", "app", "dev")];
         Assert.Equal("published", product["state"]!.GetValue<string>());
         Assert.True(product["subscriptionRequired"]!.GetValue<bool>());
         Assert.False(product["approvalRequired"]!.GetValue<bool>());
-        Assert.Equal(["aip-apim.app.dev/aip-anthropic", "aip-apim.app.dev/aip-openai"], _arm.ProductApis.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal([AzureApimPolicy.ProductId("apim", "app", "dev") + "/aip-anthropic", AzureApimPolicy.ProductId("apim", "app", "dev") + "/aip-openai"], _arm.ProductApis.Keys.Order(StringComparer.Ordinal));
 
         // The credential: named after the credential id, active, scoped to the product, holding the caller's own key.
         var subscription = Assert.Single(_arm.Subscriptions);
         Assert.Equal(id, subscription.Key);
         Assert.Equal("active", subscription.Value["state"]!.GetValue<string>());
-        Assert.Equal("/products/aip-apim.app.dev", subscription.Value["scope"]!.GetValue<string>());
+        Assert.Equal("/products/" + AzureApimPolicy.ProductId("apim", "app", "dev"), subscription.Value["scope"]!.GetValue<string>());
         Assert.Equal(key, subscription.Value["primaryKey"]!.GetValue<string>());
         Assert.Equal("dev=" + Mikkel, subscription.Value["displayName"]!.GetValue<string>());
 
         // The grant: what the product policy tells the gateway. Roles and platform models on this upstream only.
-        Assert.Equal("xml", _arm.PolicyFormats["aip-apim.app.dev"]);
+        Assert.Equal("xml", _arm.PolicyFormats[AzureApimPolicy.ProductId("apim", "app", "dev")]);
         var policy = Policy();
         var reg = Registration(policy);
         Assert.Equal(("apim", "app", "dev", ""), (reg["project"]!.GetValue<string>(), reg["app"]!.GetValue<string>(), reg["stage"]!.GetValue<string>(), reg["blocked"]!.GetValue<string>()));
@@ -145,7 +145,7 @@ public sealed class AzureApimProviderTests : IAsyncLifetime
         Assert.Equal(AzureApimPolicy.GateFragment, (string)inbound.Element("include-fragment")!.Attribute("fragment-id")!);
         Assert.Contains(inbound.Elements("set-header"), h => (string)h.Attribute("name")! == "ai-platform-costCenter");
         var limit = inbound.Element("llm-token-limit")!;
-        Assert.Equal("aip-apim.app.dev", (string)limit.Attribute("counter-key")!);
+        Assert.Equal(AzureApimPolicy.ProductId("apim", "app", "dev"), (string)limit.Attribute("counter-key")!);
         Assert.True((long)limit.Attribute("tokens-per-minute")! > 0);
         Assert.True((long)limit.Attribute("token-quota")! > 0);
         Assert.Equal("Monthly", (string)limit.Attribute("token-quota-period")!);
@@ -217,7 +217,7 @@ public sealed class AzureApimProviderTests : IAsyncLifetime
 
         Assert.Single(_arm.Products);
         Assert.Equal(2, _arm.Subscriptions.Count);
-        Assert.All(_arm.Subscriptions.Values, s => Assert.Equal("/products/aip-apim.app.dev", s["scope"]!.GetValue<string>()));
+        Assert.All(_arm.Subscriptions.Values, s => Assert.Equal("/products/" + AzureApimPolicy.ProductId("apim", "app", "dev"), s["scope"]!.GetValue<string>()));
         Assert.NotEqual(first, mint.Body!["key"]!.GetValue<string>());
         Assert.Equal(mint.Body["key"]!.GetValue<string>(), _arm.Subscriptions[mint.Body["id"]!.GetValue<string>()]["primaryKey"]!.GetValue<string>());
         Assert.Equal(first, _arm.Subscriptions[firstId]["primaryKey"]!.GetValue<string>());
@@ -319,7 +319,7 @@ public sealed class AzureApimProviderTests : IAsyncLifetime
             Assert.Single(_arm.Subscriptions);
             Assert.Equal("key-one", _arm.Subscriptions["cred_1"]["primaryKey"]!.GetValue<string>());
             // Not registered with the platform: no roles are known, so the policy grants nothing. Only a 1/min limit.
-            var limit = XElement.Parse(_arm.Policies["aip-solo.app.dev"]).Element("inbound")!.Element("llm-token-limit")!;
+            var limit = XElement.Parse(_arm.Policies[AzureApimPolicy.ProductId("solo", "app", "dev")]).Element("inbound")!.Element("llm-token-limit")!;
             Assert.Equal("100", (string)limit.Attribute("tokens-per-minute")!);
             Assert.Null(limit.Attribute("token-quota"));
 
@@ -413,7 +413,9 @@ public sealed class AzureApimProviderTests : IAsyncLifetime
         Assert.Null(policy.Element("inbound")!.Element("llm-token-limit"));
         Assert.Equal("registration_pending", Registration(policy)["blocked"]!.GetValue<string>());
         Assert.Equal(["inbound", "backend", "outbound", "on-error"], policy.Elements().Select(e => e.Name.LocalName));
-        Assert.Equal("aip-a_b.c.d_e", AzureApimPolicy.ProductId("a:b", "c", "d?e"));
+        Assert.Matches("^aip-a-b--c--d-e-[0-9a-f]{8}$", AzureApimPolicy.ProductId("a:b", "c", "d?e"));
+        Assert.NotEqual(AzureApimPolicy.ProductId("a:b", "c", "d"), AzureApimPolicy.ProductId("a?b", "c", "d"));
+        Assert.Matches("^[A-Za-z0-9][A-Za-z0-9-]*[A-Za-z0-9]$", AzureApimPolicy.ProductId("probe", "probe-main", "dev"));
         var long_ = new NativeKeyRequest(null!, "c", "", null, new string('p', 120), "app", "dev", "workload", null, [], [], 0, 0, DateTimeOffset.MaxValue, false, new Dictionary<string, string>());
         Assert.Equal(100, AzureApimProvider.DisplayName(long_).Length);
     }
@@ -451,13 +453,13 @@ public sealed class AzureApimProviderTests : IAsyncLifetime
 
     private const string SampleHeader = """
         <!--
-          Product policy of ONE registration (product id "aip-invoice-bot.api.prod"). An example of what the platform's
+          Product policy of ONE registration (project invoice-bot, app api, stage prod). An example of what the platform's
           azure-apim provider writes through Resource Manager; never edit one by hand, the next grant change replaces it.
           It holds data only: the registration as JSON, one header per context key, and the token limits as numbers.
           The logic is in fragment-aip-registration-gate.xml and api-inference.policy.xml.
 
           This file is checked against the generator by the test suite (AzureApimProviderTests).
-          NOT RUN: never loaded into an API Management instance.
+          Loaded into a live API Management Basic v2 instance on 2026-12-13 (conformance probe: 19 of 21 MUST rows pass).
         -->
 
         """;
