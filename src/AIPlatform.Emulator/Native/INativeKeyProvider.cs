@@ -40,7 +40,53 @@ public interface INativeKeyProvider
     /// model, or null when it cannot say (spec §14.1). Only asked for upstreams in <c>passthrough</c>, where the
     /// platform does not read the response itself.</summary>
     Task<IReadOnlyList<NativeUsage>?> UsageAsync(NativeKeyRef key, DateTimeOffset since, CancellationToken ct);
+
+    // ---- optional: a provider whose behaviour depends on the upstream's settings (default: one behaviour) ----
+
+    /// <summary>What the upstream can do natively, for one upstream. A provider whose settings select a mode
+    /// (e.g. one shared key, a pool, or a key per registration) answers per upstream; the default is
+    /// <see cref="Capabilities"/>.</summary>
+    NativeCapabilities CapabilitiesFor(UpstreamConfig upstream) => Capabilities;
+
+    /// <summary><see cref="NativeCapabilities.ProviderPicksKey"/>: the upstream key to present for this request,
+    /// chosen by the provider (e.g. from a pool it owns). Null: none is available right now.</summary>
+    string? PickKey(UpstreamConfig upstream, CredentialRecord credential) => null;
+
+    /// <summary>The upstream refused a key the provider picked (<see cref="PickKey"/>): it was revoked behind the
+    /// platform's back, or it reached its cost cap. Returns true when another key is worth trying now.</summary>
+    Task<bool> KeyRefusedAsync(UpstreamConfig upstream, string key, UpstreamRefusal refusal, CancellationToken ct) => Task.FromResult(false);
+
+    /// <summary><see cref="NativeCapabilities.Maintained"/>: called by the platform's background loop every
+    /// <c>mirrorIntervalSeconds</c>, and once on demand before the first key is picked: reconcile, top up,
+    /// rotate.</summary>
+    Task MaintainAsync(UpstreamConfig upstream, CancellationToken ct) => Task.CompletedTask;
+
+    /// <summary>What an error answer of the upstream means, when the provider knows the upstream's own wording
+    /// (e.g. a cost cap vs. a rate limit, both 429). Null: relay it as it came. Only called for non-2xx answers;
+    /// <paramref name="body"/> is at most a few KB of the answer and never reaches the caller from here.</summary>
+    UpstreamRefusal? Classify(UpstreamConfig upstream, int status, string body) => null;
 }
+
+/// <summary>A refused upstream request, as the provider reads it.</summary>
+/// <param name="Kind">What happened.</param>
+/// <param name="RetryAfterSeconds">When it is worth trying again, when the provider knows.</param>
+public sealed record UpstreamRefusal(UpstreamRefusalKind Kind, int? RetryAfterSeconds = null);
+
+public enum UpstreamRefusalKind
+{
+    /// <summary>The key is unknown or revoked at the upstream.</summary>
+    KeyRejected,
+    /// <summary>The key's spending cap is used up: the platform answers <c>429 token_limit_exceeded</c>
+    /// (<c>tokensPerMonth</c>, spec §9.7), with <c>Retry-After</c> until the cap resets.</summary>
+    CostCap,
+    /// <summary>The upstream's own request rate limit: relayed as a native 429.</summary>
+    RateLimit,
+}
+
+/// <summary>A provider could not make a native key and knows why: the platform then refuses on the data plane with
+/// this message (no secret, no upstream id in it) instead of presenting a key that cannot work. Thrown from
+/// <see cref="INativeKeyProvider.EnsureAsync"/>, e.g. when the upstream account holds as many keys as it may.</summary>
+public sealed class NativeKeyUnavailableException(string message) : Exception(message);
 
 /// <summary>What an upstream can do with keys of its own.</summary>
 /// <param name="PerCredentialKeys">It holds one key per platform credential. False for <c>none</c>: one shared
@@ -57,6 +103,12 @@ public interface INativeKeyProvider
 /// before the upstream sees it, so a caller cannot steer the gateway with its control headers.</param>
 /// <param name="KeyHeader">The one request header the upstream reads its key from, value as is (e.g.
 /// <c>api-key</c>). Null: <c>Authorization: Bearer</c>, plus <c>x-api-key</c> on the Messages path.</param>
+/// <param name="BearerOnly">With no <paramref name="KeyHeader"/>: <c>Authorization: Bearer</c> on every path,
+/// never <c>x-api-key</c>, for a service whose Messages API reads only the bearer header.</param>
+/// <param name="ProviderPicksKey">Without <paramref name="PerCredentialKeys"/>: the provider picks the key per
+/// request (<see cref="INativeKeyProvider.PickKey"/>), e.g. from a pool it owns, instead of the one
+/// <see cref="UpstreamConfig.ApiKey"/>.</param>
+/// <param name="Maintained">The platform's background loop calls <see cref="INativeKeyProvider.MaintainAsync"/>.</param>
 public sealed record NativeCapabilities(
     bool PerCredentialKeys = false,
     bool CallerChosenKey = false,
@@ -66,7 +118,10 @@ public sealed record NativeCapabilities(
     bool Usage = false,
     string DerivedKeyPrefix = "aipu_",
     IReadOnlyList<string>? UpstreamOnlyHeaderPrefixes = null,
-    string? KeyHeader = null);
+    string? KeyHeader = null,
+    bool BearerOnly = false,
+    bool ProviderPicksKey = false,
+    bool Maintained = false);
 
 /// <summary>Everything a provider may use to mint or re-scope one native key.</summary>
 /// <param name="Upstream">The upstream: its base URL, and under <see cref="UpstreamConfig.Native"/> the admin URL,

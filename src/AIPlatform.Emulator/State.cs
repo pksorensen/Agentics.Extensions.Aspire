@@ -185,6 +185,12 @@ public sealed class NativeKeyState
     public bool Removed { get; set; }
     /// <summary>Usage already copied into the ledger, per upstream model: requests, input, output, cached input.</summary>
     public Dictionary<string, long[]>? UsageSeen { get; set; }
+    /// <summary>The upstream would not issue a key (<see cref="Native.NativeKeyUnavailableException"/>): the reason,
+    /// told to the caller on the data plane until a later attempt succeeds.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Unavailable { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? UnavailableAt { get; set; }
 }
 
 public sealed class RefreshTokenRecord
@@ -214,6 +220,24 @@ public sealed class StateDocument
     /// T§5.2). Only with a tool catalog wired; left out of the file otherwise.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, ObservedClaimsRecord>? PersonClaims { get; set; }
+
+    /// <summary>upstream id → keys a native provider owns for the platform as a whole, not per credential (a pool).
+    /// The values are upstream secrets: this file is the platform's own state and never served.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, List<PooledKeyRecord>>? NativePools { get; set; }
+}
+
+/// <summary>One key of a provider-owned pool (<see cref="StateDocument.NativePools"/>).</summary>
+public sealed class PooledKeyRecord
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Secret { get; set; } = "";
+    public DateTimeOffset CreatedAt { get; set; }
+    /// <summary>Set when rotated out: no longer picked, deleted upstream after this time.</summary>
+    public DateTimeOffset? RetireAt { get; set; }
+    /// <summary>The upstream refused it for its cost cap: not picked before this time.</summary>
+    public DateTimeOffset? CappedUntil { get; set; }
 }
 
 /// <summary>The configured claims of a person token the platform validated, and when (T§5.2). A developer key

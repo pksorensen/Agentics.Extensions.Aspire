@@ -44,12 +44,12 @@ internal static class Passthrough
         var target = protocol == DataPlane.Anthropic ? $"{upstream.AnthropicBaseUrl!.TrimEnd('/')}/{path}" : $"{upstream.BaseUrl.TrimEnd('/')}/{path}";
         var presented = DataPlane.Presented(context)!.Value;
 
-        HttpRequestMessage Build()
+        HttpRequestMessage Build(string? key)
         {
             var message = new HttpRequestMessage(HttpMethod.Post, target) { Content = new ByteArrayContent(body) };
             if (context.Request.ContentType is { Length: > 0 } contentType) message.Content.Headers.TryAddWithoutValidation("Content-Type", contentType);
             DataPlane.CopyRequestHeaders(context, message, upstream, holder);
-            if (native.KeyFor(upstream, holder.Credential) is { } key)
+            if (key is not null)
             {
                 // The swap: the upstream's key in the headers its API reads (spec §9.2: the caller's never goes upstream).
                 native.AddKey(message, upstream, key, protocol == DataPlane.Anthropic);
@@ -64,20 +64,12 @@ internal static class Passthrough
             return message;
         }
 
-        var client = services.GetRequiredService<IHttpClientFactory>().CreateClient(UpstreamMirror.ClientName);
-        HttpResponseMessage response;
+        UpstreamExchange.Outcome? outcome;
         try
         {
-            using var first = Build();
-            response = await client.SendAsync(first, HttpCompletionOption.ResponseHeadersRead, ct);
-            if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized && native.ProviderOf(upstream).Capabilities.PerCredentialKeys && !upstream.Native!.IsCaller)
-            {
-                // The upstream no longer knows the mirrored native key: put it back and try once more.
-                response.Dispose();
-                await native.EnsureAsync(upstream, holder.Credential, null, ct);
-                using var second = Build();
-                response = await client.SendAsync(second, HttpCompletionOption.ResponseHeadersRead, ct);
-            }
+            // The key, one repair when the upstream refuses it, and the meaning of an error answer: as in full mode.
+            outcome = await UpstreamExchange.SendAsync(context, protocol, native, upstream, holder.Credential, Build, ct);
+            if (outcome is null) return;
         }
         catch (Exception e) when (e is HttpRequestException or InvalidOperationException or JsonException)
         {
@@ -86,14 +78,14 @@ internal static class Passthrough
             return;
         }
 
-        using (response)
+        using (var response = outcome.Response)
         {
-            if (response.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
+            // 401/403 are known from the status line alone: the platform accepted this caller, so the upstream
+            // refusing the key is the platform's problem, and the upstream's body may name the key. A cost cap or a
+            // rate limit the provider recognises is answered in the protocol's terms.
+            if (UpstreamExchange.Map(context, protocol, outcome, log, upstream, reg.Key) is { } mapped)
             {
-                // Known from the status line alone. The platform accepted this caller, so the upstream refusing
-                // the key is the platform's problem, and the upstream's body may name the key.
-                log.LogWarning("Upstream {Upstream} refused the key for {Registration}: {Status}", upstream.Id, reg.Key, (int)response.StatusCode);
-                await Fail(502, "The model service refused the platform's credentials.", "api_error");
+                await mapped.ExecuteAsync(context);
                 return;
             }
 
@@ -102,12 +94,21 @@ internal static class Passthrough
             {
                 if (DataPlane.HopByHop.Contains(name) || DataPlane.UpstreamOnly(name) || native.UpstreamOnly(upstream, name)
                     || name.StartsWith(DataPlane.ContextPrefix, StringComparison.OrdinalIgnoreCase)) continue;
+                if (UpstreamExchange.CarriesKey(values, outcome.Key)) continue;
                 context.Response.Headers[name] = values.ToArray();
             }
             context.Response.Headers[DataPlane.GeographyHeader] = string.Join(",", model.Geography);
             context.Response.Headers[DataPlane.ContextPrefix + "project"] = reg.Project;
             context.Response.Headers[DataPlane.ContextPrefix + "app"] = reg.App;
             context.Response.Headers[DataPlane.ContextPrefix + "stage"] = reg.Stage;
+
+            // An error answer was read already (to classify it) and scrubbed of the key.
+            if (outcome.ErrorBody is { } error)
+            {
+                context.Response.ContentLength = error.Length;
+                await context.Response.Body.WriteAsync(error, ct);
+                return;
+            }
 
             // The answer, as bytes, written as they arrive so a stream stays a stream.
             context.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
@@ -127,7 +128,7 @@ internal static class Passthrough
 
             // The request is attributed (spec §14.1) without its tokens, unless the upstream reports usage per
             // key: then the sync loop writes requests and tokens together, and writing here would count twice.
-            if (response.IsSuccessStatusCode && !countOnly && !native.ProviderOf(upstream).Capabilities.Usage)
+            if (response.IsSuccessStatusCode && !countOnly && !native.CapabilitiesOf(upstream).Usage)
                 store.AppendUsage(new UsageRecord
                 {
                     Ts = now, Project = reg.Project, App = reg.App, Stage = reg.Stage, Developer = holder.Credential.Developer,

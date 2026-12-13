@@ -52,6 +52,11 @@ internal static class DataPlane
     {
         app.MapPost("/openai/v1/chat/completions", (HttpContext c) => Inference(c, "chat/completions", "openai.chat"));
         app.MapPost("/openai/v1/responses", (HttpContext c) => Inference(c, "responses", "openai.responses"));
+        // Served only when some model lists openai.embeddings (spec §9.1: one path per protocol the catalogue offers).
+        app.MapPost("/openai/v1/embeddings", (HttpContext c) =>
+            c.RequestServices.GetRequiredService<EmulatorConfig>().Models.Any(m => m.Protocols.Contains(Embeddings))
+                ? Inference(c, "embeddings", Embeddings)
+                : OpenAIError(c, 404, null, $"Unknown path {c.Request.Path}. This platform serves {string.Join(", ", ServedOpenAI.Where(p => p != "POST /embeddings"))}.", "invalid_request_error", null).ExecuteAsync(c));
         app.MapGet("/openai/v1/models", Models);
         app.Map("/openai/{**rest}", (HttpContext c) =>
             OpenAIError(c, 404, null, $"Unknown path {c.Request.Path}. This platform serves {string.Join(", ", ServedOpenAI)}.", "invalid_request_error", null));
@@ -67,6 +72,7 @@ internal static class DataPlane
     }
 
     public const string Anthropic = "anthropic.messages";
+    public const string Embeddings = "openai.embeddings";
 
     private static bool AnthropicOffered(HttpContext c) =>
         c.RequestServices.GetRequiredService<EmulatorConfig>().Models.Any(m => m.Protocols.Contains(Anthropic));
@@ -74,7 +80,7 @@ internal static class DataPlane
     private static IResult NotOffered(HttpContext c) =>
         AnthropicError(c, 404, null, "not_found: anthropic.messages is not offered by this platform.");
 
-    private static readonly string[] ServedOpenAI = ["GET /models", "POST /chat/completions", "POST /responses"];
+    private static readonly string[] ServedOpenAI = ["GET /models", "POST /chat/completions", "POST /responses", "POST /embeddings"];
 
     // ---- errors (spec §9.8) ----
 
@@ -326,15 +332,7 @@ internal static class DataPlane
             await Fail(Refuse(context, protocol, 502, null, $"No model service is configured for '{callerModel}'.", "api_error"));
             return;
         }
-        var perCredential = native.ProviderOf(upstream!).Capabilities.PerCredentialKeys;
-        if (upstream!.IsOpenAICompatible && !perCredential && upstream.ApiKey is null)
-        {
-            log.LogWarning("Upstream {Upstream} has no key in {Variable}", upstream.Id, upstream.ApiKeyVariable);
-            await Fail(Refuse(context, protocol, 502, null, $"The model service for '{callerModel}' is not configured with a key.", "api_error"));
-            return;
-        }
-
-        if (upstream.IsPassthrough)
+        if (upstream!.IsPassthrough)
         {
             await Native.Passthrough.ForwardAsync(context, upstream, model, holder, raw, peek, path, protocol, countOnly, now);
             return;
@@ -366,7 +364,7 @@ internal static class DataPlane
             _ => $"{upstream.BaseUrl.TrimEnd('/')}/{path}",
         };
 
-        HttpRequestMessage Build()
+        HttpRequestMessage Build(string? key)
         {
             var message = new HttpRequestMessage(HttpMethod.Post, target) { Content = new ByteArrayContent(forwardBody) };
             message.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
@@ -377,13 +375,14 @@ internal static class DataPlane
             {
                 // The platform's own key for this upstream, or the credential's native key there (spec §9.2: the
                 // caller's credential never goes upstream). Only `native.keys: caller` sends the caller's own value.
-                var key = native.KeyFor(upstream, holder.Credential) ?? Presented(context)!.Value.Value;
-                native.AddKey(message, upstream, key, protocol == Anthropic);
+                native.AddKey(message, upstream, key ?? Presented(context)!.Value.Value, protocol == Anthropic);
             }
             return message;
         }
 
         HttpResponseMessage response;
+        byte[]? errorBody = null;
+        string? presentedKey = null;
         if (upstream.IsFake)
         {
             response = countOnly ? FakeLlm.CountTokens(body) : FakeLlm.Respond(upstream, model, protocol, body, stream);
@@ -393,37 +392,36 @@ internal static class DataPlane
             var client = http.CreateClient(UpstreamMirror.ClientName);
             try
             {
-                using var first = Build();
-                response = await client.SendAsync(first, HttpCompletionOption.ResponseHeadersRead, context.RequestAborted);
-                if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized && upstream.IsFoundry)
+                if (upstream.IsFoundry)
                 {
-                    // The upstream forgot the key (it restarted): mirror it now and try once more.
-                    response.Dispose();
-                    await mirror.PushAsync(upstream, holder.Credential, context.RequestAborted);
-                    using var second = Build();
-                    response = await client.SendAsync(second, HttpCompletionOption.ResponseHeadersRead, context.RequestAborted);
+                    using var first = Build(null);
+                    response = await client.SendAsync(first, HttpCompletionOption.ResponseHeadersRead, context.RequestAborted);
+                    if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+                    {
+                        // The upstream forgot the key (it restarted): mirror it now and try once more.
+                        response.Dispose();
+                        await mirror.PushAsync(upstream, holder.Credential, context.RequestAborted);
+                        using var second = Build(null);
+                        response = await client.SendAsync(second, HttpCompletionOption.ResponseHeadersRead, context.RequestAborted);
+                    }
                 }
-                else if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized && perCredential && !upstream.Native!.IsCaller)
+                else
                 {
-                    // The upstream no longer knows the mirrored native key: put it back and try once more.
-                    response.Dispose();
-                    await native.EnsureAsync(upstream, holder.Credential, null, context.RequestAborted);
-                    using var second = Build();
-                    response = await client.SendAsync(second, HttpCompletionOption.ResponseHeadersRead, context.RequestAborted);
+                    var outcome = await Native.UpstreamExchange.SendAsync(context, protocol, native, upstream, holder.Credential, Build, context.RequestAborted);
+                    if (outcome is null) return;
+                    if (Native.UpstreamExchange.Map(context, protocol, outcome, log, upstream, reg.Key) is { } mapped)
+                    {
+                        outcome.Response.Dispose();
+                        await Fail(mapped);
+                        return;
+                    }
+                    (response, errorBody, presentedKey) = (outcome.Response, outcome.ErrorBody, outcome.Key);
                 }
             }
             catch (Exception e) when (e is HttpRequestException or InvalidOperationException or JsonException)
             {
                 log.LogWarning("Upstream {Upstream} unreachable for {Registration}: {Message}", upstream.Id, reg.Key, e.Message);
                 await Fail(Refuse(context, protocol, 502, null, "The model service is not reachable.", "api_error"));
-                return;
-            }
-            if (upstream.IsOpenAICompatible && response.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
-            {
-                // The provider refused the platform's key. Not the caller's fault, and its body may name the key.
-                log.LogWarning("Upstream {Upstream} refused the platform's key: {Status}", upstream.Id, (int)response.StatusCode);
-                response.Dispose();
-                await Fail(Refuse(context, protocol, 502, null, "The model service refused the platform's credentials.", "api_error"));
                 return;
             }
         }
@@ -435,6 +433,7 @@ internal static class DataPlane
             foreach (var (name, values) in response.Headers.Concat(response.Content.Headers))
             {
                 if (HopByHop.Contains(name) || UpstreamOnly(name) || native.UpstreamOnly(upstream, name) || name.StartsWith(ContextPrefix, StringComparison.OrdinalIgnoreCase)) continue;
+                if (Native.UpstreamExchange.CarriesKey(values, presentedKey)) continue;
                 context.Response.Headers[name] = values.ToArray();
             }
             context.Response.Headers[GeographyHeader] = string.Join(",", model.Geography);
@@ -444,7 +443,7 @@ internal static class DataPlane
 
             var mediaType = response.Content.Headers.ContentType?.MediaType ?? "";
             TokenCount? usage = null;
-            if (mediaType.Equals("text/event-stream", StringComparison.OrdinalIgnoreCase))
+            if (errorBody is null && mediaType.Equals("text/event-stream", StringComparison.OrdinalIgnoreCase))
             {
                 context.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
                 await context.Response.StartAsync(context.RequestAborted);
@@ -453,7 +452,7 @@ internal static class DataPlane
             }
             else
             {
-                var bytes = await response.Content.ReadAsByteArrayAsync(context.RequestAborted);
+                var bytes = errorBody ?? await response.Content.ReadAsByteArrayAsync(context.RequestAborted);
                 if (mediaType.Contains("json", StringComparison.OrdinalIgnoreCase) && response.IsSuccessStatusCode)
                 {
                     try

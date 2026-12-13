@@ -17,6 +17,7 @@ public sealed class NativeKeys : BackgroundService
     private readonly ILogger<NativeKeys> _log;
     private readonly Dictionary<string, INativeKeyProvider> _byUpstream = new(StringComparer.Ordinal);
     private readonly List<UpstreamConfig> _managed = [];
+    private readonly List<UpstreamConfig> _maintained = [];
     private readonly SemaphoreSlim _sync = new(1, 1);
 
     public NativeKeys(EmulatorConfig config, PlatformStore store, LimitWindows windows, IEnumerable<INativeKeyProvider> providers, ILogger<NativeKeys> log)
@@ -29,14 +30,19 @@ public sealed class NativeKeys : BackgroundService
             var kind = upstream.Native?.Kind ?? NoneProvider.ProviderKind;
             if (!byKind.TryGetValue(kind, out var provider))
                 throw new InvalidOperationException($"Upstream '{upstream.Id}' names native kind '{kind}'. Known: {string.Join(", ", byKind.Keys.Order(StringComparer.Ordinal))}.");
-            if (upstream.Native is { IsCaller: true } && !(provider.Capabilities.PerCredentialKeys && provider.Capabilities.CallerChosenKey))
+            var caps = provider.CapabilitiesFor(upstream);
+            if (upstream.Native is { IsCaller: true } && !(caps.PerCredentialKeys && caps.CallerChosenKey))
                 throw new InvalidOperationException($"Upstream '{upstream.Id}' asks for native.keys 'caller', but '{kind}' cannot take a key value chosen by the platform.");
             _byUpstream[upstream.Id] = provider;
-            if (provider.Capabilities.PerCredentialKeys) _managed.Add(upstream);
+            if (caps.PerCredentialKeys) _managed.Add(upstream);
+            if (caps.Maintained) _maintained.Add(upstream);
         }
     }
 
     public INativeKeyProvider ProviderOf(UpstreamConfig upstream) => _byUpstream[upstream.Id];
+
+    /// <summary>What the upstream's provider can do for this upstream (<see cref="INativeKeyProvider.CapabilitiesFor"/>).</summary>
+    public NativeCapabilities CapabilitiesOf(UpstreamConfig upstream) => ProviderOf(upstream).CapabilitiesFor(upstream);
 
     /// <summary>Upstreams that hold a key per credential. Empty with only <c>none</c>: then nothing here does anything.</summary>
     public IReadOnlyList<UpstreamConfig> Managed => _managed;
@@ -48,24 +54,25 @@ public sealed class NativeKeys : BackgroundService
     /// Messages path, which is what Anthropic SDK-shaped services read).</summary>
     public void AddKey(HttpRequestMessage message, UpstreamConfig upstream, string key, bool anthropic)
     {
-        if (ProviderOf(upstream).Capabilities.KeyHeader is { Length: > 0 } header)
+        var caps = CapabilitiesOf(upstream);
+        if (caps.KeyHeader is { Length: > 0 } header)
         {
             message.Headers.TryAddWithoutValidation(header, key);
             return;
         }
         message.Headers.TryAddWithoutValidation("Authorization", "Bearer " + key);
-        if (anthropic) message.Headers.TryAddWithoutValidation("x-api-key", key);
+        if (anthropic && !caps.BearerOnly) message.Headers.TryAddWithoutValidation("x-api-key", key);
     }
 
     /// <summary>A response header that names the upstream and must not reach the caller (spec §9.8).</summary>
     public bool UpstreamOnly(UpstreamConfig upstream, string header) =>
         upstream.UpstreamOnlyHeaders.Any(p => header.StartsWith(p, StringComparison.OrdinalIgnoreCase))
-        || ProviderOf(upstream).Capabilities.UpstreamOnlyHeaderPrefixes is { } prefixes
+        || CapabilitiesOf(upstream).UpstreamOnlyHeaderPrefixes is { } prefixes
         && prefixes.Any(p => header.StartsWith(p, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>The native key value of a credential, derived, so nothing is stored and a lost upstream can be refilled.</summary>
     public string Derive(UpstreamConfig upstream, string credentialId) =>
-        ProviderOf(upstream).Capabilities.DerivedKeyPrefix
+        CapabilitiesOf(upstream).DerivedKeyPrefix
         + Ids.Base64Url(HMACSHA256.HashData(_store.UpstreamSecret, Encoding.UTF8.GetBytes(upstream.Id + "\n" + credentialId)));
 
     /// <summary>
@@ -75,10 +82,74 @@ public sealed class NativeKeys : BackgroundService
     /// </summary>
     public string? KeyFor(UpstreamConfig upstream, CredentialRecord credential)
     {
-        if (!ProviderOf(upstream).Capabilities.PerCredentialKeys) return upstream.ApiKey;
+        var caps = CapabilitiesOf(upstream);
+        if (!caps.PerCredentialKeys) return caps.ProviderPicksKey ? ProviderOf(upstream).PickKey(upstream, credential) : upstream.ApiKey;
         if (upstream.Native!.IsCaller) return null;
         lock (_store.Gate)
-            return credential.Native?.GetValueOrDefault(upstream.Id)?.Secret ?? Derive(upstream, credential.Id);
+            return credential.Native?.GetValueOrDefault(upstream.Id)?.Secret is { Length: > 0 } secret ? secret : Derive(upstream, credential.Id);
+    }
+
+    /// <summary>The key the data plane presents upstream, or why there is none. <c>Value</c> null and
+    /// <c>Refusal</c> null: <c>keys: caller</c>, the caller's own header goes on. <c>Refusal</c> is a message for
+    /// the caller (never a key, never an upstream id): the platform answers 502 rather than present a key that
+    /// cannot work, e.g. a derived value to an upstream that chooses its own, or none at all.</summary>
+    public async Task<(string? Value, string? Refusal)> ResolveAsync(UpstreamConfig upstream, CredentialRecord credential, CancellationToken ct)
+    {
+        var caps = CapabilitiesOf(upstream);
+        if (!caps.PerCredentialKeys)
+        {
+            if (!caps.ProviderPicksKey)
+                return upstream.ApiKey is { Length: > 0 } shared ? (shared, null) : (null, "The model service is not configured with a key.");
+            var provider = ProviderOf(upstream);
+            var picked = provider.PickKey(upstream, credential);
+            if (picked is null && caps.Maintained)
+            {
+                // The first request before the loop's first pass, or every key of the pool was refused: once now.
+                try { await provider.MaintainAsync(upstream, ct); }
+                catch (Exception e) when (e is not OperationCanceledException || e is TaskCanceledException)
+                {
+                    _log.LogWarning("Native keys at {Upstream}: maintain failed: {Message}", upstream.Id, e.Message);
+                }
+                picked = provider.PickKey(upstream, credential);
+            }
+            return picked is { Length: > 0 } ? (picked, null) : (null, "The model service has no key available for the platform right now.");
+        }
+        if (upstream.Native!.IsCaller) return (null, null);
+        if (caps.CallerChosenKey) return (KeyFor(upstream, credential), null);
+
+        // The upstream chooses the value: only a stored one can work.
+        NativeKeyState? state;
+        lock (_store.Gate) state = State(credential, upstream);
+        if (state is { Secret.Length: > 0, Removed: false }) return (state.Secret, null);
+        if (state?.Unavailable is { } why && state.UnavailableAt is { } at && DateTimeOffset.UtcNow - at < UnavailableBackoff) return (null, why);
+        try { await EnsureAsync(upstream, credential, null, ct); }
+        catch (NativeKeyUnavailableException e) { return (null, e.Message); }
+        catch (Exception e) when (e is not OperationCanceledException || e is TaskCanceledException)
+        {
+            _log.LogWarning("Native keys at {Upstream}: mint on first use failed: {Message}", upstream.Id, e.Message);
+            return (null, "The model service could not issue a key for this registration.");
+        }
+        lock (_store.Gate) state = State(credential, upstream);
+        return state is { Secret.Length: > 0 } ? (state.Secret, null) : (null, "The model service could not issue a key for this registration.");
+    }
+
+    /// <summary>How long a key the upstream would not issue is not asked for again by the data plane.</summary>
+    internal static TimeSpan UnavailableBackoff { get; set; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>The upstream refused the key the data plane presented. Returns true when a repaired key is worth one
+    /// more try: a per-credential key is minted again; a picked key goes back to its provider.</summary>
+    public async Task<bool> RefusedAsync(UpstreamConfig upstream, CredentialRecord credential, string? key, UpstreamRefusal refusal, CancellationToken ct)
+    {
+        var caps = CapabilitiesOf(upstream);
+        if (caps.ProviderPicksKey && !caps.PerCredentialKeys)
+            return key is not null && await ProviderOf(upstream).KeyRefusedAsync(upstream, key, refusal, ct);
+        if (refusal.Kind != UpstreamRefusalKind.KeyRejected || !caps.PerCredentialKeys || upstream.Native!.IsCaller) return false;
+        try
+        {
+            await EnsureAsync(upstream, credential, null, ct);
+            return true;
+        }
+        catch (NativeKeyUnavailableException) { return false; }
     }
 
     // ---- hooks: called by the control plane after its own state is saved, outside the store's lock ----
@@ -110,7 +181,7 @@ public sealed class NativeKeys : BackgroundService
             blocked = Blocked(_store.Registration(registration));
             state = State(credential, upstream);
         }
-        if (state is null || !provider.Capabilities.Suspend)
+        if (state is null || !CapabilitiesOf(upstream).Suspend)
         {
             if (state is not null || !upstream.Native!.IsCaller) await EnsureAsync(upstream, credential, null, ct);
             return;
@@ -148,7 +219,22 @@ public sealed class NativeKeys : BackgroundService
                 reg?.Limits.TokensPerMinute ?? 0, reg?.Limits.TokensPerMonth ?? 0, credential.ExpiresAt, Blocked(reg),
                 new Dictionary<string, string>(reg?.Context ?? [], StringComparer.Ordinal));
         }
-        var native = await provider.EnsureAsync(request, ct);
+        NativeKey native;
+        try { native = await provider.EnsureAsync(request, ct); }
+        catch (NativeKeyUnavailableException e)
+        {
+            // Remembered, so the data plane refuses with the reason instead of asking the upstream on every request.
+            lock (_store.Gate)
+            {
+                credential.Native ??= new(StringComparer.Ordinal);
+                var failed = credential.Native.GetValueOrDefault(upstream.Id) ?? new NativeKeyState();
+                failed.Unavailable = e.Message;
+                failed.UnavailableAt = DateTimeOffset.UtcNow;
+                credential.Native[upstream.Id] = failed;
+                _store.Save();
+            }
+            throw;
+        }
         lock (_store.Gate)
         {
             credential.Native ??= new(StringComparer.Ordinal);
@@ -160,6 +246,8 @@ public sealed class NativeKeys : BackgroundService
             state.Secret = upstream.Native!.IsCaller || native.Secret == Derive(upstream, credential.Id) ? null : native.Secret;
             state.Blocked = request.Blocked;
             state.Removed = false;
+            state.Unavailable = null;
+            state.UnavailableAt = null;
             credential.Native[upstream.Id] = state;
             _store.Save();
         }
@@ -179,10 +267,12 @@ public sealed class NativeKeys : BackgroundService
     /// <summary>One pass: mint what is missing, delete what is dead, copy usage from passthrough upstreams.</summary>
     public async Task SyncAsync(CancellationToken ct)
     {
-        if (_managed.Count == 0) { LastSyncUtc = DateTimeOffset.UtcNow; return; }
+        if (_managed.Count == 0 && _maintained.Count == 0) { LastSyncUtc = DateTimeOffset.UtcNow; return; }
         await _sync.WaitAsync(ct);
         try
         {
+            foreach (var upstream in _maintained)
+                await Guard(upstream, "maintain", () => ProviderOf(upstream).MaintainAsync(upstream, ct));
             var now = DateTimeOffset.UtcNow;
             List<CredentialRecord> live, dead;
             lock (_store.Gate)
@@ -196,8 +286,10 @@ public sealed class NativeKeys : BackgroundService
                 {
                     NativeKeyState? state;
                     lock (_store.Gate) state = State(c, upstream);
-                    if (state is null && !upstream.Native!.IsCaller) await Guard(upstream, "reconcile", () => EnsureAsync(upstream, c, null, ct));
-                    if (upstream.IsPassthrough && ProviderOf(upstream).Capabilities.Usage) await Guard(upstream, "usage", () => CopyUsageAsync(upstream, c, now, ct));
+                    // A key the upstream would not issue is asked for again, at the loop's pace.
+                    if ((state is null || state is { KeyId.Length: 0, Unavailable: not null }) && !upstream.Native!.IsCaller)
+                        await Guard(upstream, "reconcile", () => EnsureAsync(upstream, c, null, ct));
+                    if (upstream.IsPassthrough && CapabilitiesOf(upstream).Usage) await Guard(upstream, "usage", () => CopyUsageAsync(upstream, c, now, ct));
                 }
                 foreach (var c in dead) await Guard(upstream, "expire", () => RemoveAsync(upstream, c, ct));
             }
@@ -238,7 +330,7 @@ public sealed class NativeKeys : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (_managed.Count == 0) return;
+        if (_managed.Count == 0 && _maintained.Count == 0) return;
         while (!stoppingToken.IsCancellationRequested)
         {
             try { await SyncAsync(stoppingToken); }
