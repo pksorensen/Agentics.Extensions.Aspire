@@ -59,6 +59,7 @@ public sealed class ThinPlatformHostingTests
             o.DataPlane = AIDataPlane.Passthrough;
             o.AnthropicBaseUrl = "http://localhost:7714";
             o.UpstreamOnlyHeaders.Add("x-fakegw-");
+            o.CallerContext = true;
         }).WithNativeKeys("gw", "fake-gateway", admin, settings: new Dictionary<string, string> { ["team"] = "tangkraft" });
 
         // The neutral catalog is the single source, and it is still plain data.
@@ -76,6 +77,7 @@ public sealed class ThinPlatformHostingTests
         Assert.Equal("passthrough", gw["dataPlane"]!.GetValue<string>());
         Assert.Equal("http://localhost:7714", gw["anthropicBaseUrl"]!.GetValue<string>());
         Assert.Equal("x-fakegw-", gw["upstreamOnlyHeaders"]![0]!.GetValue<string>());
+        Assert.True(gw["callerContext"]!.GetValue<bool>());
         Assert.Equal(("fake-gateway", "mirrored", "tangkraft"),
             (gw["native"]!["kind"]!.GetValue<string>(), gw["native"]!["keys"]!.GetValue<string>(), gw["native"]!["settings"]!["team"]!.GetValue<string>()));
         // Both keys travel in variables of their own, bound to the secret parameters.
@@ -93,7 +95,7 @@ public sealed class ThinPlatformHostingTests
         var (_, ai, key, admin) = Sample();
         ai.WithHetzner(key, m => m.Model("open-eu", "some-open-model", "open", ["DE"]))
             .WithDataPlane("hetzner", AIDataPlane.Passthrough)
-            .WithNativeKeys("hetzner", "fake-gateway", admin, adminUrl: "http://localhost:7714/", keys: AINativeKeyModes.Caller);
+            .WithNativeKeys("hetzner", "fake-gateway", admin, adminUrl: "http://localhost:7714/", keys: AINativeKeys.Caller);
         var (_, config) = await ConfigAsync(ai);
         var hetzner = config["upstreams"]!.AsArray().Single(u => u!["id"]!.GetValue<string>() == "hetzner")!;
         Assert.Equal(("passthrough", "caller", "http://localhost:7714"),
@@ -115,6 +117,6 @@ public sealed class ThinPlatformHostingTests
         var key = builder.AddParameter("k", secret: true);
         ai.WithScaleway(key, m => m.Model("s", "s-model", "s", ["FR"]));
         Assert.Contains("secret", Assert.Throws<DistributedApplicationException>(() => ai.WithNativeKeys("scaleway", "fake-gateway", plain)).Message);
-        Assert.Throws<ArgumentException>(() => ai.WithNativeKeys("scaleway", "fake-gateway", keys: "shared"));
+        Assert.Throws<ArgumentException>(() => ai.WithNativeKeys("scaleway", "fake-gateway", adminUrl: "not a url"));
     }
 }

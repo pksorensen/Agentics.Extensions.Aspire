@@ -569,6 +569,7 @@ public static class AIGatewayHostingExtensions
                         DataPlane = u.DataPlane == AIDataPlaneModes.Full ? null : u.DataPlane,
                         Native = u.Native is { } n ? new AIPlatformNativeKeys(n.Kind, n.Keys, n.AdminUrl, adminVariable, n.Settings) : null,
                         UpstreamOnlyHeaders = u.UpstreamOnlyHeaders,
+                        CallerContext = u.CallerContext,
                     };
                 case AIUpstreamKinds.Foundry:
                     var foundry = gateway.FoundryBindings[u.Id];

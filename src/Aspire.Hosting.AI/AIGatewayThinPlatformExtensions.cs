@@ -1,6 +1,8 @@
+using Aspire.Hosting.AI;
 using Aspire.Hosting.ApplicationModel;
 
-namespace Aspire.Hosting.AI;
+// With the other With* verbs, so an AppHost finds them without a using.
+namespace Aspire.Hosting;
 
 /// <summary>What <c>WithOpenAICompatible(…, configure)</c> lets an AppHost say about one upstream beyond its address.</summary>
 public sealed class AIUpstreamOptions
@@ -16,6 +18,11 @@ public sealed class AIUpstreamOptions
 
     /// <summary>Prefixes of response headers by which the upstream identifies itself (e.g. <c>x-gateway-</c>).</summary>
     public List<string> UpstreamOnlyHeaders { get; } = [];
+
+    /// <summary>Send the caller-context headers of spec §9.5 (project, app, stage, developer, the registration's
+    /// context) to this upstream. Off by default for an OpenAI-compatible service; turn it on for a gateway the
+    /// organisation runs itself.</summary>
+    public bool? CallerContext { get; set; }
 }
 
 /// <summary>How much of a request the platform handles itself, per upstream.</summary>
@@ -26,6 +33,16 @@ public enum AIDataPlane
     /// <summary>Judge the credential, the registration, the model and the limits; then forward the bytes, replacing
     /// only the credential and the model name. The answer is not read.</summary>
     Passthrough,
+}
+
+/// <summary>Which key an upstream with keys of its own sees for a platform credential.</summary>
+public enum AINativeKeys
+{
+    /// <summary>A second key the platform keeps at the upstream and swaps in (<see cref="AINativeKeyModes.Mirrored"/>).</summary>
+    Mirrored,
+    /// <summary>The caller's own key value, registered at the upstream; no credential header is rewritten
+    /// (<see cref="AINativeKeyModes.Caller"/>). Not what spec §9.2 says.</summary>
+    Caller,
 }
 
 /// <summary>
@@ -51,6 +68,7 @@ public static class AIGatewayThinPlatformExtensions
             DataPlane = options.DataPlane == AIDataPlane.Passthrough ? AIDataPlaneModes.Passthrough : AIDataPlaneModes.Full,
             Native = options.Native,
             UpstreamOnlyHeaders = options.UpstreamOnlyHeaders.Count == 0 ? null : options.UpstreamOnlyHeaders.ToList(),
+            CallerContext = options.CallerContext,
         });
         return gateway;
     }
@@ -65,23 +83,21 @@ public static class AIGatewayThinPlatformExtensions
     /// <summary>
     /// Says that an upstream keeps keys of its own and names the key API (<paramref name="kind"/>): the platform then
     /// keeps one native key per credential there, scoped to the grant, and blocks and deletes it with the credential.
-    /// <paramref name="adminKey"/> is the secret the key API takes. With <see cref="AINativeKeyModes.Caller"/> the
+    /// <paramref name="adminKey"/> is the secret the key API takes. With <see cref="AINativeKeys.Caller"/> the
     /// caller's own key value is registered at the upstream and no credential header is rewritten.
     /// </summary>
     public static IResourceBuilder<AIGatewayResource> WithNativeKeys(this IResourceBuilder<AIGatewayResource> gateway, string upstream, string kind,
-        IResourceBuilder<ParameterResource>? adminKey = null, string? adminUrl = null, string keys = AINativeKeyModes.Mirrored,
+        IResourceBuilder<ParameterResource>? adminKey = null, string? adminUrl = null, AINativeKeys keys = AINativeKeys.Mirrored,
         IReadOnlyDictionary<string, string>? settings = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(kind);
-        if (keys is not (AINativeKeyModes.Mirrored or AINativeKeyModes.Caller))
-            throw new ArgumentException($"'{keys}' is not a native key mode ({AINativeKeyModes.Mirrored}, {AINativeKeyModes.Caller}).", nameof(keys));
         if (adminUrl is not null && !Uri.TryCreate(adminUrl, UriKind.Absolute, out _))
             throw new ArgumentException($"'{adminUrl}' is not an absolute URL.", nameof(adminUrl));
         if (adminKey is { Resource.Secret: false })
             throw new DistributedApplicationException($"The admin key for upstream '{upstream}' must be a secret parameter: AddParameter(\"{adminKey.Resource.Name}\", secret: true).");
         Update(gateway, upstream, u => u with
         {
-            Native = new AIUpstreamNativeKeys(kind, keys, adminUrl?.TrimEnd('/'), adminKey?.Resource.Name, settings) { AdminKey = adminKey?.Resource },
+            Native = new AIUpstreamNativeKeys(kind, keys == AINativeKeys.Caller ? AINativeKeyModes.Caller : AINativeKeyModes.Mirrored, adminUrl?.TrimEnd('/'), adminKey?.Resource.Name, settings) { AdminKey = adminKey?.Resource },
         });
         return gateway;
     }

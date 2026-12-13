@@ -53,6 +53,11 @@ public sealed record AIUpstreamDefinition(
 
     /// <summary>Prefixes of response headers by which the upstream identifies itself; the platform removes them (spec §9.8).</summary>
     public IReadOnlyList<string>? UpstreamOnlyHeaders { get; init; }
+
+    /// <summary>Whether the caller-context headers of spec §9.5 go to this upstream. Null: the implementation's
+    /// default (the emulator sends them to Foundry and the fake, not to a third-party OpenAI-compatible service).
+    /// True for a gateway the organisation runs itself and wants the project, app and stage in.</summary>
+    public bool? CallerContext { get; init; }
 }
 
 /// <summary>The values of <see cref="AIUpstreamDefinition.DataPlane"/>.</summary>

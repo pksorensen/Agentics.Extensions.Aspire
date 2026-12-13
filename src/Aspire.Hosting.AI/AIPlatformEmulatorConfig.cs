@@ -158,6 +158,8 @@ public sealed record AIPlatformUpstream(string Id, string Kind, string BaseUrl, 
     public AIPlatformNativeKeys? Native { get; init; }
     /// <summary>Response-header prefixes the platform removes for this upstream.</summary>
     public IReadOnlyList<string>? UpstreamOnlyHeaders { get; init; }
+    /// <summary>Whether caller-context headers (spec §9.5) go to this upstream; null keeps the emulator's default.</summary>
+    public bool? CallerContext { get; init; }
 }
 
 /// <summary><c>upstreams[].native</c> in the emulator config: the admin key is named by its environment variable.</summary>
