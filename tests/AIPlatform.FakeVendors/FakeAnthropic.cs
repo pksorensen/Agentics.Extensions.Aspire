@@ -70,7 +70,7 @@ public sealed class FakeAnthropicOrg
 /// <c>spend-cap</c> the tier's monthly cap, 429 without <c>retry-after</c>; <c>spend-limit</c> a limit the
 /// organisation set itself, which is a 400; <c>402</c> billing; <c>403</c> permission; <c>500</c>; <c>529</c>
 /// overloaded; <c>echo-key</c> a 400 whose message quotes the presented key and the admin key (a hostile service);
-/// <c>echo-header</c> a 200 with the presented key in a response header; <c>thinking</c> an answer with a thinking
+/// <c>echo-header</c> a 200 with the presented key in one response header and another key in a second; <c>thinking</c> an answer with a thinking
 /// block and its signature; <c>refusal</c> a 200 with <c>stop_reason: refusal</c>; <c>cache</c> usage with
 /// prompt-cache reads and writes.</para>
 /// </summary>
@@ -224,7 +224,11 @@ public static class FakeAnthropicApp
                 return Error(http, request, 400, "invalid_request_error",
                     $"messages.0: the key {Presented(http)} may not send this; ask the owner of {org.AdminKey} (sk-ant-api03-SOMEONE-ELSES-KEY-0000).");
         }
-        if (trigger == "echo-header") http.Response.Headers["x-debug-credential"] = "key=" + Presented(http);
+        if (trigger == "echo-header")
+        {
+            http.Response.Headers["x-debug-credential"] = "key=" + Presented(http);
+            http.Response.Headers["x-debug-owner"] = "owner=" + org.AdminKey;   // not the presented key, nor its prefix
+        }
 
         var input = FakeVendor.Words(Encoding.UTF8.GetString(raw));
         if (count) return Results.Json(new { input_tokens = input }, FakeVendor.Web);

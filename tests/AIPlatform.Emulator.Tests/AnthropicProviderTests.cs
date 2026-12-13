@@ -405,6 +405,7 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
         var header = await Raw(c, key, Body("chat-fast", "[[fake:echo-header]]"));
         Assert.Equal(HttpStatusCode.OK, header.Status);
         Assert.False(header.Response.Headers.Contains("x-debug-credential"));
+        Assert.False(header.Response.Headers.Contains("x-debug-owner"));
         AssertNoKeyLeaked();
     }
 
@@ -523,6 +524,11 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
         var used = _state.Seen.Where(s => s.Path == "/v1/messages").Select(s => s.Headers["x-api-key"]).ToHashSet();
         Assert.Equal(new HashSet<string> { _k1.Secret, _k2.Secret }, used);
 
+        // A rate limit is the organisation's: it is not retried on another key.
+        var before = Inferences;
+        Assert.Equal((HttpStatusCode)429, (await Messages(c, key, Body("chat-fast", "[[fake:429]]"))).Status);
+        Assert.Equal(before + 1, Inferences);
+
         // Someone deactivates key 1 in the Console: the refused request is retried on key 2, and key 1 stays out.
         _k1.Status = "inactive";
         for (var i = 0; i < 4; i++) Assert.Equal(HttpStatusCode.OK, (await Messages(c, key, Body("chat-fast"))).Status);
@@ -530,11 +536,6 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
         var keys = await SendAsync(c, HttpMethod.Get, "/api/v1/admin/upstreams/anthropic/keys", await TokenAsync(c, Anders, "ai.admin"));
         var one = keys.Body!["keys"]!.AsArray().Single(k => k!["member"]!.GetValue<string>() == "key-1")!;
         Assert.Equal(("inactive", false), (one["status"]!.GetValue<string>(), one["inRotation"]!.GetValue<bool>()));
-
-        // A rate limit is the organisation's: it is not retried on another key.
-        var before = Inferences;
-        Assert.Equal((HttpStatusCode)429, (await Messages(c, key, Body("chat-fast", "[[fake:429]]"))).Status);
-        Assert.Equal(before + 1, Inferences);
 
         // With every key out, the platform says so without a key.
         _k2.Status = "inactive";
