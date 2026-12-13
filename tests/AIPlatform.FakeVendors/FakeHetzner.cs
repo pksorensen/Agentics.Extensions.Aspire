@@ -14,11 +14,15 @@ public sealed class FakeHetznerToken
     public Dictionary<string, string> Labels { get; set; } = new(StringComparer.Ordinal);
     public string Key { get; init; } = "";
     public string CostCap { get; set; } = "10.00";
-    public DateTimeOffset Created { get; init; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset Created { get; set; } = DateTimeOffset.UtcNow;
     /// <summary>model → input, cached, output tokens this month.</summary>
     public ConcurrentDictionary<string, long[]> Usage { get; } = new(StringComparer.Ordinal);
     /// <summary>The cap is used up: inference answers 429 "token limit exceeded".</summary>
     public bool Capped { get; set; }
+    /// <summary>The month's cost as the token API reports it; default: the cap when <see cref="Capped"/>, else 0.</summary>
+    public string? UsageNet { get; set; }
+    /// <summary>Inference refuses this (existing) token with a plain 401, as if it were unknown.</summary>
+    public bool RefuseKey { get; set; }
     public string Prefix => Key[..12];
 }
 
@@ -66,7 +70,8 @@ public sealed class FakeHetznerState
 /// </list>
 /// <para><b>Hostile on purpose</b>, so a leak test means something: every inference answer carries a header with the
 /// key's prefix, and every inference error body repeats the key and its prefix.</para>
-/// <para>Triggers in the body: <c>[[fake:429]]</c> a rate limit; <c>[[fake:cap]]</c> the cost cap; <c>[[fake:500]]</c>.</para>
+/// <para>Triggers in the body: <c>[[fake:429]]</c> a rate limit; <c>[[fake:cap]]</c> the cost cap; <c>[[fake:limit]]</c> a 429
+/// that reads like the cap but is not; <c>[[fake:400]]</c> an error naming the model; <c>[[fake:500]]</c>.</para>
 /// </summary>
 public static class FakeHetznerApp
 {
@@ -183,7 +188,7 @@ public static class FakeHetznerApp
         ["labels"] = new JsonObject(t.Labels.Select(l => KeyValuePair.Create(l.Key, (JsonNode?)l.Value))),
         ["inference_token_type"] = new JsonObject { ["id"] = 1, ["name"] = "usgb", ["kind"] = "usage_based" },
         ["key_prefix"] = t.Prefix, ["cost_cap"] = new JsonObject { ["net"] = t.CostCap },
-        ["usage"] = new JsonObject { ["net"] = "0.0000", ["gross"] = "0.0000" },
+        ["usage"] = new JsonObject { ["net"] = t.UsageNet ?? (t.Capped ? t.CostCap : "0.0000"), ["gross"] = "0.0000" },
         ["created"] = t.Created.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture),
     };
 
@@ -209,7 +214,7 @@ public static class FakeHetznerApp
         var auth = http.Request.Headers.Authorization.ToString();
         var key = auth.StartsWith("Bearer ", StringComparison.Ordinal) ? auth[7..] : "";
         var token = state.Tokens.Values.FirstOrDefault(t => t.Key == key);
-        if (token is null) return InferenceError(http, 401, $"invalid token {key}", null);
+        if (token is null || token.RefuseKey) return InferenceError(http, 401, $"invalid token {key}", null);
         // Hostile: the key's prefix in a header of every answer.
         http.Response.Headers["x-hetzner-token"] = token.Prefix;
         return act(token, null);
@@ -235,13 +240,18 @@ public static class FakeHetznerApp
             if (body is null) return InferenceError(http, 400, "invalid json", token);
             var model = (string?)body["model"] ?? "";
             var canonical = Catalogue.FirstOrDefault(m => string.Equals(m, model, StringComparison.OrdinalIgnoreCase));
-            // Measured: an unknown model is a 401, as if the key were wrong.
-            if (canonical is null) return InferenceError(http, 401, $"model {model} not available for this token", token);
+            // Measured 2026-12-13: an unknown model is a 401 like a wrong key, but with its own text/plain body (a key
+            // Hetzner does not know gets a bare "unauthorized").
+            if (canonical is null) return Results.Text("inference error: Unauthorized - unauthorized", "text/plain", statusCode: 401);
             switch (FakeVendor.Trigger(raw))
             {
                 case "429": return InferenceError(http, 429, "rate limit exceeded: 100 requests per minute", token, retryAfter: 7);
                 case "cap": token.Capped = true; break;
                 case "500": return InferenceError(http, 500, "internal error", token);
+                // A 429 that names a limit, though the cap is not spent (the cap's wording is not captured live).
+                case "limit": return InferenceError(http, 429, "token limit exceeded", token, retryAfter: 3);
+                // A request error naming the full model id.
+                case "400": return InferenceError(http, 400, $"max_tokens must be at most 65536 for {canonical}", token);
             }
             if (token.Capped) return InferenceError(http, 429, "token limit exceeded", token);
             var prompt = Encoding.UTF8.GetString(raw);

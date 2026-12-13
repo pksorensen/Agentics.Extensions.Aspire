@@ -33,6 +33,7 @@ public sealed class HetznerProviderTests : IAsyncLifetime
     private FakeHetznerToken _operatorToken = null!;
     private FakeHetznerToken _foreign = null!;
     private readonly TimeSpan _backoff = NativeKeys.UnavailableBackoff;
+    private readonly TimeSpan _maintainBackoff = HetznerProvider.MaintainBackoff;
     private readonly List<string> _logs = [];
 
     private static string Seed(string mode, string settings = "", string tiers = "") => $$"""
@@ -77,11 +78,13 @@ public sealed class HetznerProviderTests : IAsyncLifetime
         _operatorToken = _hz.Tokens.GetOrAdd(1, _ => new FakeHetznerToken { Id = 1, Name = "inference-token-1", Key = Shared });
         _foreign = _hz.Add("someone-elses-token", new() { ["team"] = "data" });
         NativeKeys.UnavailableBackoff = TimeSpan.Zero;
+        HetznerProvider.MaintainBackoff = TimeSpan.Zero;
     }
 
     public async ValueTask DisposeAsync()
     {
         NativeKeys.UnavailableBackoff = _backoff;
+        HetznerProvider.MaintainBackoff = _maintainBackoff;
         foreach (var p in _platforms) p.Dispose();
         if (_hetzner is not null) await _hetzner.DisposeAsync();
     }
@@ -100,14 +103,14 @@ public sealed class HetznerProviderTests : IAsyncLifetime
         }
     }
 
-    private (WebApplicationFactory<Program> Factory, HttpClient Client) Platform(string seed, string? dataDir = null, string? sharedKey = Shared)
+    private (WebApplicationFactory<Program> Factory, HttpClient Client) Platform(string seed, string? dataDir = null, string? sharedKey = Shared, bool apiToken = true)
     {
         var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
         {
             b.UseSetting("AIP_EMULATOR_JSON", seed);
             b.UseSetting("AIP_DATA_DIR", dataDir ?? NewDataDir());
             if (sharedKey is not null) b.UseSetting("HETZNER_KEY", sharedKey);
-            b.UseSetting("HETZNER_API_TOKEN", FakeHetznerState.AdminToken);
+            b.UseSetting("HETZNER_API_TOKEN", apiToken ? FakeHetznerState.AdminToken : "");
             b.ConfigureTestServices(s => s.AddHttpClient("upstream").ConfigurePrimaryHttpMessageHandler(() => _hetzner!.GetTestServer().CreateHandler()));
             b.ConfigureLogging(l =>
             {
@@ -199,7 +202,7 @@ public sealed class HetznerProviderTests : IAsyncLifetime
     [Fact]
     public async Task Shared_mode_presents_the_operators_token_as_bearer_only_and_mints_nothing()
     {
-        var (_, c) = Platform(Seed("shared"));
+        var (_, c) = Platform(Seed("shared"), apiToken: false);
         var (_, key, _) = await RegisterAllAsync(c);
 
         var chat = await Post(c, key, "/openai/v1/chat/completions", Chat("chat"));
@@ -645,6 +648,217 @@ public sealed class HetznerProviderTests : IAsyncLifetime
         Assert.Equal("zai-org/GLM-5.3-Flash", model["model"]!.GetValue<string>());
         Assert.True(model["inputTokens"]!.GetValue<long>() > 0);
         AssertNoKeyLeaked();
+    }
+
+
+    // =========================================================================================
+    // the Hetzner API's budget (3600 requests an hour per project) and the key-mode toggle
+    // =========================================================================================
+
+    private int AdminCount(string method) => _hz.AdminCalls.Count(a => a.StartsWith(method + " ", StringComparison.Ordinal));
+
+    [Fact]
+    public async Task An_empty_pool_that_cannot_mint_backs_off_instead_of_asking_hetzner_on_every_request()
+    {
+        HetznerProvider.MaintainBackoff = TimeSpan.FromMinutes(5);
+        _hz.MaxTokens = _hz.Tokens.Count;   // full
+        var (factory, c) = Platform(Seed("pool", ", \"poolSize\": \"2\""), sharedKey: null);
+        var (_, key, _) = await RegisterAllAsync(c);
+        for (var i = 0; i < 6; i++)
+            Assert.Equal(HttpStatusCode.BadGateway, (await Post(c, key, "/openai/v1/chat/completions", Chat("chat"))).Status);
+        await factory.Services.GetRequiredService<NativeKeys>().SyncAsync(Ct);   // the loop respects it too
+        Assert.Equal(1, AdminCount("POST"));
+        Assert.Equal(1, AdminCount("GET"));
+        // Past the backoff, with room again: the next request mints and succeeds.
+        HetznerProvider.MaintainBackoff = TimeSpan.Zero;
+        _hz.MaxTokens = 20;
+        Assert.Equal(HttpStatusCode.OK, (await Post(c, key, "/openai/v1/chat/completions", Chat("chat"))).Status);
+        AssertNoKeyLeaked();
+    }
+
+    [Fact]
+    public async Task A_model_hetzner_does_not_serve_costs_no_api_call_and_no_second_request()
+    {
+        foreach (var mode in new[] { "pool", "registration" })
+        {
+            var (_, c) = Platform(Seed(mode, PerRegistration), sharedKey: null);
+            var (_, key, _) = await RegisterAllAsync(c, project: "hz-" + mode);
+            Assert.Equal(HttpStatusCode.OK, (await Post(c, key, "/openai/v1/chat/completions", Chat("chat"))).Status);
+            var (gets, puts, inference) = (AdminCount("GET"), AdminCount("PUT"), _hz.Seen.Count);
+            for (var i = 0; i < 5; i++)
+            {
+                var gone = await Post(c, key, "/openai/v1/chat/completions", Chat("chat-gone"));
+                Assert.Equal(HttpStatusCode.BadGateway, gone.Status);
+                Assert.Contains("does not serve this model", gone.Body!["error"]!["message"]!.GetValue<string>());
+            }
+            Assert.Equal((gets, puts, inference + 5), (AdminCount("GET"), AdminCount("PUT"), _hz.Seen.Count));
+        }
+        AssertNoKeyLeaked();
+    }
+
+    [Fact]
+    public async Task A_plain_401_on_a_token_that_exists_is_looked_up_once_per_token_not_per_request()
+    {
+        var (_, c) = Platform(Seed("pool", ", \"poolSize\": \"2\""), sharedKey: null);
+        var (_, key, _) = await RegisterAllAsync(c);
+        Assert.Equal(HttpStatusCode.OK, (await Post(c, key, "/openai/v1/chat/completions", Chat("chat"))).Status);
+        foreach (var t in Ours) t.RefuseKey = true;
+        var gets = AdminCount("GET");
+        for (var i = 0; i < 6; i++)
+            Assert.Equal(HttpStatusCode.BadGateway, (await Post(c, key, "/openai/v1/chat/completions", Chat("chat"))).Status);
+        Assert.Equal(2, AdminCount("GET") - gets);   // one per token, then remembered
+        Assert.Equal(0, AdminCount("POST") - 2);      // nothing replaced: the tokens exist
+        foreach (var t in Ours) t.RefuseKey = false;
+
+        // Registration mode: the token exists, so no re-mint and no second request.
+        var (_, c2) = Platform(Seed("registration", PerRegistration), sharedKey: null);
+        var (_, key2, _) = await RegisterAllAsync(c2, project: "hz-reg");
+        var token = Assert.Single(Ours, t => t.Labels["aip-mode"] == "registration");
+        token.RefuseKey = true;
+        (gets, var puts, var inference) = (AdminCount("GET"), AdminCount("PUT"), _hz.Seen.Count);
+        for (var i = 0; i < 4; i++)
+            Assert.Equal(HttpStatusCode.BadGateway, (await Post(c2, key2, "/openai/v1/chat/completions", Chat("chat"))).Status);
+        Assert.Equal((1, 0, 4), (AdminCount("GET") - gets, AdminCount("PUT") - puts, _hz.Seen.Count - inference));
+        AssertNoKeyLeaked();
+    }
+
+    [Fact]
+    public async Task A_429_that_reads_like_the_cap_parks_a_pool_token_only_when_hetzner_says_the_cap_is_spent()
+    {
+        var (factory, c) = Platform(Seed("pool", ", \"poolSize\": \"2\", \"reconcileSeconds\": \"0\""), sharedKey: null);
+        var (_, key, _) = await RegisterAllAsync(c);
+        Assert.Equal(HttpStatusCode.OK, (await Post(c, key, "/openai/v1/chat/completions", Chat("chat"))).Status);
+        var store = factory.Services.GetRequiredService<PlatformStore>();
+
+        // "token limit exceeded", but usage is far below the cap: a rate limit, skipped for its Retry-After only.
+        // (The fake answers it on both members, so the caller sees it; with the upstream's Retry-After, not a month.)
+        var limited = await Post(c, key, "/openai/v1/chat/completions", Chat("chat", "[[fake:limit]]"));
+        Assert.Equal((HttpStatusCode)429, limited.Status);
+        Assert.Equal("3", limited.Response.Headers.GetValues("Retry-After").Single());
+        Assert.All(store.Doc.NativePools!["hetzner"], k => Assert.Null(k.CappedUntil));
+        var provider = factory.Services.GetServices<INativeKeyProvider>().OfType<HetznerProvider>().Single();
+        var rateLimited = (System.Collections.Concurrent.ConcurrentDictionary<string, DateTimeOffset>)typeof(HetznerProvider)
+            .GetField("_rateLimited", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(provider)!;
+        // The upstream's Retry-After (3 s), not a fixed minute.
+        Assert.All(rateLimited.Values, until => Assert.InRange(until - DateTimeOffset.UtcNow, TimeSpan.Zero, TimeSpan.FromSeconds(4)));
+        Assert.NotEmpty(rateLimited);
+
+        // A real cap: parked; the cap raised in the Console: unparked by the next reconcile.
+        rateLimited.Clear();   // (instead of waiting the 3 s out)
+        var pool = Ours.ToList();
+        pool[0].Capped = true;
+        for (var i = 0; i < 3; i++) Assert.Equal(HttpStatusCode.OK, (await Post(c, key, "/openai/v1/chat/completions", Chat("chat"))).Status);
+        Assert.NotNull(store.Doc.NativePools!["hetzner"].Single(k => k.Id == pool[0].Id.ToString(CultureInfo.InvariantCulture)).CappedUntil);
+        pool[0].Capped = false;
+        pool[0].CostCap = "20.00";
+        await factory.Services.GetRequiredService<NativeKeys>().SyncAsync(Ct);
+        Assert.All(store.Doc.NativePools!["hetzner"], k => Assert.Null(k.CappedUntil));
+        AssertNoKeyLeaked();
+    }
+
+    [Fact]
+    public async Task Flipping_the_key_mode_deletes_the_tokens_of_the_earlier_mode_and_never_anyone_elses()
+    {
+        var dir = NewDataDir();
+        var otherInstance = _hz.Add("other", new() { ["aip-platform"] = "aip-elsewhere", ["aip-upstream"] = "hetzner", ["aip-mode"] = "registration" });
+        var lookalike = _hz.Add("lookalike", new() { ["aip-platform"] = Instance, ["aip-upstream"] = "hetzner" });
+        void Untouched()
+        {
+            Assert.Same(_operatorToken, _hz.Tokens[1]);
+            Assert.True(_hz.Tokens.ContainsKey(_foreign.Id));
+            Assert.True(_hz.Tokens.ContainsKey(otherInstance.Id));
+            Assert.True(_hz.Tokens.ContainsKey(lookalike.Id));
+        }
+        void Age() { foreach (var t in Ours) t.Created = DateTimeOffset.UtcNow.AddHours(-1); }
+
+        // registration: two registrations, two tokens.
+        var (first, c) = Platform(Seed("registration", PerRegistration), dir, sharedKey: null);
+        var (_, key, id) = await RegisterAllAsync(c);
+        await RegisterAllAsync(c, "hz-two", "app2");
+        Assert.Equal(2, Ours.Count(t => t.Labels.GetValueOrDefault("aip-mode") == "registration"));
+        Remember();
+        first.Dispose();
+        Age();
+
+        // → pool: the registration tokens go, the pool is minted, the stored registration keys are forgotten.
+        var (second, c2) = Platform(Seed("pool", ", \"poolSize\": \"2\""), dir, sharedKey: null);
+        Assert.Equal(HttpStatusCode.OK, (await Post(c2, key, "/openai/v1/chat/completions", Chat("chat"))).Status);
+        Assert.Equal(["pool", "pool"], Ours.Where(t => t.Labels.ContainsKey("aip-mode")).Select(t => t.Labels["aip-mode"]));
+        Assert.Null(second.Services.GetRequiredService<PlatformStore>().Doc.Credentials.Single(x => x.Id == id).Native!["hetzner"].Secret);
+        Untouched();
+        Remember();
+        second.Dispose();
+        Age();
+
+        // → shared, with the API token still configured: the pool goes too, nothing is minted.
+        var (third, c3) = Platform(Seed("shared"), dir);
+        await third.Services.GetRequiredService<NativeKeys>().SyncAsync(Ct);
+        Assert.DoesNotContain(Ours, t => t.Labels.ContainsKey("aip-mode"));
+        Assert.Equal(HttpStatusCode.OK, (await Post(c3, key, "/openai/v1/chat/completions", Chat("chat"))).Status);
+        Assert.Equal(Shared, PresentedUpstream);
+        Assert.Null(third.Services.GetRequiredService<PlatformStore>().Doc.NativePools?.GetValueOrDefault("hetzner"));
+        Untouched();
+        Assert.DoesNotContain(_hz.AdminCalls, call => call.StartsWith("DELETE") && (call.EndsWith($"/{_foreign.Id}") || call.EndsWith("/1") || call.EndsWith($"/{otherInstance.Id}") || call.EndsWith($"/{lookalike.Id}")));
+        AssertNoKeyLeaked();
+    }
+
+    [Fact]
+    public async Task Lowering_poolSize_retires_the_surplus()
+    {
+        var dir = NewDataDir();
+        var (first, c) = Platform(Seed("pool", ", \"poolSize\": \"3\""), dir, sharedKey: null);
+        var (_, key, _) = await RegisterAllAsync(c);
+        Assert.Equal(HttpStatusCode.OK, (await Post(c, key, "/openai/v1/chat/completions", Chat("chat"))).Status);
+        Assert.Equal(3, Ours.Count());
+        first.Dispose();
+        var (second, c2) = Platform(Seed("pool", ", \"poolSize\": \"1\""), dir, sharedKey: null);
+        var native = second.Services.GetRequiredService<NativeKeys>();
+        await native.SyncAsync(Ct);   // retire two (grace 0)
+        await native.SyncAsync(Ct);   // delete them
+        var left = Assert.Single(Ours);
+        Assert.Equal(HttpStatusCode.OK, (await Post(c2, key, "/openai/v1/chat/completions", Chat("chat"))).Status);
+        Assert.Equal(left.Key, PresentedUpstream);
+    }
+
+    [Fact]
+    public async Task Revoke_does_not_delete_a_token_whose_labels_are_no_longer_this_platforms()
+    {
+        var (_, c) = Platform(Seed("registration", PerRegistration), sharedKey: null);
+        var (token, _, id) = await RegisterAllAsync(c);
+        var mine = Assert.Single(Ours);
+        mine.Labels["aip-registration"] = "someone.else.dev";   // relabelled in the Console
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(c, HttpMethod.Delete, $"/api/v1/projects/hz/apps/app/stages/dev/credentials/{id}", token)).Status);
+        Assert.True(_hz.Tokens.ContainsKey(mine.Id));
+    }
+
+    [Fact]
+    public async Task An_error_body_names_the_callers_model_not_hetzners()
+    {
+        foreach (var plane in new[] { "", "\"dataPlane\": \"passthrough\"," })
+        {
+            var (_, c) = Platform(Seed("shared").Replace("\"apiKeyVariable\": \"HETZNER_KEY\",", "\"apiKeyVariable\": \"HETZNER_KEY\", " + plane), apiToken: false);
+            var (_, key, _) = await RegisterAllAsync(c, project: plane.Length == 0 ? "hz-full" : "hz-pass");
+            var bad = await Post(c, key, "/openai/v1/chat/completions", Chat("chat-eu", "[[fake:400]]"));
+            Assert.Equal(HttpStatusCode.BadRequest, bad.Status);
+            var text = bad.Body!.ToJsonString();
+            Assert.Contains("chat-eu", text);
+            Assert.DoesNotContain("GLM", text, StringComparison.OrdinalIgnoreCase);
+        }
+        AssertNoKeyLeaked();
+    }
+
+    [Fact]
+    public void A_label_key_hetzner_would_refuse_stops_the_platform_at_start()
+    {
+        var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
+        {
+            b.UseSetting("AIP_EMULATOR_JSON", Seed("pool").Replace("purpose=aipp-test", "cost center=x"));
+            b.UseSetting("AIP_DATA_DIR", NewDataDir());
+            b.UseSetting("HETZNER_API_TOKEN", FakeHetznerState.AdminToken);
+            b.ConfigureLogging(l => l.ClearProviders());
+        });
+        _platforms.Add(factory);
+        Assert.Contains("label key 'cost center'", Assert.ThrowsAny<Exception>(() => factory.CreateClient()).ToString());
     }
 
     // =========================================================================================

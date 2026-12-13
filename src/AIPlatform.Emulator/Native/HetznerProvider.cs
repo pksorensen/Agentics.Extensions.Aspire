@@ -39,15 +39,29 @@ namespace AIPlatform.Emulator.Native;
 /// <para>
 /// <b>Ownership.</b> Every token this provider mints carries the labels <c>aip-platform</c> (this platform instance),
 /// <c>aip-upstream</c> and <c>aip-mode</c>, plus <c>settings.labels</c>. Reconcile lists by those labels, adopts
-/// the tokens whose key it still holds, deletes its own tokens whose key it lost, and never reads, changes or
-/// deletes a token without all of its labels (an operator's own token in the same project stays untouched).
+/// the tokens the current mode uses and whose key it still holds, and deletes the rest of its own: a token whose key
+/// it lost, a registration token no credential refers to, a pool member beyond <c>poolSize</c>, and every token left
+/// from another key mode (the toggle was flipped; also in <c>shared</c> mode when an API token is configured). It
+/// never changes or deletes a token without all of its labels (an operator's own token in the same project stays
+/// untouched), and a revoke or suspend reads the token back before deleting it.
+/// </para>
+/// <para>
+/// <b>One instance label per platform.</b> <c>aip-platform</c> defaults to a value derived from the platform's data
+/// directory. Two platforms that share it (an explicit <c>instance</c> set twice, or a data directory copied to a twin)
+/// treat each other's tokens as their own and delete them. A platform whose data directory was lost gets a new label
+/// and cannot see its old tokens: remove those in the Hetzner Console, or list them with the label selector
+/// <c>aip-upstream=&lt;upstream id&gt;</c> and delete those whose <c>aip-platform</c> no running platform uses.
 /// </para>
 /// <para>
 /// <b>Wire facts</b> (measured 2026-12-13): the Messages API reads <c>Authorization: Bearer</c> only, never
-/// <c>x-api-key</c>; an unknown model answers 401 (the platform's model gate answers <c>403 model_not_allowed</c>
-/// before the upstream is asked, and a 401 that still arrives is a 502, never <c>invalid_credential</c>); a used-up
-/// cost cap is expected to answer 429 "token limit exceeded" (wording not yet captured live) (→ <c>429 token_limit_exceeded</c>, <c>tokensPerMonth</c>), a rate
-/// limit 429 (→ a native 429). Usage per token is month-to-date per model (<c>GET /inference_tokens/{id}/models</c>):
+/// <c>x-api-key</c>. Both an unknown model and an unknown key answer 401, told apart by the body: a model the key may
+/// not use gets <c>inference error: Unauthorized - unauthorized</c> (text/plain), a key that does not exist (never
+/// minted, or deleted) gets <c>unauthorized</c>. The platform's model gate answers <c>403 model_not_allowed</c>
+/// before the upstream is asked for a model it does not grant; a catalogue entry Hetzner does not serve is a 502,
+/// never <c>invalid_credential</c>, and costs no Hetzner API call. A used-up cost cap is expected to answer 429
+/// naming the limit (wording NOT yet captured live); a pool parks a token for the month only after Hetzner's own
+/// numbers confirm the cap is spent (<c>usage.net ≥ cost_cap.net</c>), and reconcile unparks it when they no longer
+/// do. Any other 429 is a rate limit (→ a 429 with the upstream's <c>Retry-After</c>). Usage per token is month-to-date per model (<c>GET /inference_tokens/{id}/models</c>):
 /// it is read for reconciliation reports only; in the full data plane the platform's own metering is authoritative.
 /// </para>
 /// <para>Config:</para>
@@ -78,6 +92,8 @@ public sealed class HetznerProvider : INativeKeyProvider, INativeKeyAdmin
     private static readonly string[] UpstreamHeaders = ["x-llm-d-"];
 
     private static readonly NativeCapabilities SharedCaps = new(BearerOnly: true, UpstreamOnlyHeaderPrefixes: UpstreamHeaders);
+    /// <summary>Shared mode with an API token: nothing is minted, but reconcile deletes tokens left from another mode.</summary>
+    private static readonly NativeCapabilities SharedCleanupCaps = SharedCaps with { Maintained = true };
     private static readonly NativeCapabilities PoolCaps = SharedCaps with { ProviderPicksKey = true, Maintained = true };
     private static readonly NativeCapabilities RegistrationCaps = SharedCaps with
     {
@@ -92,7 +108,17 @@ public sealed class HetznerProvider : INativeKeyProvider, INativeKeyAdmin
     private readonly ConcurrentDictionary<string, (string Id, string Secret)> _registrations = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTimeOffset> _rateLimited = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTimeOffset> _reconciled = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _maintainFailed = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _confirmed = new(StringComparer.Ordinal);
     private int _next;
+
+    /// <summary>How long after a maintenance pass that failed (the Hetzner API down or refusing, or a pool it could
+    /// not top up) the next one waits, whoever asks. Without it an empty pool asks the Hetzner API on every data-plane
+    /// request, and that API allows 3600 requests an hour per project, shared with the operator's own tooling.</summary>
+    internal static TimeSpan MaintainBackoff { get; set; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>How long a token the Hetzner API confirmed to exist is not looked up again after a 401.</summary>
+    internal static TimeSpan ConfirmedFor { get; set; } = TimeSpan.FromSeconds(60);
 
     public HetznerProvider(IHttpClientFactory http, EmulatorConfig config, PlatformStore store, ILogger<HetznerProvider> log)
     {
@@ -110,14 +136,14 @@ public sealed class HetznerProvider : INativeKeyProvider, INativeKeyAdmin
     {
         KeyMode.Pool => PoolCaps,
         KeyMode.Registration => RegistrationCaps,
-        _ => SharedCaps,
+        _ => _settings.TryGetValue(upstream.Id, out var s) && s.HasAdmin ? SharedCleanupCaps : SharedCaps,
     };
 
     public KeyMode ModeOf(UpstreamConfig upstream) => _settings.TryGetValue(upstream.Id, out var s) ? s.Mode : KeyMode.Shared;
 
     /// <summary>The settings of one upstream, read and checked once at start.</summary>
     internal sealed record Settings(KeyMode Mode, int PoolSize, TimeSpan Rotate, TimeSpan Grace, decimal CostCap, decimal? EurPerMillionTokens,
-        IReadOnlyDictionary<string, string> Labels, string Instance, TimeSpan Reconcile, string TokenType, string AdminUrl)
+        IReadOnlyDictionary<string, string> Labels, string Instance, TimeSpan Reconcile, string TokenType, string AdminUrl, bool HasAdmin)
     {
         public static Settings Read(UpstreamConfig upstream, PlatformStore store)
         {
@@ -157,14 +183,17 @@ public sealed class HetznerProvider : INativeKeyProvider, INativeKeyAdmin
             {
                 var eq = pair.IndexOf('=');
                 if (eq <= 0) throw new InvalidOperationException($"Upstream '{upstream.Id}': native.settings.labels entry '{pair}' is not key=value.");
-                labels[pair[..eq].Trim()] = LabelValue(pair[(eq + 1)..]);
+                var key = pair[..eq].Trim();
+                if (!IsLabelKey(key) || key.StartsWith("aip-", StringComparison.Ordinal))
+                    throw new InvalidOperationException($"Upstream '{upstream.Id}': label key '{key}' is not allowed: {LabelKeyRule}");
+                labels[key] = LabelValue(pair[(eq + 1)..]);
             }
             var instance = Get("instance") is { } i ? LabelValue(i)
                 : "aip-" + Convert.ToHexStringLower(HMACSHA256.HashData(store.UpstreamSecret, Encoding.UTF8.GetBytes("hetzner-instance")))[..10];
             var cap = Money("costCap") ?? 10.00m;
             return new Settings(mode, Int("poolSize", 2, 1), TimeSpan.FromMinutes(Int("rotateMinutes", 0, 0)), TimeSpan.FromSeconds(Int("graceSeconds", 60, 0)),
                 ClampCap(cap), Money("eurPerMillionTokens"), labels, instance, TimeSpan.FromSeconds(Int("reconcileSeconds", 300, 0)),
-                Get("tokenType") ?? "usgb", (native.AdminUrl ?? DefaultAdminUrl).TrimEnd('/'));
+                Get("tokenType") ?? "usgb", (native.AdminUrl ?? DefaultAdminUrl).TrimEnd('/'), !string.IsNullOrEmpty(native.AdminKey));
         }
     }
 
@@ -192,7 +221,7 @@ public sealed class HetznerProvider : INativeKeyProvider, INativeKeyAdmin
                 // 1.00, so the token goes; resume mints a new one. The platform refuses the registration itself anyway.
                 if (current is { } gone)
                 {
-                    await DeleteAsync(upstream, gone.Id, ct);
+                    await DeleteOursAsync(upstream, gone.Id, registration, ct);
                     _log.LogInformation("Hetzner {Upstream}: deleted token {Id} of suspended {Registration}", upstream.Id, gone.Id, registration);
                 }
                 _registrations.TryRemove(slot, out _);
@@ -246,6 +275,26 @@ public sealed class HetznerProvider : INativeKeyProvider, INativeKeyAdmin
         return s.CostCap;
     }
 
+    /// <summary>A registration token was refused with a 401 that does not read as an unknown model. When the token
+    /// still exists the key is fine and a re-mint cannot help: no repair, no second request. Looked up at most once
+    /// per <see cref="ConfirmedFor"/>, so a bad catalogue entry cannot spend the Hetzner API's hourly budget.</summary>
+    public async Task<bool> ShouldRepairAsync(UpstreamConfig upstream, string? keyId, CancellationToken ct)
+    {
+        if (ModeOf(upstream) != KeyMode.Registration || string.IsNullOrEmpty(keyId)) return true;
+        var now = DateTimeOffset.UtcNow;
+        if (_confirmed.TryGetValue(keyId, out var at) && now - at < ConfirmedFor) return false;
+        JsonObject? token;
+        try { token = await GetAsync(upstream, keyId, ct); }
+        catch (HttpRequestException e)
+        {
+            _log.LogWarning("Hetzner {Upstream}: could not read token {Id} after a 401: {Message}", upstream.Id, keyId, e.Message);
+            return false;
+        }
+        if (token is null || !Ours(upstream, token, "registration")) return true;
+        _confirmed[keyId] = now;
+        return false;
+    }
+
     public Task SuspendAsync(NativeKeyRef key, CancellationToken ct) => throw new NotSupportedException("Hetzner cannot pause a token; the platform re-scopes with Blocked instead.");
     public Task ResumeAsync(NativeKeyRef key, CancellationToken ct) => throw new NotSupportedException("Hetzner cannot pause a token; the platform re-scopes instead.");
 
@@ -268,7 +317,7 @@ public sealed class HetznerProvider : INativeKeyProvider, INativeKeyAdmin
                 shared = _store.Doc.Credentials.Any(c => c.Id != key.CredentialId && c.RegistrationKey == registration && c.IsLive(now)
                     && c.Native?.GetValueOrDefault(upstream.Id) is { Removed: false } s && s.KeyId == key.KeyId);
             if (shared) return;
-            await DeleteAsync(upstream, key.KeyId, ct);
+            await DeleteOursAsync(upstream, key.KeyId, registration, ct);
             _registrations.TryRemove(slot, out _);
             _log.LogInformation("Hetzner {Upstream}: deleted token {Id}; {Registration} has no live credential left", upstream.Id, key.KeyId, registration);
         }
@@ -316,17 +365,41 @@ public sealed class HetznerProvider : INativeKeyProvider, INativeKeyAdmin
         if (record is null) return false;
         switch (refusal.Kind)
         {
+            case UpstreamRefusalKind.ModelNotServed:
+                return false;   // the key is fine; another key would get the same answer
             case UpstreamRefusalKind.CostCap:
-                lock (_store.Gate) { record.CappedUntil = now.AddSeconds(UpstreamExchange.SecondsToMonthEnd(now)); _store.Save(); }
-                _log.LogWarning("Hetzner {Upstream}: pool token {Id} reached its cost cap; skipped until the month ends", upstream.Id, record.Id);
+                if (record.CappedUntil is { } parked && parked > now) break;
+                // The cap's wording is not captured live: a token is parked for the month only when Hetzner's own
+                // numbers say its cap is spent; otherwise the 429 was a rate limit. Reconcile unparks it if that changes.
+                JsonObject? capped = null;
+                try { capped = await GetAsync(upstream, record.Id, ct); }
+                catch (HttpRequestException e) { _log.LogWarning("Hetzner {Upstream}: could not read pool token {Id}: {Message}", upstream.Id, record.Id, e.Message); }
+                if (capped is not null && UsedUp(capped))
+                {
+                    lock (_store.Gate) { record.CappedUntil = now.AddSeconds(UpstreamExchange.SecondsToMonthEnd(now)); _store.Save(); }
+                    _log.LogWarning("Hetzner {Upstream}: pool token {Id} reached its cost cap; skipped until the month ends or the cap is raised", upstream.Id, record.Id);
+                }
+                else
+                {
+                    _rateLimited[record.Id] = now.AddSeconds(refusal.RetryAfterSeconds ?? 60);
+                    _log.LogInformation("Hetzner {Upstream}: pool token {Id} got a 429 naming a limit, but its cost cap is not spent; skipped as a rate limit", upstream.Id, record.Id);
+                }
                 break;
             case UpstreamRefusalKind.RateLimit:
                 _rateLimited[record.Id] = now.AddSeconds(refusal.RetryAfterSeconds ?? 60);
                 break;
             case UpstreamRefusalKind.KeyRejected:
-                // Hetzner also answers 401 for a model it does not know: only a token that is really gone is replaced.
-                var token = await GetAsync(upstream, record.Id, ct);
-                if (token is not null) return false;
+                // A 401 that does not read as an unknown model: only a token that is really gone is replaced, and a
+                // token just confirmed to exist is not looked up again (each lookup spends the Hetzner API's budget).
+                if (_confirmed.TryGetValue(record.Id, out var seen) && now - seen < ConfirmedFor) return false;
+                JsonObject? token;
+                try { token = await GetAsync(upstream, record.Id, ct); }
+                catch (HttpRequestException e)
+                {
+                    _log.LogWarning("Hetzner {Upstream}: could not read pool token {Id} after a 401: {Message}", upstream.Id, record.Id, e.Message);
+                    return false;
+                }
+                if (token is not null) { _confirmed[record.Id] = now; return false; }
                 _log.LogWarning("Hetzner {Upstream}: pool token {Id} was deleted outside the platform; replacing it", upstream.Id, record.Id);
                 lock (_store.Gate) { Pool(upstream).Remove(record); _store.Save(); }
                 await MaintainAsync(upstream, ct);
@@ -344,30 +417,61 @@ public sealed class HetznerProvider : INativeKeyProvider, INativeKeyAdmin
     public async Task MaintainAsync(UpstreamConfig upstream, CancellationToken ct)
     {
         var mode = ModeOf(upstream);
-        if (mode == KeyMode.Shared) return;
+        var s = S(upstream);
+        if (mode == KeyMode.Shared && !s.HasAdmin) return;
         var gate = _locks.GetOrAdd(upstream.Id + "\n#maintain", _ => new SemaphoreSlim(1, 1));
+        // A request with an empty pool waits for a pass in flight (at start: the first mint), then picks again.
         await gate.WaitAsync(ct);
         try
         {
             var now = DateTimeOffset.UtcNow;
-            var s = S(upstream);
-            var due = !_reconciled.TryGetValue(upstream.Id, out var last) || now - last >= s.Reconcile;
-            if (mode == KeyMode.Registration)
+            // A pass that failed a moment ago is not repeated for every request that finds the pool empty.
+            if (_maintainFailed.TryGetValue(upstream.Id, out var failed) && now - failed < MaintainBackoff) return;
+            var healthy = false;
+            try
             {
-                if (due) await ReconcileRegistrationsAsync(upstream, ct);
-                return;
+                var due = !_reconciled.TryGetValue(upstream.Id, out var last) || now - last >= s.Reconcile;
+                if (due) await ReconcileAsync(upstream, mode, ct);
+                if (mode != KeyMode.Pool)
+                {
+                    healthy = true;
+                    return;
+                }
+                await RetireAsync(upstream, now, ct);
+                TrimSurplus(upstream, now);
+                if (s.Rotate > TimeSpan.Zero)
+                {
+                    PooledKeyRecord? oldest;
+                    lock (_store.Gate) oldest = Pool(upstream).Where(k => k.RetireAt is null).OrderBy(k => k.CreatedAt).FirstOrDefault();
+                    if (oldest is not null && now - oldest.CreatedAt >= s.Rotate) await RotateOneAsync(upstream, oldest, ct);
+                }
+                healthy = await TopUpAsync(upstream, ct);
             }
-            if (due) await ReconcilePoolAsync(upstream, ct);
-            await RetireAsync(upstream, now, ct);
-            if (s.Rotate > TimeSpan.Zero)
+            finally
             {
-                PooledKeyRecord? oldest;
-                lock (_store.Gate) oldest = Pool(upstream).Where(k => k.RetireAt is null).OrderBy(k => k.CreatedAt).FirstOrDefault();
-                if (oldest is not null && now - oldest.CreatedAt >= s.Rotate) await RotateOneAsync(upstream, oldest, ct);
+                if (healthy) _maintainFailed.TryRemove(upstream.Id, out _);
+                else _maintainFailed[upstream.Id] = DateTimeOffset.UtcNow;
             }
-            await TopUpAsync(upstream, ct);
         }
         finally { gate.Release(); }
+    }
+
+    /// <summary>Members beyond <c>poolSize</c> (the size was lowered, or a crash fell between a rotation's mint and
+    /// the old token's retirement) are retired, oldest first, with the usual grace.</summary>
+    private void TrimSurplus(UpstreamConfig upstream, DateTimeOffset now)
+    {
+        var s = S(upstream);
+        List<string> trimmed;
+        lock (_store.Gate)
+        {
+            var live = Pool(upstream).Where(k => k.RetireAt is null).OrderBy(k => k.CreatedAt).ToList();
+            var surplus = live.Take(Math.Max(0, live.Count - s.PoolSize)).ToList();
+            if (surplus.Count == 0) return;
+            foreach (var k in surplus) k.RetireAt = now + s.Grace;
+            _store.Save();
+            trimmed = surplus.Select(k => k.Id).ToList();
+        }
+        _log.LogInformation("Hetzner {Upstream}: {Count} pool token(s) beyond poolSize {Size} retired: {Ids}", upstream.Id, trimmed.Count, s.PoolSize, string.Join(", ", trimmed));
     }
 
     /// <summary>Rotates every member of the pool now, one at a time: mint the new token, switch to it, retire the
@@ -419,14 +523,15 @@ public sealed class HetznerProvider : INativeKeyProvider, INativeKeyAdmin
         }
     }
 
-    private async Task TopUpAsync(UpstreamConfig upstream, CancellationToken ct)
+    /// <summary>Mints until the pool has <c>poolSize</c> members. False when a mint was refused.</summary>
+    private async Task<bool> TopUpAsync(UpstreamConfig upstream, CancellationToken ct)
     {
         while (true)
         {
             int members;
             lock (_store.Gate) members = Pool(upstream).Count(k => k.RetireAt is null);
-            if (members >= S(upstream).PoolSize) return;
-            if (await MintPoolTokenAsync(upstream, ct) is null) return;
+            if (members >= S(upstream).PoolSize) return true;
+            if (await MintPoolTokenAsync(upstream, ct) is null) return false;
         }
     }
 
@@ -448,54 +553,91 @@ public sealed class HetznerProvider : INativeKeyProvider, INativeKeyAdmin
         }
     }
 
-    /// <summary>Lists this platform's pool tokens: adopts those whose key is in the platform's state, deletes its own
-    /// whose key was lost (it can never be read again), forgets state entries Hetzner no longer has.</summary>
-    private async Task ReconcilePoolAsync(UpstreamConfig upstream, CancellationToken ct)
+    /// <summary>
+    /// Lists every token this platform instance minted for the upstream, in any mode, and keeps only what the current
+    /// mode uses: pool members whose key it holds (pool), registration tokens a credential refers to (registration).
+    /// The rest of its own goes: a pool token whose key it lost, a registration token no credential refers to (a crash
+    /// between a mint and the save), and every token left from another mode, so flipping the toggle never strands
+    /// tokens that count against the account's limit. A token younger than two minutes is left for the next pass (its
+    /// mint may still be on its way), except a lost pool key in pool mode: pool mints run under the same gate. Also
+    /// forgets state Hetzner no longer has or the current mode does not use, and unparks a pool token whose cost cap
+    /// is not spent any more (raised in the Console, or a 429 that was not the cap).
+    /// </summary>
+    private async Task ReconcileAsync(UpstreamConfig upstream, KeyMode mode, CancellationToken ct)
     {
         var listed = await ListOursAsync(upstream, ct);
-        var upstreamIds = new HashSet<string>(StringComparer.Ordinal);
+        var referenced = new HashSet<string>(StringComparer.Ordinal);
+        if (mode == KeyMode.Registration)
+        {
+            lock (_store.Gate)
+                referenced.UnionWith(_store.Doc.Credentials.Select(c => c.Native?.GetValueOrDefault(upstream.Id))
+                    .Where(st => st is { Removed: false, KeyId.Length: > 0 }).Select(st => st!.KeyId));
+            foreach (var (_, value) in _registrations) referenced.Add(value.Id);
+        }
+        var current = ModeName(mode);
+        var now = DateTimeOffset.UtcNow;
+        var atUpstream = new HashSet<string>(StringComparer.Ordinal);
+        var spent = new HashSet<string>(StringComparer.Ordinal);
         foreach (var token in listed)
         {
-            if (!Ours(upstream, token, "pool")) continue;
+            if (!Ours(upstream, token, null)) continue;
             var id = IdOf(token);
-            upstreamIds.Add(id);
-            bool known;
-            lock (_store.Gate) known = Pool(upstream).Any(k => k.Id == id && k.Secret.Length > 0);
-            if (known) continue;
+            var tokenMode = (string?)token["labels"]?["aip-mode"];
+            if (mode == KeyMode.Pool && tokenMode == "pool")
+            {
+                atUpstream.Add(id);
+                bool known;
+                lock (_store.Gate) known = Pool(upstream).Any(k => k.Id == id && k.Secret.Length > 0);
+                if (known)
+                {
+                    if (UsedUp(token)) spent.Add(id);
+                    continue;
+                }
+                await DeleteAsync(upstream, id, ct);
+                _log.LogInformation("Hetzner {Upstream}: deleted pool token {Id}, whose key this platform no longer holds", upstream.Id, id);
+                continue;
+            }
+            if (tokenMode == current && referenced.Contains(id)) continue;
+            if (DateTimeOffset.TryParse((string?)token["created"], CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var created) && now - created < TimeSpan.FromMinutes(2)) continue;
             await DeleteAsync(upstream, id, ct);
-            _log.LogInformation("Hetzner {Upstream}: deleted pool token {Id}, whose key this platform no longer holds", upstream.Id, id);
+            _confirmed.TryRemove(id, out _);
+            if (tokenMode == current)
+                _log.LogInformation("Hetzner {Upstream}: deleted registration token {Id}, which no credential refers to", upstream.Id, id);
+            else
+                _log.LogInformation("Hetzner {Upstream}: deleted {Mode} token {Id}, left from an earlier key mode (now {Current})", upstream.Id, tokenMode, id, current);
         }
         lock (_store.Gate)
         {
-            var lost = Pool(upstream).RemoveAll(k => !upstreamIds.Contains(k.Id));
-            if (lost > 0) _log.LogInformation("Hetzner {Upstream}: {Count} pool token(s) were deleted outside the platform", upstream.Id, lost);
+            if (mode == KeyMode.Pool)
+            {
+                var lost = Pool(upstream).RemoveAll(k => !atUpstream.Contains(k.Id));
+                if (lost > 0) _log.LogInformation("Hetzner {Upstream}: {Count} pool token(s) were deleted outside the platform", upstream.Id, lost);
+                foreach (var k in Pool(upstream))
+                    if (k.CappedUntil is not null && !spent.Contains(k.Id))
+                    {
+                        k.CappedUntil = null;
+                        _log.LogInformation("Hetzner {Upstream}: pool token {Id} is under its cost cap again and is used again", upstream.Id, k.Id);
+                    }
+            }
+            else if (_store.Doc.NativePools?.Remove(upstream.Id) == true)
+                _log.LogInformation("Hetzner {Upstream}: forgot the pool of an earlier key mode", upstream.Id);
+            if (mode != KeyMode.Registration)
+                foreach (var c in _store.Doc.Credentials)
+                    if (c.Native?.GetValueOrDefault(upstream.Id) is { } st && (st.Secret is not null || !st.Removed))
+                    {
+                        st.Secret = null;   // a registration token of an earlier mode: deleted above, its key is not kept
+                        st.Removed = true;
+                    }
             _store.Save();
         }
         _reconciled[upstream.Id] = DateTimeOffset.UtcNow;
     }
 
-    /// <summary>Deletes this platform's registration tokens that no credential refers to any more (a crash between
-    /// a mint and the save). A token younger than two minutes is left alone: its mint may still be on its way.</summary>
-    private async Task ReconcileRegistrationsAsync(UpstreamConfig upstream, CancellationToken ct)
-    {
-        var listed = await ListOursAsync(upstream, ct);
-        HashSet<string> referenced;
-        lock (_store.Gate)
-            referenced = _store.Doc.Credentials.Select(c => c.Native?.GetValueOrDefault(upstream.Id)).Where(s => s is { Removed: false, KeyId.Length: > 0 })
-                .Select(s => s!.KeyId).ToHashSet(StringComparer.Ordinal);
-        foreach (var (_, value) in _registrations) referenced.Add(value.Id);
-        var now = DateTimeOffset.UtcNow;
-        foreach (var token in listed)
-        {
-            if (!Ours(upstream, token, "registration")) continue;
-            var id = IdOf(token);
-            if (referenced.Contains(id)) continue;
-            if (DateTimeOffset.TryParse((string?)token["created"], CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var created) && now - created < TimeSpan.FromMinutes(2)) continue;
-            await DeleteAsync(upstream, id, ct);
-            _log.LogInformation("Hetzner {Upstream}: deleted registration token {Id}, which no credential refers to", upstream.Id, id);
-        }
-        _reconciled[upstream.Id] = DateTimeOffset.UtcNow;
-    }
+    private static string ModeName(KeyMode mode) => mode switch { KeyMode.Pool => "pool", KeyMode.Registration => "registration", _ => "shared" };
+
+    /// <summary>Hetzner's own numbers say the token's monthly cap is spent.</summary>
+    private static bool UsedUp(JsonObject token) =>
+        CapOf(token) is { } cap && Dec((string?)token["usage"]?["net"]) >= cap;
 
     // =============================================================================================
     // errors and reports
@@ -503,12 +645,21 @@ public sealed class HetznerProvider : INativeKeyProvider, INativeKeyAdmin
 
     public UpstreamRefusal? Classify(UpstreamConfig upstream, int status, string body)
     {
+        if (status == 401)
+        {
+            // Measured 2026-12-13: a model the key may not use (unknown, retired, misspelt) answers
+            // "inference error: Unauthorized - unauthorized" (text/plain); a key Hetzner does not know (never minted,
+            // or deleted) answers "unauthorized". Anything else is left to the default: the key was rejected.
+            return body.TrimStart().StartsWith("inference error", StringComparison.OrdinalIgnoreCase)
+                ? new UpstreamRefusal(UpstreamRefusalKind.ModelNotServed) : null;
+        }
         if (status != 429) return null;
         var text = body.ToLowerInvariant();
         // A used-up cost cap is taken to read "token limit exceeded" or to name the cost cap. NOT yet captured live (a
-        // cap of 1.00 EUR was never spent in a test); if Hetzner words it otherwise it lands as a rate limit, which
-        // still answers 429 and skips the token for its Retry-After. A rate limit is anything else.
-        if (text.Contains("token limit") || text.Contains("cost cap") || text.Contains("cost_cap"))
+        // cap of 1.00 EUR was never spent in a test). A wrong guess either way is bounded: a pool parks a token only
+        // after GET /inference_tokens/{id} confirms usage ≥ cap, and a cap read as a rate limit still answers 429 and
+        // skips the token for its Retry-After. A rate limit is anything else.
+        if (text.Contains("token limit exceeded") || text.Contains("cost cap") || text.Contains("cost_cap"))
             return new UpstreamRefusal(UpstreamRefusalKind.CostCap);
         return new UpstreamRefusal(UpstreamRefusalKind.RateLimit);
     }
@@ -644,6 +795,21 @@ public sealed class HetznerProvider : INativeKeyProvider, INativeKeyAdmin
             _log.LogWarning("Hetzner {Upstream}: cost cap of token {Id} stays; {Cap} EUR was refused ({Status})", upstream.Id, id, Format(cap), (int)response.StatusCode);
     }
 
+    /// <summary>Deletes a registration token after reading it back: one that does not carry this platform's labels
+    /// for the registration is left alone (the class's promise: never delete a token without all of its labels).</summary>
+    private async Task DeleteOursAsync(UpstreamConfig upstream, string id, string registration, CancellationToken ct)
+    {
+        var token = await GetAsync(upstream, id, ct);
+        if (token is null) return;
+        if (!Ours(upstream, token, "registration") || (string?)token["labels"]?["aip-registration"] != LabelValue(registration.Replace('/', '.')))
+        {
+            _log.LogWarning("Hetzner {Upstream}: token {Id} does not carry this platform's labels for {Registration}; left alone", upstream.Id, id, registration);
+            return;
+        }
+        await DeleteAsync(upstream, id, ct);
+        _confirmed.TryRemove(id, out _);
+    }
+
     private async Task DeleteAsync(UpstreamConfig upstream, string id, CancellationToken ct)
     {
         using var response = await SendAsync(upstream, HttpMethod.Delete, $"/inference_tokens/{Uri.EscapeDataString(id)}", null, ct);
@@ -689,6 +855,22 @@ public sealed class HetznerProvider : INativeKeyProvider, INativeKeyAdmin
     public static decimal ClampCap(decimal eur) => Math.Clamp(Math.Round(eur, 2, MidpointRounding.AwayFromZero), MinCostCap, MaxCostCap);
 
     public static string Format(decimal eur) => eur.ToString("0.00", CultureInfo.InvariantCulture);
+
+    internal const string LabelKeyRule =
+        "a Hetzner label key is an optional DNS-subdomain prefix and '/', then a name of at most 63 characters of [A-Za-z0-9._-] that begins and ends alphanumeric; hetzner.cloud/ is reserved, aip-* is the platform's own.";
+
+    private static readonly System.Text.RegularExpressions.Regex LabelKeyName = new(@"^[A-Za-z0-9]([A-Za-z0-9._-]{0,61}[A-Za-z0-9])?$");
+    private static readonly System.Text.RegularExpressions.Regex DnsSubdomain = new(@"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$");
+
+    /// <summary>A key Hetzner accepts on a label (its API documentation, "Labels").</summary>
+    public static bool IsLabelKey(string key)
+    {
+        var slash = key.LastIndexOf('/');
+        if (slash < 0) return LabelKeyName.IsMatch(key);
+        var prefix = key[..slash];
+        return prefix.Length is > 0 and <= 253 && DnsSubdomain.IsMatch(prefix) && prefix != "hetzner.cloud"
+            && LabelKeyName.IsMatch(key[(slash + 1)..]);
+    }
 
     /// <summary>A Hetzner label value: at most 63 of <c>[a-z0-9._-]</c>, starting and ending alphanumeric.</summary>
     public static string LabelValue(string value)
