@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <!--
+    Stand-ins for two hosted model services an organisation may put behind an ai-platform/1 platform with ONE
+    platform key (architecture A): a hosted multi-provider gateway that speaks the OpenAI API and /v1/messages
+    (FakeVercel), and the Anthropic API itself, Messages-native (FakeAnthropic). They answer in each service's
+    documented response, error and header shapes, so a thin platform can be measured against what flows back.
+    Modelled on the public documentation; never checked against the live services. No network, no real model.
+      FAKE_VENDOR=vercel|anthropic ASPNETCORE_URLS=http://localhost:7754 FAKE_API_KEY=… FAKE_ADMIN_KEY=… dotnet run
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>AIPlatform.FakeVendors</RootNamespace>
+  </PropertyGroup>
+</Project>
