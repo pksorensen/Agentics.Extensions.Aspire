@@ -92,8 +92,8 @@ ai.WithOpenAI(openAiKey, o =>                       // null instead of openAiKey
 {
     o.AdminKey = openAiAdmin;
     o.UpstreamKeys = OpenAIUpstreamKeys.PerRegistration(usdPerMillionTokens: 2.00m);   // or .Shared, .Pool(2), …
-    o.Models(m => m.Add("chat-fast", "gpt-5-mini")
-                   .Add("chat-big", "gpt-5.1")
+    o.Models(m => m.Add("chat-fast", "gpt-6.1-terra")
+                   .Add("chat-big", "gpt-6.2-sol")
                    .Embeddings("embed", "text-embedding-3-small")
                    .Default("chat", "chat-fast"));
 });

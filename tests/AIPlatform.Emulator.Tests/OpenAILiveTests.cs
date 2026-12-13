@@ -43,9 +43,9 @@ public sealed class OpenAILiveTests
                               "graceSeconds": "0", "instance": "{{run}}", "projectName": "{{run}}" } } }
           ],
           "models": [
-            { "id": "chat-fast", "family": "gpt-5-mini", "kinds": ["chat"], "protocols": ["openai.chat", "openai.responses"], "geography": ["global"], "upstream": "openai", "deployment": "gpt-5-mini" },
+            { "id": "chat-fast", "family": "gpt-6.1-terra", "kinds": ["chat"], "protocols": ["openai.chat", "openai.responses"], "geography": ["global"], "upstream": "openai", "deployment": "gpt-6.1-terra" },
             { "id": "embed", "family": "text-embedding-3-small", "kinds": ["embedding"], "protocols": ["openai.embeddings"], "geography": ["global"], "upstream": "openai", "deployment": "text-embedding-3-small" },
-            { "id": "chat-nope", "family": "gpt-4.1-nano", "kinds": ["chat"], "protocols": ["openai.chat"], "geography": ["global"], "upstream": "openai", "deployment": "gpt-4.1-nano" }
+            { "id": "chat-gone", "family": "gpt-5-mini", "kinds": ["chat"], "protocols": ["openai.chat"], "geography": ["global"], "upstream": "openai", "deployment": "gpt-5-mini" }
           ],
           "tierDefaults": { "chat": "chat-fast" },
           "projectPolicy": { "dataBoundary": ["global"] }
@@ -54,7 +54,7 @@ public sealed class OpenAILiveTests
 
     private static readonly object Roles = new
     {
-        roles = new object[] { new { name = "chat" }, new { name = "chat-nope" }, new { name = "embed", kind = "embedding", protocols = new[] { "openai.embeddings" } } },
+        roles = new object[] { new { name = "chat" }, new { name = "chat-gone" }, new { name = "embed", kind = "embedding", protocols = new[] { "openai.embeddings" } } },
         dataBoundary = new[] { "global" },
     };
 
@@ -91,18 +91,41 @@ public sealed class OpenAILiveTests
         return value;
     }
 
-    /// <summary>Every step is tried for every project of this run, whatever failed before it; the asserts come last.</summary>
-    private static async Task CleanUpAsync(HttpClient admin, string run)
+    /// <summary>The projects the platform recorded as its own. OpenAI's project list lags seconds behind a create, so
+    /// the record, not the list, is what cleanup trusts.</summary>
+    private static IEnumerable<string> RecordedProjects(WebApplicationFactory<Program> factory)
+    {
+        var store = factory.Services.GetRequiredService<PlatformStore>();
+        lock (store.Gate)
+            return (store.Doc.NativeObjects?.GetValueOrDefault("openai") ?? []).Where(o => o.Kind == "project").Select(o => o.Id).ToList();
+    }
+
+    private static async Task<JsonNode?> ProjectAsync(HttpClient admin, string id)
+    {
+        using var response = await admin.GetAsync($"projects/{id}", Ct);
+        return response.IsSuccessStatusCode ? JsonNode.Parse(await response.Content.ReadAsStringAsync(Ct)) : null;
+    }
+
+    /// <summary>Every step is tried for every project of this run (recorded or listed, and only if its name is this
+    /// run's), whatever failed before it; the asserts come last.</summary>
+    private static async Task CleanUpAsync(HttpClient admin, string run, HashSet<string> recorded)
     {
         var errors = new List<string>();
         async Task Try(string what, Func<Task> step)
         {
             try { await step(); } catch (Exception e) { errors.Add($"{what}: {e.GetType().Name} {e.Message}"); }
         }
-        var projects = new List<string>();
-        await Try("list projects", async () => projects = await ProjectsAsync(admin, run));
+        var projects = new HashSet<string>(recorded);
+        await Try("list projects", async () => projects.UnionWith(await ProjectsAsync(admin, run)));
         foreach (var project in projects)
         {
+            var found = await ProjectAsync(admin, project);
+            if (found?["name"]?.GetValue<string>() is not { } name || !name.StartsWith(run, StringComparison.Ordinal))
+            {
+                errors.Add($"{project}: not this run's project, left alone");
+                continue;
+            }
+            if (found["status"]?.GetValue<string>() == "archived") continue;
             await Try("delete keys", async () =>
             {
                 var keys = JsonNode.Parse(await admin.GetStringAsync($"projects/{project}/api_keys?limit=100", Ct))!["data"]!.AsArray();
@@ -110,9 +133,15 @@ public sealed class OpenAILiveTests
             });
             await Try("delete accounts", async () =>
             {
-                foreach (var account in await AccountsAsync(admin, project)) await admin.DeleteAsync($"projects/{project}/service_accounts/{account["id"]!.GetValue<string>()}", Ct);
+                foreach (var account in await AccountsAsync(admin, project))
+                {
+                    using var deleted = await admin.DeleteAsync($"projects/{project}/service_accounts/{account["id"]!.GetValue<string>()}", Ct);
+                    Say($"cleanup: delete account {account["id"]} '{account["name"]}' ({account["role"]}): {(int)deleted.StatusCode}");
+                }
                 var left = await EventuallyAsync(() => AccountsAsync(admin, project), l => l.Count == 0);
-                if (left.Count > 0) errors.Add($"{left.Count} service accounts left in {project}");
+                if (left.Count > 0)
+                    Say($"cleanup: {left.Count} service accounts still listed in {project} after 30 s: "
+                        + string.Join(", ", left.Select(a => $"{a["id"]} '{a["name"]}' {a["role"]}")) + " (OpenAI's list may lag a delete)");
             });
             await Try("archive", async () =>
             {
@@ -122,8 +151,9 @@ public sealed class OpenAILiveTests
         }
         await Try("check", async () =>
         {
-            var left = await EventuallyAsync(() => ProjectsAsync(admin, run), l => l.Count == 0);
-            if (left.Count > 0) errors.Add($"projects still active: {string.Join(", ", left)}");
+            foreach (var project in projects)
+                if ((await ProjectAsync(admin, project))?["status"]?.GetValue<string>() is { } status && status != "archived")
+                    errors.Add($"{project} is still {status}");
         });
         Assert.True(errors.Count == 0, string.Join("\n", errors));
     }
@@ -154,7 +184,7 @@ public sealed class OpenAILiveTests
     private static Task<(HttpStatusCode Status, JsonNode? Body, HttpResponseMessage Response)> Post(HttpClient c, string key, string path, object body) =>
         SendAsync(c, HttpMethod.Post, path, null, body, r => r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key));
 
-    private static object Chat(string model = "chat") => new { model, max_completion_tokens = 64, reasoning_effort = "minimal", messages = new[] { new { role = "user", content = "Say hi." } } };
+    private static object Chat(string model = "chat") => new { model, max_completion_tokens = 256, messages = new[] { new { role = "user", content = "Say hi." } } };
 
     /// <summary>Asks until OpenAI answers 200 or 90 s have passed: a minted key may need a moment before it works.
     /// Returns the last answer and how long it took. A 429 quota refusal stops at once (billing, not propagation).</summary>
@@ -194,6 +224,7 @@ public sealed class OpenAILiveTests
         var seen = new List<string>();
         var keys = new List<string> { Environment.GetEnvironmentVariable(AdminVariable)! };
         var dataDir = NewDataDir();
+        var recorded = new HashSet<string>();
         Say($"run {run}");
         // Read only: the organisation's other active projects must be exactly the same afterwards.
         var before = (await ProjectsAsync(admin, "")).ToHashSet();
@@ -204,80 +235,100 @@ public sealed class OpenAILiveTests
             string key, id;
             using (factory)
             {
-                var token = await TokenAsync(c, Mikkel);
-                (_, key, id) = await RegisterAsync(c, token, "oa", "app", Roles);
-                keys.AddRange(MintedKeys(factory));
-                var project = Assert.Single(await ProjectsAsync(admin, run));
-                var permissions = await admin.GetAsync($"projects/{project}/model_permissions", Ct);
-                Say($"model_permissions after create: {(int)permissions.StatusCode} {await permissions.Content.ReadAsStringAsync(Ct)}");
-                var account = Assert.Single(await AccountsAsync(admin, project));
-                Assert.StartsWith($"aipp-{run}-openai-reg-", account["name"]!.GetValue<string>());
-                var listed = JsonNode.Parse(await admin.GetStringAsync($"projects/{project}/api_keys?limit=100", Ct))!["data"]!.AsArray().Single()!;
-                Say($"key: status {listed["status"]}, spend_limit {listed["spend_limit"]?.ToJsonString()}, owner.type {listed["owner"]?["type"]}");
-                // 1,000,000 tokens a month × 0.01 USD per million = 0.01 USD = 1 cent.
-                Assert.Equal(1, listed["spend_limit"]!["threshold_amount"]!.GetValue<long>());
+                try
+                {
+                    var token = await TokenAsync(c, Mikkel);
+                    (_, key, id) = await RegisterAsync(c, token, "oa", "app", Roles);
+                    keys.AddRange(MintedKeys(factory));
+                    recorded.UnionWith(RecordedProjects(factory));
+                    var project = Assert.Single(recorded);
+                    Assert.StartsWith(run, (await ProjectAsync(admin, project))!["name"]!.GetValue<string>());
+                    var permissions = await admin.GetAsync($"projects/{project}/model_permissions", Ct);
+                    Say($"model_permissions after create: {(int)permissions.StatusCode} {await permissions.Content.ReadAsStringAsync(Ct)}");
+                    var accounts = await EventuallyAsync(() => AccountsAsync(admin, project), l => l.Count >= 1);
+                Say($"accounts after register: {string.Join(", ", accounts.Select(a => $"{a["id"]} '{a["name"]}' {a["role"]}"))}");
+                var account = Assert.Single(accounts);
+                    Assert.StartsWith($"aipp-{run}-openai-reg-", account["name"]!.GetValue<string>());
+                    var listed = (await EventuallyAsync(async () => JsonNode.Parse(await admin.GetStringAsync($"projects/{project}/api_keys?limit=100", Ct))!["data"]!.AsArray().Select(k => k!).ToList(), l => l.Count >= 1)).Single();
+                    Say($"key: status {listed["status"]}, spend_limit {listed["spend_limit"]?.ToJsonString()}, owner.type {listed["owner"]?["type"]}");
+                    // 1,000,000 tokens a month × 0.01 USD per million = 0.01 USD = 1 cent.
+                    Assert.Equal(1, listed["spend_limit"]!["threshold_amount"]!.GetValue<long>());
 
-                var (chat, took, tries) = await UntilServedAsync(c, key, "/openai/v1/chat/completions", Chat());
-                Say($"mint → first 200 (chat): {took.TotalSeconds:0.0} s in {tries} tries; last {chat.Status}");
-                Assert.True(chat.Status == HttpStatusCode.OK, $"chat: {chat.Status} {chat.Body}");
-                Assert.Equal("chat", chat.Body!["model"]!.GetValue<string>());
-                Say($"usage: {chat.Body["usage"]?.ToJsonString()}");
-                var responses = await Post(c, key, "/openai/v1/responses", new { model = "chat", input = "Say hi.", max_output_tokens = 64, reasoning = new { effort = "minimal" } });
-                Assert.True(responses.Status == HttpStatusCode.OK, $"responses: {responses.Status} {responses.Body}");
-                var embeddings = await Post(c, key, "/openai/v1/embeddings", new { model = "embed", input = "Hej" });
-                Assert.True(embeddings.Status == HttpStatusCode.OK, $"embeddings: {embeddings.Status} {embeddings.Body}");
-                var old = await Post(c, key, "/openai/v1/chat/completions", new { model = "chat", max_tokens = 16, messages = new[] { new { role = "user", content = "Hej" } } });
-                Say($"max_tokens on gpt-5-mini: {old.Status} {old.Body?["error"]?["code"]}");
-                var nope = await Post(c, key, "/openai/v1/chat/completions", new { model = "chat-nope", max_tokens = 16, messages = new[] { new { role = "user", content = "Hej" } } });
-                Say($"gpt-4.1-nano (in the catalogue): {nope.Status} {nope.Body?["error"]?["code"]}");
+                    var (chat, took, tries) = await UntilServedAsync(c, key, "/openai/v1/chat/completions", Chat());
+                    Say($"mint → first 200 (chat): {took.TotalSeconds:0.0} s in {tries} tries; last {chat.Status}");
+                    Assert.True(chat.Status == HttpStatusCode.OK, $"chat: {chat.Status} {chat.Body}");
+                    Assert.Equal("chat", chat.Body!["model"]!.GetValue<string>());
+                    Say($"usage: {chat.Body["usage"]?.ToJsonString()}");
+                    var responses = await Post(c, key, "/openai/v1/responses", new { model = "chat", input = "Say hi.", max_output_tokens = 256 });
+                    Assert.True(responses.Status == HttpStatusCode.OK, $"responses: {responses.Status} {responses.Body}");
+                    var embeddings = await Post(c, key, "/openai/v1/embeddings", new { model = "embed", input = "Hej" });
+                    Assert.True(embeddings.Status == HttpStatusCode.OK, $"embeddings: {embeddings.Status} {embeddings.Body}");
+                    var old = await Post(c, key, "/openai/v1/chat/completions", new { model = "chat", max_tokens = 16, messages = new[] { new { role = "user", content = "Hej" } } });
+                    Say($"max_tokens on gpt-6.1-terra: {old.Status} {old.Body?["error"]?["code"]} {old.Body?["error"]?["message"]}");
+                    // gpt-5-mini was shut down on 2026-12-11: OpenAI answers 404 model_not_found, the platform a 502.
+                    var gone = await Post(c, key, "/openai/v1/chat/completions", new { model = "chat-gone", max_completion_tokens = 16, messages = new[] { new { role = "user", content = "Hej" } } });
+                    Say($"chat-gone (gpt-5-mini, retired): {gone.Status} {gone.Body?["error"]?["message"]}");
+                    Assert.Equal(HttpStatusCode.BadGateway, gone.Status);
 
-                // Suspend: OpenAI cannot disable a key, so the account goes; resume mints a new one.
-                var adminToken = await TokenAsync(c, Anders, "ai.develop ai.admin");
-                Assert.Equal(HttpStatusCode.OK, (await SendAsync(c, HttpMethod.Post, "/api/v1/projects/oa/apps/app/stages/dev/suspend", adminToken, new { reason = "live test" })).Status);
-                Assert.Empty(await EventuallyAsync(() => AccountsAsync(admin, project), l => l.Count == 0));
-                Assert.Equal(HttpStatusCode.OK, (await SendAsync(c, HttpMethod.Post, "/api/v1/projects/oa/apps/app/stages/dev/resume", adminToken, new { })).Status);
-                Assert.Single(await EventuallyAsync(() => AccountsAsync(admin, project), l => l.Count == 1));
-                keys.AddRange(MintedKeys(factory));
-                var (again, tookAgain, triesAgain) = await UntilServedAsync(c, key, "/openai/v1/chat/completions", Chat());
-                Say($"resume → first 200: {tookAgain.TotalSeconds:0.0} s in {triesAgain} tries; last {again.Status}");
-                Assert.Equal(HttpStatusCode.OK, again.Status);
+                    // Suspend: OpenAI cannot disable a key, so the account goes; resume mints a new one.
+                    var adminToken = await TokenAsync(c, Anders, "ai.develop ai.admin");
+                    Assert.Equal(HttpStatusCode.OK, (await SendAsync(c, HttpMethod.Post, "/api/v1/projects/oa/apps/app/stages/dev/suspend", adminToken, new { reason = "live test" })).Status);
+                    Assert.Empty(await EventuallyAsync(() => AccountsAsync(admin, project), l => l.Count == 0));
+                    Assert.Equal(HttpStatusCode.OK, (await SendAsync(c, HttpMethod.Post, "/api/v1/projects/oa/apps/app/stages/dev/resume", adminToken, new { })).Status);
+                    Assert.Single(await EventuallyAsync(() => AccountsAsync(admin, project), l => l.Count == 1));
+                    keys.AddRange(MintedKeys(factory));
+                    var (again, tookAgain, triesAgain) = await UntilServedAsync(c, key, "/openai/v1/chat/completions", Chat());
+                    Say($"resume → first 200: {tookAgain.TotalSeconds:0.0} s in {triesAgain} tries; last {again.Status}");
+                    Assert.Equal(HttpStatusCode.OK, again.Status);
 
-                var report = await SendAsync(c, HttpMethod.Get, "/api/v1/admin/upstreams/openai/native-usage", adminToken);
-                Say($"native-usage: {report.Status}; keys {report.Body?["keys"]?.AsArray().Count}");
-                Assert.Equal(HttpStatusCode.OK, report.Status);
+                    var report = await SendAsync(c, HttpMethod.Get, "/api/v1/admin/upstreams/openai/native-usage", adminToken);
+                    Say($"native-usage: {report.Status}; keys {report.Body?["keys"]?.AsArray().Count}");
+                    Assert.Equal(HttpStatusCode.OK, report.Status);
+                }
+                finally { recorded.UnionWith(RecordedProjects(factory)); }
             }
 
             // ---- the toggle flipped to pool, same data directory: the registration account goes, a pool key comes ----
             var (pooled, c2) = Platform(Seed("pool", run), dataDir, seen);
             using (pooled)
             {
-                var (chat, took, tries) = await UntilServedAsync(c2, key, "/openai/v1/chat/completions", Chat());
-                keys.AddRange(MintedKeys(pooled));
-                Say($"pool mint → first 200: {took.TotalSeconds:0.0} s in {tries} tries; last {chat.Status}");
-                Assert.Equal(HttpStatusCode.OK, chat.Status);
-                var project = Assert.Single(await ProjectsAsync(admin, run));
-                await Task.Delay(TimeSpan.FromSeconds(1), Ct);
-                var adminToken = await TokenAsync(c2, Anders, "ai.develop ai.admin");
-                var rotated = await SendAsync(c2, HttpMethod.Post, "/api/v1/admin/upstreams/openai/rotate", adminToken);
-                Assert.Equal(HttpStatusCode.OK, rotated.Status);
-                keys.AddRange(MintedKeys(pooled));
-                var (afterRotate, tookRotate, triesRotate) = await UntilServedAsync(c2, key, "/openai/v1/chat/completions", Chat());
-                Say($"rotate → first 200: {tookRotate.TotalSeconds:0.0} s in {triesRotate} tries; last {afterRotate.Status}");
-                Assert.Equal(HttpStatusCode.OK, afterRotate.Status);
-                Say($"accounts now: {string.Join(", ", (await AccountsAsync(admin, project)).Select(a => a["name"]!.GetValue<string>()))}");
+                try
+                {
+                    var (chat, took, tries) = await UntilServedAsync(c2, key, "/openai/v1/chat/completions", Chat());
+                    keys.AddRange(MintedKeys(pooled));
+                    recorded.UnionWith(RecordedProjects(pooled));
+                    Say($"pool mint → first 200: {took.TotalSeconds:0.0} s in {tries} tries; last {chat.Status}");
+                    Assert.Equal(HttpStatusCode.OK, chat.Status);
+                    var project = Assert.Single(recorded);   // the same project: the toggle does not make a new one
+                    await Task.Delay(TimeSpan.FromSeconds(1), Ct);
+                    var adminToken = await TokenAsync(c2, Anders, "ai.develop ai.admin");
+                    var rotated = await SendAsync(c2, HttpMethod.Post, "/api/v1/admin/upstreams/openai/rotate", adminToken);
+                    Assert.Equal(HttpStatusCode.OK, rotated.Status);
+                    keys.AddRange(MintedKeys(pooled));
+                    var (afterRotate, tookRotate, triesRotate) = await UntilServedAsync(c2, key, "/openai/v1/chat/completions", Chat());
+                    Say($"rotate → first 200: {tookRotate.TotalSeconds:0.0} s in {triesRotate} tries; last {afterRotate.Status}");
+                    Assert.Equal(HttpStatusCode.OK, afterRotate.Status);
+                    Say($"accounts now: {string.Join(", ", (await AccountsAsync(admin, project)).Select(a => a["name"]!.GetValue<string>()))}");
+                }
+                finally { recorded.UnionWith(RecordedProjects(pooled)); }
             }
             NoKey(seen, keys);
         }
+        catch (Exception e)
+        {
+            Say($"test failed before cleanup: {e.GetType().Name}: {e.Message}\n{e.StackTrace}");
+            throw;
+        }
         finally
         {
-            try { await CleanUpAsync(admin, run); }
+            try { await CleanUpAsync(admin, run, recorded); }
             finally
             {
                 // The data directory holds the minted keys: it goes whatever the cleanup did.
                 try { Directory.Delete(dataDir, recursive: true); } catch (DirectoryNotFoundException) { }
             }
         }
-        var after = (await ProjectsAsync(admin, "")).ToHashSet();
+        var after = await EventuallyAsync(async () => (await ProjectsAsync(admin, "")).ToHashSet(), a => before.SetEquals(a));
         Assert.True(before.SetEquals(after), $"active projects changed: -{string.Join(",", before.Except(after))} +{string.Join(",", after.Except(before))}");
     }
 }

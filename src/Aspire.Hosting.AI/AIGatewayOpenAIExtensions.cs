@@ -98,7 +98,7 @@ public sealed class OpenAIModelBuilder
     internal List<(string PlatformModel, string OpenAIModel, string Family, string[] Protocols)> Models { get; } = [];
     internal Dictionary<string, string> Defaults { get; } = new(StringComparer.Ordinal);
 
-    /// <summary>A chat model, e.g. <c>Add("chat-fast", "gpt-5-mini")</c>. Spoken as Chat Completions and Responses
+    /// <summary>A chat model, e.g. <c>Add("chat-fast", "gpt-6.1-terra")</c>. Spoken as Chat Completions and Responses
     /// unless <paramref name="protocols"/> says less. OpenAI has no Messages API. <paramref name="family"/> defaults
     /// to the OpenAI model id.</summary>
     public OpenAIModelBuilder Add(string platformModel, string openAIModel, string? family = null, string[]? protocols = null)
@@ -188,7 +188,7 @@ public sealed class OpenAIOptions
     [AspireExportIgnore(Reason = "C# only.")]
     public int? UsageIntervalSeconds { get; set; }
 
-    /// <summary>The models, e.g. <c>m => m.Add("chat-fast", "gpt-5-mini").Embeddings("embed", "text-embedding-3-small")</c>.</summary>
+    /// <summary>The models, e.g. <c>m => m.Add("chat-fast", "gpt-6.1-terra").Embeddings("embed", "text-embedding-3-small")</c>.</summary>
     public OpenAIOptions Models(Action<OpenAIModelBuilder> models)
     {
         ArgumentNullException.ThrowIfNull(models);
@@ -235,8 +235,8 @@ public sealed class OpenAIOptions
 /// {
 ///     o.AdminKey = openAiAdminKey;
 ///     o.UpstreamKeys = OpenAIUpstreamKeys.PerRegistration(usdPerMillionTokens: 2.00m);
-///     o.Models(m => m.Add("chat-fast", "gpt-5-mini")
-///                    .Add("chat-big", "gpt-5.1")
+///     o.Models(m => m.Add("chat-fast", "gpt-6.1-terra")
+///                    .Add("chat-big", "gpt-6.2-sol")
 ///                    .Embeddings("embed", "text-embedding-3-small"));
 /// });
 /// </code>
@@ -264,7 +264,7 @@ public static class AIGatewayOpenAIExtensions
         configure(options);
         var keys = options.UpstreamKeys ?? OpenAIUpstreamKeys.Shared;
         if (options.ModelBuilder.Models.Count == 0)
-            throw new DistributedApplicationException($"Upstream '{name}' offers no models: add them with o.Models(m => m.Add(\"chat-fast\", \"gpt-5-mini\")).");
+            throw new DistributedApplicationException($"Upstream '{name}' offers no models: add them with o.Models(m => m.Add(\"chat-fast\", \"gpt-6.1-terra\")).");
         if (keys.Mode == OpenAIKeyMode.Shared && apiKey is null)
             throw new DistributedApplicationException($"Upstream '{name}' uses one shared OpenAI key and needs it: WithOpenAI(builder.AddParameter(\"openai-key\", secret: true), …).");
         if (keys.Mode != OpenAIKeyMode.Shared && options.AdminKey is null)
