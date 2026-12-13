@@ -329,17 +329,26 @@ public static class AIGatewayHetznerExtensions
         }, name);
 
         var upstreams = gateway.Resource.Upstreams;
-        var index = upstreams.FindIndex(u => u.Id == name);
-        var declared = upstreams[index];
-        var withAdmin = declared.Native?.AdminKey is not null;
-        // Unknown until start (an emulator on a dynamic port): null in the neutral catalog, as for Foundry.
-        upstreams[index] = declared with
+        var withAdmin = upstreams.Single(u => u.Id == name).Native?.AdminKey is not null;
+        // The neutral catalog, from the resource as it is now; stamped again before start, in case RunAsEmulator came
+        // after the verb. Unknown until start (an emulator on a dynamic port): null, as for Foundry.
+        void Stamp()
         {
-            BaseUrl = inferenceRoot is null ? null : inferenceRoot + "/v1",
-            AnthropicBaseUrl = inferenceRoot,
-            Native = declared.Native! with { AdminUrl = managementUrl?.TrimEnd('/') },
-            AnthropicAtStart = inferenceRoot is null,
-        };
+            var index = upstreams.FindIndex(u => u.Id == name);
+            var declared = upstreams[index];
+            var root = Root(resource.InferenceUrlLiteral);
+            var admin = withAdmin ? ownApiToken?.Resource ?? resource.ApiToken : null;
+            upstreams[index] = declared with
+            {
+                BaseUrl = root is null ? null : root + "/v1",
+                AnthropicBaseUrl = root,
+                AnthropicAtStart = root is null,
+                ApiKeyParameter = resource.InferenceKey.Name,
+                ApiKey = resource.InferenceKey,
+                Native = declared.Native! with { AdminUrl = resource.ManagementUrlLiteral?.TrimEnd('/'), AdminKeyParameter = admin?.Name, AdminKey = admin },
+            };
+        }
+        Stamp();
 
         gateway.Resource.UpstreamResourceBindings[name] = new AIGatewayResource.UpstreamResourceBinding(
             BaseUrl: () => resource.Emulator is { } e ? ReferenceExpression.Create($"{e.InferenceEndpoint}/v1") : HetznerResource.InferenceApiUrl,
@@ -351,6 +360,7 @@ public static class AIGatewayHetznerExtensions
         // The platform waits for the emulator, whichever of RunAsEmulator was called first.
         app.Eventing.Subscribe<BeforeStartEvent>((_, _) =>
         {
+            Stamp();
             if (resource.Emulator is { } emulator && gateway.Resource.Emulator is { } platform)
                 AIGatewayHostingExtensions.AddWait(platform, app, emulator.Runner.Resource);
             return Task.CompletedTask;

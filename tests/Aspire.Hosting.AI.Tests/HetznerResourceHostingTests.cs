@@ -110,6 +110,12 @@ public sealed class HetznerResourceHostingTests
         using var app = builder.Build();
         await builder.Eventing.PublishAsync(new BeforeStartEvent(app.Services, app.Services.GetRequiredService<DistributedApplicationModel>()));
         Assert.Contains(ai.Resource.Emulator!.Annotations.OfType<WaitAnnotation>(), w => w.Resource.Name == "hetzner-emulator");
+        // The neutral catalog is stamped again before start: no longer the real service or its removed parameter.
+        var upstream = ai.Resource.Catalog.Upstreams.Single(u => u.Id == "hetzner");
+        Assert.Equal((null, null, null), (upstream.BaseUrl, upstream.AnthropicBaseUrl, upstream.Native!.AdminUrl));
+        Assert.True(upstream.AnthropicAtStart);
+        Assert.Same(hetzner.Resource.InferenceKey, upstream.ApiKey);
+        Assert.Same(hetzner.Resource.ApiToken, upstream.Native.AdminKey);
     }
 
     [Fact]
