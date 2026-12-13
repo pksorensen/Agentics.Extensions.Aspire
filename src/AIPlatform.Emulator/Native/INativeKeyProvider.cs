@@ -71,6 +71,11 @@ public interface INativeKeyProvider
     /// came (a 401 then counts as <see cref="UpstreamRefusalKind.KeyRejected"/>). Only called for non-2xx answers;
     /// <paramref name="body"/> is at most a few KB of the answer and never reaches the caller from here.</summary>
     UpstreamRefusal? Classify(UpstreamConfig upstream, int status, string body) => null;
+
+    /// <summary>An upstream error body on its way to the caller, after the platform removed the key it presented:
+    /// the provider removes what else it knows to be the upstream's own (key-shaped strings of any of its keys, masked
+    /// key fragments, account or project ids). Default: as it came.</summary>
+    byte[] Redact(UpstreamConfig upstream, byte[] body) => body;
 }
 
 /// <summary>A refused upstream request, as the provider reads it.</summary>

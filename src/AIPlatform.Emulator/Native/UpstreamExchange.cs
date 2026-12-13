@@ -47,7 +47,7 @@ internal static class UpstreamExchange
                 || !await native.RefusedAsync(upstream, credential, key, refusal, ct))
             {
                 // A 401/403 body never reaches the caller (Map answers 502), so it is not kept.
-                var relayed = response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden ? null : Scrub(body, key, upstreamModel, callerModel);
+                var relayed = response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden ? null : provider.Redact(upstream, Scrub(body, key, upstreamModel, callerModel));
                 return new Outcome(response, relayed, refusal, key);
             }
 
