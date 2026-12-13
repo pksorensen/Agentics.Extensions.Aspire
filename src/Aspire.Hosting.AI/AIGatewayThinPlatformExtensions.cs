@@ -102,6 +102,35 @@ public static class AIGatewayThinPlatformExtensions
         return gateway;
     }
 
+    /// <summary>
+    /// Further upstream keys for an upstream that already has native keys (<see cref="WithNativeKeys"/>): keys the
+    /// operator made by hand, which the upstream's provider spreads requests over (a pool). Each must be a secret
+    /// parameter; its value reaches the platform in an environment variable of its own and never in the
+    /// configuration. Whether the provider uses them is its own setting.
+    /// </summary>
+    public static IResourceBuilder<AIGatewayResource> WithNativePoolKeys(this IResourceBuilder<AIGatewayResource> gateway, string upstream,
+        params IResourceBuilder<ParameterResource>[] keys)
+    {
+        ArgumentNullException.ThrowIfNull(keys);
+        foreach (var key in keys)
+        {
+            ArgumentNullException.ThrowIfNull(key);
+            if (!key.Resource.Secret)
+                throw new DistributedApplicationException($"Pool key '{key.Resource.Name}' for upstream '{upstream}' must be a secret parameter: AddParameter(\"{key.Resource.Name}\", secret: true).");
+        }
+        Update(gateway, upstream, u => u.Native is null
+            ? throw new DistributedApplicationException($"Upstream '{upstream}' has no native keys: call WithNativeKeys first.")
+            : u with
+            {
+                Native = u.Native with
+                {
+                    PoolKeyParameters = keys.Length == 0 ? null : keys.Select(k => k.Resource.Name).ToList(),
+                    PoolKeys = keys.Length == 0 ? null : keys.Select(k => k.Resource).ToList(),
+                },
+            });
+        return gateway;
+    }
+
     private static void Update(IResourceBuilder<AIGatewayResource> gateway, string upstream, Func<AIUpstreamDefinition, AIUpstreamDefinition> change)
     {
         ArgumentNullException.ThrowIfNull(gateway);

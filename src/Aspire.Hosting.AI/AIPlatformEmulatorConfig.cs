@@ -163,7 +163,11 @@ public sealed record AIPlatformUpstream(string Id, string Kind, string BaseUrl, 
 }
 
 /// <summary><c>upstreams[].native</c> in the emulator config: the admin key is named by its environment variable.</summary>
-public sealed record AIPlatformNativeKeys(string Kind, string Keys, string? AdminUrl, string? AdminKeyVariable, IReadOnlyDictionary<string, string>? Settings);
+public sealed record AIPlatformNativeKeys(string Kind, string Keys, string? AdminUrl, string? AdminKeyVariable, IReadOnlyDictionary<string, string>? Settings)
+{
+    /// <summary>The environment variables holding the pool's further upstream keys; never the keys.</summary>
+    public IReadOnlyList<string>? PoolKeyVariables { get; init; }
+}
 
 /// <summary><c>mcp</c> in the emulator config (P§8.2).</summary>
 public sealed record AIPlatformMcp(AIMcpCardTheme? CardTheme);

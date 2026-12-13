@@ -531,6 +531,7 @@ public static class AIGatewayHostingExtensions
     /// Upstream URLs stay endpoint expressions, so Aspire resolves them for the runner's network.</summary>
     internal static string UpstreamKeyVariable(int index) => $"AIP_UPSTREAM_KEY_{index}";
     internal static string UpstreamAdminKeyVariable(int index) => $"AIP_UPSTREAM_ADMIN_KEY_{index}";
+    internal static string UpstreamPoolKeyVariable(int index, int member) => $"AIP_UPSTREAM_POOL_KEY_{index}_{member}";
 
     internal static async Task ConfigureEmulatorEnvironmentAsync(AIGatewayResource gateway, EnvironmentCallbackContext ctx,
         string dataDir, bool container)
@@ -564,10 +565,14 @@ public static class AIGatewayHostingExtensions
                     // names is the emulator's to know: nothing here changes when a provider is added.
                     var adminVariable = u.Native?.AdminKey is { } adminKey ? UpstreamAdminKeyVariable(i) : null;
                     if (adminVariable is not null) ctx.EnvironmentVariables[adminVariable] = u.Native!.AdminKey!;
+                    // A pool's further keys, each in its own variable; the JSON names the variables only.
+                    var poolVariables = u.Native?.PoolKeys is { Count: > 0 } pool
+                        ? pool.Select((p, j) => { var name = UpstreamPoolKeyVariable(i, j + 1); ctx.EnvironmentVariables[name] = p; return name; }).ToList()
+                        : null;
                     return new AIPlatformUpstream(u.Id, u.Kind, u.BaseUrl!, "", "", ApiKeyVariable: variable, AnthropicBaseUrl: u.AnthropicBaseUrl)
                     {
                         DataPlane = u.DataPlane == AIDataPlaneModes.Full ? null : u.DataPlane,
-                        Native = u.Native is { } n ? new AIPlatformNativeKeys(n.Kind, n.Keys, n.AdminUrl, adminVariable, n.Settings) : null,
+                        Native = u.Native is { } n ? new AIPlatformNativeKeys(n.Kind, n.Keys, n.AdminUrl, adminVariable, n.Settings) { PoolKeyVariables = poolVariables } : null,
                         UpstreamOnlyHeaders = u.UpstreamOnlyHeaders,
                         CallerContext = u.CallerContext,
                     };
