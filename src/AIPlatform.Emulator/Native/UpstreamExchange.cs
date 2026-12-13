@@ -54,6 +54,9 @@ internal static class UpstreamExchange
             if (response.StatusCode == HttpStatusCode.Unauthorized && refusal is null) refusal = new UpstreamRefusal(UpstreamRefusalKind.KeyRejected);
             // The upstream's own Retry-After, when the provider did not know better: a pool skips the key that long.
             if (refusal is { RetryAfterSeconds: null } && RetryAfter(response) is { } wait) refusal = refusal with { RetryAfterSeconds = wait };
+            // Only the platform's own attribution: the exact id sent on this attempt, named in the answer. Anything
+            // else (the caller's own field of a similar name) is the caller's 400 and is relayed as one.
+            if (refusal?.Kind == UpstreamRefusalKind.AttributionRejected && !NamesSentAttribution(provider, extra, body)) refusal = null;
             if (refusal?.Kind == UpstreamRefusalKind.AttributionRejected && attempt == 0 && await provider.AttributionRefusedAsync(upstream, credential, ct))
             {
                 response.Dispose();
@@ -80,6 +83,14 @@ internal static class UpstreamExchange
         }
     }
 
+    /// <summary>Whether the error body names the attribution value the platform sent on this attempt.</summary>
+    internal static bool NamesSentAttribution(INativeKeyProvider provider, IReadOnlyList<KeyValuePair<string, string?>> sent, byte[] body)
+    {
+        if (provider.AttributionHeader is not { } header) return false;
+        var value = sent.LastOrDefault(h => string.Equals(h.Key, header, StringComparison.OrdinalIgnoreCase)).Value;
+        return !string.IsNullOrEmpty(value) && Encoding.UTF8.GetString(body).Contains(value, StringComparison.Ordinal);
+    }
+
     /// <summary>The provider's headers for this request, or null after writing the refusal (the provider could not
     /// make what it must send, e.g. a required attribution id).</summary>
     private static async Task<IReadOnlyList<KeyValuePair<string, string?>>?> ExtraHeadersAsync(HttpContext context, string protocol,
@@ -89,6 +100,11 @@ internal static class UpstreamExchange
         catch (NativeKeyUnavailableException e)
         {
             await DataPlane.Refuse(context, protocol, 502, null, e.Message, "api_error").ExecuteAsync(context);
+            return null;
+        }
+        catch (NativeRequestRefusedException e)
+        {
+            await DataPlane.Refuse(context, protocol, 400, null, e.Message, "invalid_request_error").ExecuteAsync(context);
             return null;
         }
     }

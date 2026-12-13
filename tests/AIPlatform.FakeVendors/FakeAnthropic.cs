@@ -184,6 +184,16 @@ public static class FakeAnthropicApp
         return org.EverMade.ContainsKey(id) ? null : $"The `user_profile_id` '{id}' does not belong to this organization.";
     }
 
+    private static readonly HashSet<string> CountFields = new(StringComparer.Ordinal)
+    {
+        "model", "messages", "system", "tools", "tool_choice", "thinking", "mcp_servers", "context_management", "output_config", "output_format", "cache_control",
+    };
+
+    private static readonly HashSet<string> MessageFields = new(CountFields, StringComparer.Ordinal)
+    {
+        "max_tokens", "stream", "metadata", "stop_sequences", "temperature", "top_p", "top_k", "service_tier", "container", "inference_geo", "speed",
+    };
+
     private static async Task<IResult> Messages(HttpContext http, FakeVendorState state, FakeAnthropicOrg org, bool count)
     {
         var (raw, body) = await FakeVendor.ReadAsync(http, state);
@@ -194,6 +204,9 @@ public static class FakeAnthropicApp
         var model = (string?)body["model"];
         if (string.IsNullOrEmpty(model)) return Error(http, request, 400, "invalid_request_error", "model: Field required");
         if (body["messages"] is not JsonArray) return Error(http, request, 400, "invalid_request_error", "messages: Field required");
+        // Measured: a top-level field the endpoint does not know is refused, named (count_tokens refuses `stream`).
+        if (body.Select(p => p.Key).FirstOrDefault(k => !(count ? CountFields : MessageFields).Contains(k)) is { } extra)
+            return Error(http, request, 400, "invalid_request_error", $"{extra}: Extra inputs are not permitted");
         if (!count && body["max_tokens"] is null) return Error(http, request, 400, "invalid_request_error", "max_tokens: Field required");
         if (!org.Catalogue.Contains(model)) return Error(http, request, 404, "not_found_error", $"model: {model}");
 

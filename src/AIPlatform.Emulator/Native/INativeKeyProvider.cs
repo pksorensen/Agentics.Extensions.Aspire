@@ -80,14 +80,23 @@ public interface INativeKeyProvider
     /// full and the passthrough data plane alike; it may ask the upstream (and should remember what it learned).
     /// A header of the same name the caller sent is replaced, never kept. Throw
     /// <see cref="NativeKeyUnavailableException"/> to refuse the request with its message (a 502).</summary>
-    /// <para>A null value removes the header (e.g. a beta the operator did not allow). <paramref name="caller"/> is
-    /// what the caller sent, read-only.</para>
+    /// <para>A null value removes the header. <paramref name="caller"/> is what the caller sent, read-only. Throw
+    /// <see cref="NativeRequestRefusedException"/> to refuse a request the caller got wrong (a 400 in the surface's
+    /// own shape), e.g. a header value the operator does not allow: a header the protocol says travels unchanged is
+    /// refused whole, never edited.</para>
     Task<IReadOnlyList<KeyValuePair<string, string?>>?> RequestHeadersAsync(UpstreamConfig upstream, CredentialRecord credential,
         IHeaderDictionary caller, CancellationToken ct) =>
         Task.FromResult<IReadOnlyList<KeyValuePair<string, string?>>?>(null);
 
-    /// <summary>The upstream refused what <see cref="RequestHeadersAsync"/> added (<see cref="UpstreamRefusalKind.AttributionRejected"/>):
-    /// forget it. Returns true when fresh headers are worth one more try.</summary>
+    /// <summary>The header of <see cref="RequestHeadersAsync"/> that carries an attribution id. A refusal classified
+    /// <see cref="UpstreamRefusalKind.AttributionRejected"/> counts only when the platform sent this header on that
+    /// attempt and the error body names the exact value sent: an id the caller never sees, so a caller cannot make
+    /// its own bad request (e.g. a body field of a similar name) look like the platform's.</summary>
+    string? AttributionHeader => null;
+
+    /// <summary>The upstream refused what <see cref="RequestHeadersAsync"/> added (<see cref="UpstreamRefusalKind.AttributionRejected"/>,
+    /// confirmed as described at <see cref="AttributionHeader"/>): forget it. Returns true when fresh headers are
+    /// worth one more try.</summary>
     Task<bool> AttributionRefusedAsync(UpstreamConfig upstream, CredentialRecord credential, CancellationToken ct) => Task.FromResult(false);
 
     /// <summary>The text with every secret of the provider's kind taken out (e.g. anything shaped like one of its
@@ -123,6 +132,11 @@ public enum UpstreamRefusalKind
 /// this message (no secret, no upstream id in it) instead of presenting a key that cannot work. Thrown from
 /// <see cref="INativeKeyProvider.EnsureAsync"/>, e.g. when the upstream account holds as many keys as it may.</summary>
 public sealed class NativeKeyUnavailableException(string message) : Exception(message);
+
+/// <summary>The caller's request is one the provider will not send (e.g. an <c>anthropic-beta</c> value the operator
+/// did not allow): the platform answers 400 with this message in the surface's own shape. Thrown from
+/// <see cref="INativeKeyProvider.RequestHeadersAsync"/>, before anything is sent or made upstream.</summary>
+public sealed class NativeRequestRefusedException(string message) : Exception(message);
 
 /// <summary>A provider whose upstream keys are a pool the operator made: list its members and take one out of
 /// rotation and back (<c>GET /api/v1/admin/upstreams/{id}/keys</c>, <c>POST …/keys/{member}/suspend|resume</c>).

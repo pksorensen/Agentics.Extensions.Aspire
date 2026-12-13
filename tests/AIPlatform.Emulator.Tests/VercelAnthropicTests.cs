@@ -250,7 +250,7 @@ public sealed class VercelAnthropicTests : IAsyncLifetime
         Assert.StartsWith("uprof_", seen.Headers["anthropic-user-profile-id"]);
         Assert.Equal(mode == "full" ? "claude" : "claude-fake-large", message.Json!["model"]!.GetValue<string>());   // §9.4 SHOULD
 
-        var count = await Call(c, key, Messages + "/count_tokens", Body("claude"));
+        var count = await Call(c, key, Messages + "/count_tokens", """{"model":"claude","messages":[{"role":"user","content":"Say hello."}]}""");
         Assert.Equal(HttpStatusCode.OK, count.Status);
         Assert.True(count.Json!["input_tokens"]!.GetValue<long>() > 0);
         Assert.Equal("/v1/messages/count_tokens", _anthropic.Last!.Path);

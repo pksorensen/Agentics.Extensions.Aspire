@@ -356,6 +356,116 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
         AssertNoKeyLeaked();
     }
 
+    private static Dictionary<string, object> BodyWith(string field, object value, bool count = false)
+    {
+        var body = new Dictionary<string, object> { ["model"] = "chat-fast", ["messages"] = new[] { new { role = "user", content = "Say hello." } }, [field] = value };
+        if (!count) body["max_tokens"] = 64;
+        return body;
+    }
+
+    [Theory]
+    [InlineData("user_profile_id")]
+    [InlineData("anthropic-user-profile-id")]
+    public async Task A_callers_body_field_named_like_the_profile_is_the_callers_400_and_never_replaces_the_profile(string field)
+    {
+        var (_, c) = Platform(Seed(), adminKey: false);
+        var (_, key) = await RegisterAllAsync(c);
+        Assert.Equal(HttpStatusCode.OK, (await Messages(c, key, Body("chat-fast"))).Status);
+        var profile = Assert.Single(_org.Profiles.Keys);
+
+        for (var i = 0; i < 3; i++)
+        {
+            var answer = await Messages(c, key, BodyWith(field, 1));
+            Assert.Equal(HttpStatusCode.BadRequest, answer.Status);   // the service's own 400, relayed: not a 502
+            Assert.Contains("Extra inputs are not permitted", answer.Body!["error"]!["message"]!.GetValue<string>());
+            answer = await Messages(c, key, BodyWith(field, 1, count: true), path: "/anthropic/v1/messages/count_tokens");
+            Assert.Equal(HttpStatusCode.BadRequest, answer.Status);
+            Assert.StartsWith(field + ":", answer.Body!["error"]!["message"]!.GetValue<string>());
+        }
+        Assert.Equal(1, _org.ProfileCreates);   // no new profile, however often
+        Assert.Equal(profile, Assert.Single(_org.Profiles.Keys));
+        Assert.Equal(HttpStatusCode.OK, (await Messages(c, key, Body("chat-fast"))).Status);
+        Assert.Equal(profile, LastInference.Headers["anthropic-user-profile-id"]);
+        Assert.DoesNotContain(_logs, l => l.Contains("was refused", StringComparison.Ordinal));
+        AssertNoKeyLeaked();
+    }
+
+    [Fact]
+    public async Task With_attribution_off_a_callers_body_field_named_like_the_profile_is_still_the_callers_400()
+    {
+        var (_, c) = Platform(Seed(attribution: "off"), adminKey: false);
+        var (_, key) = await RegisterAllAsync(c);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Messages(c, key, BodyWith("user_profile_id", 1))).Status);
+        Assert.Equal(0, _org.ProfileCreates);
+        AssertNoKeyLeaked();
+    }
+
+    [Fact]
+    public async Task A_restricted_profile_the_service_refuses_is_kept_and_never_made_again()
+    {
+        var (factory, c) = Platform(Seed(settings: ", \"reconcileSeconds\": \"0\""), adminKey: false);
+        var (_, key) = await RegisterAllAsync(c);
+        Assert.Equal(HttpStatusCode.OK, (await Messages(c, key, Body("chat-fast"))).Status);
+        var profile = Assert.Single(_org.Profiles.Keys);
+        _org.Profiles[profile]["enforcement_status"] = "restricted";
+        await factory.Services.GetRequiredService<NativeKeys>().SyncAsync(Ct);   // reconcile reads the status
+
+        _org.EverMade.Clear();   // the service now refuses the id, naming it
+        var answer = await Messages(c, key, Body("chat-fast"));
+        Assert.Equal(HttpStatusCode.BadGateway, answer.Status);
+        Assert.DoesNotContain(profile, answer.Body!.ToJsonString());
+        Assert.Equal(1, _org.ProfileCreates);
+        Assert.Contains(_logs, l => l.Contains("restricted", StringComparison.Ordinal) && l.Contains("kept", StringComparison.Ordinal));
+        AssertNoKeyLeaked();
+    }
+
+    [Fact]
+    public async Task A_profile_create_that_outlives_the_platforms_deadline_backs_off_instead_of_failing_the_request()
+    {
+        var timeout = AnthropicProvider.ProfileCreateTimeout;
+        AnthropicProvider.ProfileCreateTimeout = TimeSpan.FromMilliseconds(200);
+        try
+        {
+            _org.ProfileCreateDelay = TimeSpan.FromSeconds(2);
+            var (_, c) = Platform(Seed(), adminKey: false);
+            var (_, key) = await RegisterAllAsync(c);
+            var creates = _state.Seen.Count(s => s.Path == "/v1/user_profiles");
+            var answer = await Messages(c, key, Body("chat-fast"));
+            Assert.Equal(HttpStatusCode.OK, answer.Status);   // `on`: unattributed, not a 500
+            Assert.False(LastInference.Headers.ContainsKey("anthropic-user-profile-id"));
+            Assert.Equal(HttpStatusCode.OK, (await Messages(c, key, Body("chat-fast"))).Status);
+            Assert.Equal(creates + 1, _state.Seen.Count(s => s.Path == "/v1/user_profiles"));   // backed off: no second create
+
+            var (_, strict) = Platform(Seed(attribution: "required"), adminKey: false);
+            var (_, key2) = await RegisterAllAsync(strict, "an2");
+            Assert.Equal(HttpStatusCode.BadGateway, (await Messages(strict, key2, Body("chat-fast"))).Status);
+            AssertNoKeyLeaked();
+        }
+        finally { AnthropicProvider.ProfileCreateTimeout = timeout; }
+    }
+
+    [Fact]
+    public async Task A_profile_made_while_the_caller_went_away_is_recorded_and_used_next_time()
+    {
+        _org.ProfileCreateDelay = TimeSpan.FromMilliseconds(600);
+        var (_, c) = Platform(Seed(), adminKey: false);
+        var (_, key) = await RegisterAllAsync(c);
+        using (var gone = new CancellationTokenSource(TimeSpan.FromMilliseconds(150)))
+        {
+            var request = new HttpRequestMessage(HttpMethod.Post, "/anthropic/v1/messages") { Content = JsonContent(Body("chat-fast")) };
+            request.Headers.TryAddWithoutValidation("x-api-key", key);
+            request.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => c.SendAsync(request, gone.Token));
+        }
+        bool Recorded() { lock (_logs) return _logs.Any(l => l.Contains("made for", StringComparison.Ordinal)); }
+        for (var i = 0; i < 50 && !Recorded(); i++) await Task.Delay(100, Ct);
+        var profile = Assert.Single(_org.Profiles.Keys);
+        _org.ProfileCreateDelay = TimeSpan.Zero;
+        Assert.Equal(HttpStatusCode.OK, (await Messages(c, key, Body("chat-fast"))).Status);
+        Assert.Equal(profile, LastInference.Headers["anthropic-user-profile-id"]);
+        Assert.Equal(1, _org.ProfileCreates);
+    }
+
     // =========================================================================================
     // the data plane: thinking, refusals, errors, scrubbing, headers
     // =========================================================================================
@@ -457,21 +567,41 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task The_version_is_defaulted_and_only_allowed_betas_travel()
+    public async Task The_version_is_defaulted_and_a_beta_off_the_allow_list_is_refused_never_edited()
     {
         var (_, c) = Platform(Seed(settings: ", \"betas\": \"allowed-one-2026-01-01, allowed-two\""), adminKey: false);
         var (_, key) = await RegisterAllAsync(c);
 
+        // Not on the list: the caller's 400, before anything is sent or made upstream (spec §9.1: unchanged or not at all).
+        var before = (Inferences, _org.ProfileCreates);
+        var refused = await Messages(c, key, Body("chat-fast"), version: false,
+            tweak: r => r.Headers.TryAddWithoutValidation("anthropic-beta", "allowed-one-2026-01-01,not-allowed"));
+        Assert.Equal(HttpStatusCode.BadRequest, refused.Status);
+        Assert.Equal("invalid_request_error", refused.Body!["error"]!["type"]!.GetValue<string>());
+        Assert.Contains("not-allowed", refused.Body!["error"]!["message"]!.GetValue<string>());
+        Assert.Equal(before, (Inferences, _org.ProfileCreates));
+
+        // All on the list: the header travels byte for byte, spacing included.
         Assert.Equal(HttpStatusCode.OK, (await Messages(c, key, Body("chat-fast"), version: false,
-            tweak: r => r.Headers.TryAddWithoutValidation("anthropic-beta", "allowed-one-2026-01-01,not-allowed"))).Status);
+            tweak: r => r.Headers.TryAddWithoutValidation("anthropic-beta", "allowed-two ,  allowed-one-2026-01-01"))).Status);
         Assert.Equal("2023-06-01", LastInference.Headers["anthropic-version"]);
-        Assert.Equal("allowed-one-2026-01-01", LastInference.Headers["anthropic-beta"]);
+        Assert.Equal("allowed-two ,  allowed-one-2026-01-01", LastInference.Headers["anthropic-beta"]);
 
         Assert.Equal(HttpStatusCode.OK, (await Messages(c, key, Body("chat-fast"),
-            tweak: r => { r.Headers.Remove("anthropic-version"); r.Headers.TryAddWithoutValidation("anthropic-version", "2023-01-01"); r.Headers.TryAddWithoutValidation("anthropic-beta", "not-allowed"); })).Status);
+            tweak: r => { r.Headers.Remove("anthropic-version"); r.Headers.TryAddWithoutValidation("anthropic-version", "2023-01-01"); })).Status);
         Assert.Equal("2023-01-01", LastInference.Headers["anthropic-version"]);   // the caller's own version is kept
         Assert.False(LastInference.Headers.ContainsKey("anthropic-beta"));
         AssertNoKeyLeaked();
+    }
+
+    [Fact]
+    public async Task Without_an_allow_list_every_beta_travels_unchanged()
+    {
+        var (_, c) = Platform(Seed(), adminKey: false);
+        var (_, key) = await RegisterAllAsync(c);
+        Assert.Equal(HttpStatusCode.OK, (await Messages(c, key, Body("chat-fast"),
+            tweak: r => r.Headers.TryAddWithoutValidation("anthropic-beta", "any-one-2026-01-01, any-two"))).Status);
+        Assert.Equal("any-one-2026-01-01, any-two", LastInference.Headers["anthropic-beta"]);
     }
 
     [Fact]
@@ -582,6 +712,24 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(c, HttpMethod.Post, "/api/v1/admin/upstreams/anthropic/keys/key-9/suspend", admin)).Status);
         // A foreign key's id is not a member either.
         Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(c, HttpMethod.Post, $"/api/v1/admin/upstreams/anthropic/keys/{_foreign.Id}/suspend", admin)).Status);
+        AssertForeignKeysUntouched();
+        AssertNoKeyLeaked();
+    }
+
+    [Fact]
+    public async Task In_shared_mode_the_one_key_cannot_be_suspended_and_nothing_is_changed_at_the_organisation()
+    {
+        var (_, c) = Platform(Seed());   // with an admin key: the dangerous case
+        var (_, key) = await RegisterAllAsync(c);
+        var admin = await TokenAsync(c, Anders, "ai.admin");
+        var list = await SendAsync(c, HttpMethod.Get, "/api/v1/admin/upstreams/anthropic/keys", admin);
+        Assert.Equal(HttpStatusCode.OK, list.Status);   // still readable
+        Assert.Equal("shared", list.Body!["mode"]!.GetValue<string>());
+        Assert.Equal(HttpStatusCode.Conflict, (await SendAsync(c, HttpMethod.Post, "/api/v1/admin/upstreams/anthropic/keys/key-1/suspend", admin)).Status);
+        Assert.Equal(HttpStatusCode.Conflict, (await SendAsync(c, HttpMethod.Post, "/api/v1/admin/upstreams/anthropic/keys/key-1/resume", admin)).Status);
+        Assert.Empty(_org.Mutations);
+        Assert.Equal("active", _k1.Status);
+        Assert.Equal(HttpStatusCode.OK, (await Messages(c, key, Body("chat-fast"))).Status);
         AssertForeignKeysUntouched();
         AssertNoKeyLeaked();
     }

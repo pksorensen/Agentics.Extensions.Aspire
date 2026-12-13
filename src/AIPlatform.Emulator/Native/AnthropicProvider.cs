@@ -37,14 +37,16 @@ namespace AIPlatform.Emulator.Native;
 /// header is never forwarded. The profile carries no name and no email: <c>access_type</c> (default
 /// <c>application</c>), <c>external_user_details.reference_id</c> = an opaque id derived from the registration, and
 /// <c>metadata</c> naming this platform instance. Reconcile adopts a profile whose state was lost and deletes this
-/// instance's duplicates. A profile id the API refuses (400) is dropped, re-created once and the request retried;
+/// instance's duplicates. A profile id the API refuses (a 400 that names the exact id sent; never a caller's own
+/// field of a similar name) is dropped, re-created once through the same back-off and the request retried, unless
+/// Anthropic restricted that profile, which is kept;
 /// failing that the caller gets a 502, never the 400. With <c>on</c> a profile that cannot be created (role, rate
 /// limit) is retried after a back-off and the request goes out unattributed; with <c>required</c> it is refused.
 /// </para>
 /// <para>
 /// <b>Admin key</b> (optional, <c>native.adminKeyVariable</c>; never needed for <c>shared</c>): used only by the
-/// platform, for the Usage and Cost Analytics API (reconciliation, filtered to the platform's own keys and
-/// profiles), the organisation's and workspaces' rate limits, and key status in a pool. All of it is served to
+/// platform, for the Usage and Cost Analytics API (reconciliation, filtered to the keys the platform holds, which
+/// is key-wide traffic, and the profiles it made), the organisation's and workspaces' rate limits, and key status in a pool. All of it is served to
 /// platform admins only (<c>GET /api/v1/admin/upstreams/{id}/native-usage</c>). Cost amounts arrive as decimal
 /// strings in cents of USD and are reported in USD; the data lags up to a few hours (<c>dataRefreshedAt</c>).
 /// </para>
@@ -78,7 +80,8 @@ namespace AIPlatform.Emulator.Native;
 /// <c>required</c>), <c>accessType</c> (<c>application</c> | <c>passthrough</c>), <c>instance</c> (default derived
 /// from the platform's data directory secret), <c>reconcileSeconds</c> (default 300), <c>expiryWarningHours</c>
 /// (default 72), <c>anthropicVersion</c> (sent when the caller sent none; default <c>2023-06-01</c>), <c>betas</c>
-/// (a comma list: only these <c>anthropic-beta</c> values pass; default all), <c>referencePrefix</c> (the start of a
+/// (a comma list: a request naming another <c>anthropic-beta</c> value is refused with 400, the header is never
+/// edited; default all), <c>referencePrefix</c> (the start of a
 /// profile's opaque reference; default <c>aipreg_</c>). <c>adminUrl</c> defaults to
 /// <c>https://api.anthropic.com/v1/organizations</c>.</para>
 /// </summary>
@@ -128,6 +131,9 @@ public sealed class AnthropicProvider : INativeKeyProvider, INativeKeyAdmin, INa
 
     /// <summary>How long a pool key the API refused (401) is skipped when its status cannot be read.</summary>
     internal static TimeSpan RefusedFor { get; set; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>How long the platform waits for a user profile to be made before it backs off.</summary>
+    internal static TimeSpan ProfileCreateTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>A profile younger than this is not deleted as a duplicate: its create may still be on its way back.</summary>
     internal static TimeSpan YoungProfile { get; set; } = TimeSpan.FromMinutes(2);
@@ -309,6 +315,10 @@ public sealed class AnthropicProvider : INativeKeyProvider, INativeKeyAdmin, INa
 
     public async Task<JsonObject?> SetSuspendedAsync(UpstreamConfig upstream, string member, bool suspended, CancellationToken ct)
     {
+        // Shared mode has one key and no rotation: suspending it would take the whole upstream down (with an admin
+        // key: deactivate it at the organisation), or claim an effect it does not have. The key list stays readable.
+        if (ModeOf(upstream) != KeyMode.Pool)
+            throw new NativeKeyUnavailableException($"Upstream '{upstream.Id}' uses one shared key and has no key pool: nothing is taken out of rotation or changed at the organisation.");
         var members = Members(upstream);
         Member? m;
         lock (members) m = members.FirstOrDefault(x => x.Name == member || x.ApiKeyId == member);
@@ -350,25 +360,39 @@ public sealed class AnthropicProvider : INativeKeyProvider, INativeKeyAdmin, INa
         var s = S(upstream);
         var headers = new List<KeyValuePair<string, string?>>();
         if (caller["anthropic-version"].ToString().Length == 0) headers.Add(new("anthropic-version", s.Version));
-        if (s.Betas is { } allowed && caller["anthropic-beta"].ToString() is { Length: > 0 } asked)
-        {
-            var kept = asked.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Where(allowed.Contains).ToList();
-            headers.Add(new("anthropic-beta", kept.Count == 0 ? null : string.Join(",", kept)));
-        }
+        // Spec §9.1: anthropic-beta travels unchanged. With an allow-list a value not on it refuses the request (a 400,
+        // before any profile is made); the header itself is never edited.
+        if (s.Betas is { } allowed && caller["anthropic-beta"].ToString() is { Length: > 0 } asked
+            && asked.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault(b => !allowed.Contains(b)) is { } refused)
+            throw new NativeRequestRefusedException($"anthropic-beta: '{refused}' is not offered by this platform.");
         if (s.Attribution != AttributionMode.Off && await ProfileForAsync(upstream, credential.RegistrationKey, ct) is { } profile)
             headers.Add(new(ProfileHeader, profile));
         return headers;
     }
 
+    public string? AttributionHeader => ProfileHeader;
+
+    /// <summary>Drops the registration's profile id the API refused, so the next request makes a new one. The create
+    /// goes through the same back-off as any other (it is not cleared here). A profile Anthropic restricted is never
+    /// dropped: a restriction lands on the registration and is not shed by making a new profile.</summary>
     public Task<bool> AttributionRefusedAsync(UpstreamConfig upstream, CredentialRecord credential, CancellationToken ct)
     {
         if (S(upstream).Attribution == AttributionMode.Off) return Task.FromResult(false);
         string? dropped = null;
         lock (_store.Gate)
-            if (Profiles(upstream).Remove(credential.RegistrationKey, out var record)) { dropped = record.Id; _store.Save(); }
-        _profileBackoff.TryRemove(Slot(upstream, credential.RegistrationKey), out _);
-        _log.LogWarning("Anthropic {Upstream}: user profile {Profile} of {Registration} was refused; making a new one", upstream.Id, dropped ?? "(none)", credential.RegistrationKey);
-        return Task.FromResult(dropped is not null);
+        {
+            if (!Profiles(upstream).TryGetValue(credential.RegistrationKey, out var record)) return Task.FromResult(false);
+            if (_profileStatus.GetValueOrDefault(upstream.Id)?.GetValueOrDefault(record.Id) is { } status and not ("unrestricted" or "unknown"))
+            {
+                _log.LogWarning("Anthropic {Upstream}: user profile {Profile} of {Registration} is {Status} and was refused; it is kept", upstream.Id, record.Id, credential.RegistrationKey, status);
+                return Task.FromResult(false);
+            }
+            Profiles(upstream).Remove(credential.RegistrationKey);
+            dropped = record.Id;
+            _store.Save();
+        }
+        _log.LogWarning("Anthropic {Upstream}: user profile {Profile} of {Registration} was refused; making a new one", upstream.Id, dropped, credential.RegistrationKey);
+        return Task.FromResult(true);
     }
 
     private Dictionary<string, AttributionRecord> Profiles(UpstreamConfig upstream)
@@ -403,11 +427,14 @@ public sealed class AnthropicProvider : INativeKeyProvider, INativeKeyAdmin, INa
                 return required ? throw new NativeKeyUnavailableException(Unattributed) : null;
             try
             {
-                var id = await CreateProfileAsync(upstream, registration, ct);
+                // The platform's own deadline, not the caller's: a create Anthropic carried out is recorded even when
+                // the caller went away, and a slow one ends in the back-off below, not in an unhandled cancellation.
+                using var deadline = new CancellationTokenSource(ProfileCreateTimeout);
+                var id = await CreateProfileAsync(upstream, registration, deadline.Token);
                 _profileBackoff.TryRemove(slot, out _);
                 return id;
             }
-            catch (Exception e) when (e is HttpRequestException or JsonException or InvalidOperationException)
+            catch (Exception e) when (e is HttpRequestException or JsonException or InvalidOperationException or OperationCanceledException)
             {
                 _profileBackoff[slot] = DateTimeOffset.UtcNow + (e is HttpRequestException { Data: var d } && d["retryAfter"] is int r ? TimeSpan.FromSeconds(Math.Max(r, 1)) : ProfileBackoff);
                 _log.LogWarning("Anthropic {Upstream}: no user profile for {Registration}: {Message}{Then}", upstream.Id, registration, e.Message,
@@ -530,8 +557,11 @@ public sealed class AnthropicProvider : INativeKeyProvider, INativeKeyAdmin, INa
     }
 
     /// <summary>Lists this instance's profiles (by metadata), adopts one for a registration whose id was lost, and
-    /// deletes this instance's profiles no registration refers to (a duplicate from a timed-out create), when they are
-    /// older than <see cref="YoungProfile"/>. A profile without this instance's metadata is never touched.</summary>
+    /// deletes the other profiles of a registration that has one (a duplicate from a timed-out create), when they are
+    /// older than <see cref="YoungProfile"/>. A profile without this instance's metadata is never touched, and
+    /// neither is one whose reference matches no registration of this data directory: a revoked registration's
+    /// profile, or one made under another data directory that shares the instance label, stays in the organisation
+    /// (deleting it could remove a live profile of another platform; the operator removes them).</summary>
     private async Task ReconcileProfilesAsync(UpstreamConfig upstream, CancellationToken ct)
     {
         var s = S(upstream);
@@ -678,8 +708,9 @@ public sealed class AnthropicProvider : INativeKeyProvider, INativeKeyAdmin, INa
     // the admin report
     // =============================================================================================
 
-    /// <summary>Month to date from the Usage and Cost Analytics API, only for what the platform itself sent: filtered to
-    /// the keys it holds (matched by hint) and the user profiles it made. Plus the organisation's rate limits per model
+    /// <summary>Month to date from the Usage and Cost Analytics API, filtered to the keys the platform holds (matched by
+    /// hint) and the user profiles it made. Per key is key-wide: a key also used outside the platform (another app, a
+    /// script) includes that traffic too; only the per-profile figures are the platform's own requests. Plus the organisation's rate limits per model
     /// group, the pool's keys and the profiles' enforcement status. Null without an admin key: the platform reports no
     /// organisation-wide numbers it cannot narrow to itself.</summary>
     public async Task<JsonObject?> ReportAsync(UpstreamConfig upstream, CancellationToken ct)
