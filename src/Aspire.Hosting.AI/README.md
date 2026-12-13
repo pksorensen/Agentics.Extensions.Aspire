@@ -36,6 +36,43 @@ builder.AddProject<Projects.Chatbot>("chatbot")
     .WithAIPlatform(ai, "home", r => r.Role("chat"));
 ```
 
+## Hetzner as the model source: `WithHetzner`
+
+Hetzner's Inference API (`https://inference.hetzner.com`, EU data centres of Hetzner's own) on both surfaces:
+`/openai/v1` (Chat Completions, Responses, Embeddings) and `/anthropic/v1/messages`. How the platform holds
+keys at Hetzner is a toggle:
+
+```csharp
+var hetznerKey = builder.AddParameter("hetzner-key", secret: true);        // an inference token
+var hetznerApi = builder.AddParameter("hetzner-api-token", secret: true);  // a Hetzner API token, read/write
+
+ai.WithHetzner(hetznerKey, h =>
+{
+    h.ApiToken = hetznerApi;
+    h.UpstreamKeys = HetznerUpstreamKeys.Pool(2);     // or .Shared, or .PerRegistration(eurPerMillionTokens: 0.40m)
+    h.Models(m => m.Add("chat-eu", "zai-org/GLM-5.3-Flash")
+                   .Add("chat-de", "Aleph-Alpha/Kolibri-1")
+                   .Embeddings("embed-eu", "BAAI/bge-m3"));
+});
+```
+
+| `UpstreamKeys` | What the platform does |
+| --- | --- |
+| `Shared` (default) | Every request uses `hetznerKey`. No API token. |
+| `Pool(n, rotateEvery?, costCap?)` | Mints `n` tokens, spreads requests over them, skips a capped or rate-limited one, rotates new-token-first. |
+| `PerRegistration(eurPerMillionTokens?, costCap?)` | One token per registration (1:1); cap = `tokensPerMonth` × price, clamped to 1.00–20000.00 EUR; deleted on suspend and on the last revoke, minted again on resume. |
+
+Tokens the platform mints carry the labels `aip-platform`, `aip-upstream` and `aip-mode` (plus `h.Labels`), and
+it never lists, changes or deletes a token without them. Hetzner allows 20 tokens per account; at the limit a
+request answers `502` with a clear message, not a `500`. A used-up cost cap answers `429 token_limit_exceeded`
+(`tokensPerMonth`), Hetzner's 401 for an unserved model is never `invalid_credential`, and the answer names the
+caller's model alias. Models default to geography `EU`.
+
+**A Hetzner key never reaches a consumer** (credential, discovery, error body, log, header): apps get `aip_` keys
+only. Exposing upstream keys is an open question for spec Draft 3 and is not implemented.
+`samples/ai-platform/hetzner` is a runnable demo. The older `WithHetzner(key, m => m.Model(...))` overload stays:
+a chat-only upstream with no key management.
+
 ## Sign-in at an Entra tenant: `WithSignIn`
 
 `WithUser` gives the platform a built-in sign-in page (`/idp`) where picking a name is the
