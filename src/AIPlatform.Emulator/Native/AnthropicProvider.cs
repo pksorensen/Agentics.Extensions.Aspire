@@ -78,7 +78,8 @@ namespace AIPlatform.Emulator.Native;
 /// <c>required</c>), <c>accessType</c> (<c>application</c> | <c>passthrough</c>), <c>instance</c> (default derived
 /// from the platform's data directory secret), <c>reconcileSeconds</c> (default 300), <c>expiryWarningHours</c>
 /// (default 72), <c>anthropicVersion</c> (sent when the caller sent none; default <c>2023-06-01</c>), <c>betas</c>
-/// (a comma list: only these <c>anthropic-beta</c> values pass; default all). <c>adminUrl</c> defaults to
+/// (a comma list: only these <c>anthropic-beta</c> values pass; default all), <c>referencePrefix</c> (the start of a
+/// profile's opaque reference; default <c>aipreg_</c>). <c>adminUrl</c> defaults to
 /// <c>https://api.anthropic.com/v1/organizations</c>.</para>
 /// </summary>
 public sealed class AnthropicProvider : INativeKeyProvider, INativeKeyAdmin, INativeKeyPoolAdmin
@@ -159,7 +160,7 @@ public sealed class AnthropicProvider : INativeKeyProvider, INativeKeyAdmin, INa
 
     /// <summary>The settings of one upstream, read and checked once at start.</summary>
     internal sealed record Settings(KeyMode Mode, AttributionMode Attribution, string AccessType, string Instance, TimeSpan Reconcile,
-        TimeSpan ExpiryWarning, string Version, IReadOnlySet<string>? Betas, string AdminUrl, string ApiUrl, bool HasAdmin)
+        TimeSpan ExpiryWarning, string Version, IReadOnlySet<string>? Betas, string AdminUrl, string ApiUrl, bool HasAdmin, string ReferencePrefix)
     {
         public static Settings Read(UpstreamConfig upstream, PlatformStore store)
         {
@@ -202,7 +203,8 @@ public sealed class AnthropicProvider : INativeKeyProvider, INativeKeyAdmin, INa
                 ?? "aip-" + Convert.ToHexStringLower(HMACSHA256.HashData(store.UpstreamSecret, Encoding.UTF8.GetBytes("anthropic-instance")))[..10];
             return new Settings(mode, attribution, access, instance, TimeSpan.FromSeconds(Int("reconcileSeconds", 300, 0)),
                 TimeSpan.FromHours(Int("expiryWarningHours", 72, 0)), Get("anthropicVersion") ?? ApiVersion, betas,
-                (native.AdminUrl ?? DefaultAdminUrl).TrimEnd('/'), upstream.AnthropicBaseUrl!.TrimEnd('/') + "/v1", !string.IsNullOrEmpty(native.AdminKey));
+                (native.AdminUrl ?? DefaultAdminUrl).TrimEnd('/'), upstream.AnthropicBaseUrl!.TrimEnd('/') + "/v1", !string.IsNullOrEmpty(native.AdminKey),
+                Get("referencePrefix") ?? "aipreg_");
         }
     }
 
@@ -377,7 +379,7 @@ public sealed class AnthropicProvider : INativeKeyProvider, INativeKeyAdmin, INa
 
     /// <summary>The opaque reference a registration's profile carries: neither a person nor a project name.</summary>
     internal string ReferenceFor(UpstreamConfig upstream, string registration) =>
-        "aipreg_" + Convert.ToHexStringLower(HMACSHA256.HashData(_store.UpstreamSecret, Encoding.UTF8.GetBytes(upstream.Id + "\n" + registration)))[..24];
+        S(upstream).ReferencePrefix + Convert.ToHexStringLower(HMACSHA256.HashData(_store.UpstreamSecret, Encoding.UTF8.GetBytes(upstream.Id + "\n" + registration)))[..24];
 
     /// <summary>The registration's profile id, made on first use under a per-registration lock (creating is not
     /// idempotent). Null when it cannot be had now and attribution is not required.</summary>
