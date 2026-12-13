@@ -52,6 +52,9 @@
         <set-header name="api-key" exists-action="delete" />
         <set-header name="x-api-key" exists-action="delete" />
         <set-header name="Ocp-Apim-Subscription-Key" exists-action="delete" />
+        <!-- API Management also reads a key from the query string (default name "subscription-key") and would
+             forward it. Both APIs must keep that default name, or this line must name theirs. -->
+        <set-query-parameter name="subscription-key" exists-action="delete" />
         <!-- The gateway's own identity calls the model; no Foundry key exists anywhere. -->
         <authentication-managed-identity resource="https://cognitiveservices.azure.com" />
         <!-- Spec 14.1. Five dimensions is the maximum; each keeps at most 100 distinct values. -->

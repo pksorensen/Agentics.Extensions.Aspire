@@ -485,6 +485,7 @@ public sealed class AzureApimProviderTests : IAsyncLifetime
         // The credential headers of both APIs and the bearer are removed or replaced before the model is called (spec §9.2).
         var deleted = inference.Element("inbound")!.Elements("set-header").Where(h => (string)h.Attribute("exists-action")! == "delete").Select(h => (string)h.Attribute("name")!).ToList();
         Assert.Superset(new HashSet<string> { "api-key", "x-api-key" }, deleted.ToHashSet());
+        Assert.Equal(("subscription-key", "delete"), ((string)inference.Element("inbound")!.Element("set-query-parameter")!.Attribute("name")!, (string)inference.Element("inbound")!.Element("set-query-parameter")!.Attribute("exists-action")!));
         Assert.NotNull(inference.Element("inbound")!.Element("authentication-managed-identity"));
         Assert.Equal("false", (string)inference.Element("backend")!.Element("forward-request")!.Attribute("buffer-response")!);
         // The retry-after variable the product's llm-token-limit writes is the one the global policy reads.

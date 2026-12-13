@@ -48,8 +48,8 @@ Foundry on its own cannot do it: a Foundry resource has two resource-wide keys a
 | `/openai/*` | `aip-openai` | `https://{resource}.openai.azure.com/openai` | subscription key in `api-key` or `Authorization: Bearer` |
 | `/anthropic/*` | `aip-anthropic` | `https://{resource}.services.ai.azure.com/anthropic` | subscription key in `x-api-key` or `Authorization: Bearer` |
 
-API Management routes to the API with the longest matching path, so the catch-all never sees `/openai` or
-`/anthropic`. The list of control-plane paths is the emulator's route table; a wildcard is used instead of
+The design assumes API Management routes to the API with the longest matching path, so that the catch-all
+never sees `/openai` or `/anthropic` (UNVERIFIED, see section 6). The list of control-plane paths is the emulator's route table; a wildcard is used instead of
 naming them so that a new control-plane endpoint needs no API Management change.
 
 ### Mapping
@@ -80,6 +80,8 @@ Installed once, by whoever owns the API Management service (files in `samples/ai
 | `api-inference.policy.xml` | APIs `aip-openai`, `aip-anthropic` | strips credentials, managed identity, token metrics, response headers |
 | `fragment-aip-registration-gate.xml` | policy fragment | blocked check, `GET models`, model resolution, caller context |
 
+`generate.py` beside them writes the four files from multi-line C#; the XML is what gets deployed.
+
 Written on every mint and every grant change, by the control plane through Resource Manager
 (`AzureApimProvider`, `AzureApimPolicy`):
 
@@ -104,10 +106,10 @@ path. The full table with all 37 probe ids is `foundry-apim-assessed-matrix.txt`
 | 9.1 | fixed paths, no redirect | Native | both APIs HTTPS-only |
 | 9.1 | `count_tokens` served | Policy | UNVERIFIED that Foundry serves the path |
 | 9.1 | `anthropic-version`, `anthropic-beta` unchanged | Native | |
-| 9.2 | key accepted in each header of `keyHeaders` | Native, with a narrower list | one header name per API plus bearer [L3]. Conforming only if discovery lists `authorization` alone; `x-api-key` then still works on `/anthropic` and `api-key` on `/openai`, unadvertised. Finding F1 |
+| 9.2 | key accepted in each header of `keyHeaders` | Native, with a narrower list | one header name per API plus bearer [L3]. Conforming only if discovery lists `authorization` alone (the emulator's discovery document has the three names fixed in `Discovery.cs`; making the list configurable is a change to shared code that this branch does not make); `x-api-key` then still works on `/anthropic` and `api-key` on `/openai`, unadvertised. Finding F1 |
 | 9.2 | `Authorization` wins over another header | **Cannot** | API Management reads the header first, bearer only if no header key [L3]. Finding F2 |
 | 9.2 | unknown key is `401 invalid_credential` | Policy | global `on-error` on `SubscriptionKeyNotFound` / `SubscriptionKeyInvalid` [L6] |
-| 9.2 | caller's credential never reaches the model | Policy | headers deleted; `authentication-managed-identity` replaces `Authorization` [L9] |
+| 9.2 | caller's credential never reaches the model | Policy | the key headers and the `subscription-key` query parameter deleted (API Management forwards the key by default [L3]); `authentication-managed-identity` replaces `Authorization` [L9] |
 | 9.3 | `GET models` is the grant, both shapes | Policy + Code | answered in the gate from the generated JSON |
 | 9.4 | role or granted platform model resolves, else `403 model_not_allowed` | Policy + Code | body read with `preserveContent`; rewritten only when the deployment is named differently |
 | 9.4 | response `model` is what the caller sent (SHOULD) | **Cannot** | needs the response body; a stream cannot be rewritten without buffering [L7]. Finding F4 |
@@ -153,8 +155,8 @@ with keys of its own uses), kind `azure-apim`.
 | `KeyHeader` | null | both APIs accept `Authorization: Bearer` |
 
 `auth` is `token` (the configured value is the bearer; for an emulator or a test), `client-secret` or
-`managed-identity`. The role the identity needs on the API Management service: write on products, product
-policies and subscriptions (API Management Service Contributor covers it; a custom role is narrower).
+`managed-identity`. The identity needs write access to products, product policies and subscriptions in the
+service; which built-in role is the narrowest that grants it was not looked up.
 
 Two modes, one adapter:
 
@@ -223,6 +225,14 @@ In this order; each is a claim the design rests on and Learn does not settle.
 7. `set-status` accepts expressions in `code` and `reason` (used for 404 and 5xx answers).
 8. The LLM log table has one row per request with tokens, or several; the usage query takes the maximum per
    `CorrelationId` to be safe.
+9. An API with an empty path and wildcard operations coexists with APIs on `openai` and `anthropic`, and the
+   longer path wins.
+10. Foundry's `/openai/v1/…` endpoints take the deployment name in the body's `model`. The whole model rewrite
+    rests on this; the classic `/openai/deployments/{name}/…` paths would need a URL rewrite instead.
+11. `context.LastError.Reason` is `BackendConnectionFailure` or `Timeout` when the backend cannot be reached.
+    If the strings differ, those cases answer `500 api_error` instead of `502 upstream_unavailable`.
+12. Every expression in the policy files compiles. Nothing has compiled them: the tests check that the files are
+    well-formed XML, that brackets and quotes balance, and that the names shared with the generator agree.
 
 ## 7. Findings for the spec
 
@@ -234,7 +244,7 @@ In this order; each is a claim the design rests on and Learn does not settle.
 | F4 | 9.4 | The response `model` cannot be rewritten in a stream without our code in the path | Keep it SHOULD, and name a response header (e.g. `{prefix}model`) as the conforming alternative |
 | F5 | 9.7 | The gateway's native monthly quota answers 403, and its rate limit has no `{prefix}limit` | Allow the native status as long as `code` is `token_limit_exceeded`; or keep 429 and accept that it needs an error policy |
 | F6 | 8.10, 9.8 | Suspension through a management API has no stated propagation time; 10 s is not something an operator can promise for a multi-region gateway | State the bound as "SHOULD within 10 s, MUST within the value discovery states" |
-| F7 | 9.2, 7.4 | Workload identity tokens on the data plane need a per-request lookup from token to registration | Mark class 2 as optional per platform in discovery, so a thin platform can say no |
+| F7 | 9.2, 7.4 | Workload identity tokens on the data plane need a per-request lookup from token to registration, which a gateway cannot do alone. Discovery's `credentials.workload: null` already lets a platform decline | None; say in §9.2 that class 2 applies only when `credentials.workload` is not null |
 | F8 | 8.7 | The same limit object is enforced by a different counter per upstream when a registration's roles span upstreams | Say that limits are per registration *per enforcing gateway* unless discovery says they are global |
 | F9 | 14.1 | Cached-token split and exact per-request usage are not available from every gateway's metering; streamed usage is estimated | Allow `cachedInputTokens` to be absent, and a `precision: estimated` marker on usage rows |
 | F10 | 5.2, 9.1 | With the gateway as origin, only models behind that gateway are served; a second upstream needs a second origin or our code in the path | Say explicitly that one platform MAY expose a catalogue served by one data plane only, or let discovery name a data-plane origin per surface |

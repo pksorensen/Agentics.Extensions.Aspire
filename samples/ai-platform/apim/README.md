@@ -11,8 +11,8 @@ them. Start with the "verify first" list in the design note.
 
 | Entity | Settings |
 | --- | --- |
-| API `aip-openai` | path `openai`, HTTPS only, backend `https://{resource}.openai.azure.com/openai`, subscription required, key header `api-key`, bearer enabled (`subscriptionKeyParameterNames.bearer`), operations `POST /*` and `GET /*` |
-| API `aip-anthropic` | path `anthropic`, HTTPS only, backend `https://{resource}.services.ai.azure.com/anthropic`, subscription required, key header `x-api-key`, bearer enabled, operations `POST /*` and `GET /*` |
+| API `aip-openai` | path `openai`, HTTPS only, backend `https://{resource}.openai.azure.com/openai`, subscription required, key header `api-key`, key query parameter `subscription-key` (the default), bearer enabled (`subscriptionKeyParameterNames.bearer`), operations `POST /*` and `GET /*` |
+| API `aip-anthropic` | path `anthropic`, HTTPS only, backend `https://{resource}.services.ai.azure.com/anthropic`, subscription required, key header `x-api-key`, key query parameter `subscription-key`, bearer enabled, operations `POST /*` and `GET /*` |
 | API `aip-platform` | empty path, HTTPS only, backend = the control plane, subscription **not** required, operations for every method on `/*` |
 | Managed identity of the service | role *Cognitive Services User* (or *Cognitive Services OpenAI User*) on the Foundry resource |
 | Diagnostic settings | gateway logs and LLM logs to a Log Analytics workspace, if the platform is to report usage |
@@ -29,6 +29,14 @@ them. Start with the "verify first" list in the design note.
 | `policies/product-registration.sample.xml` | Nowhere. An example of what the platform writes per registration |
 
 Deploy each with format `xml`: they are well-formed documents with escaped expressions, not the portal's raw form.
+
+To change an expression, edit it in `policies/generate.py` and run `python3 generate.py .` there; the script
+escapes it and writes the four static files. The test suite (`AzureApimProviderTests`) checks that the files are
+well-formed, that brackets and quotes balance and that the names shared with the generated product policy agree.
+It does not compile the expressions; only API Management can.
+
+Both inference APIs must keep the default query-parameter name for the key (`subscription-key`): the API policy
+deletes that parameter so a key sent in the URL does not reach the model service.
 
 ## The platform side
 
