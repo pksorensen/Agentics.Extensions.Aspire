@@ -20,7 +20,7 @@
     <!-- The model the caller named. Read from a copy of the body, so the body still streams to the backend. -->
     <set-variable name="aip-model" value="@{ if (context.Request.Method != &quot;POST&quot; || context.Request.Body == null) { return &quot;&quot;; } try { var model = context.Request.Body.As&lt;JObject&gt;(preserveContent: true)[&quot;model&quot;]; return model != null &amp;&amp; model.Type == JTokenType.String ? (string)model : &quot;&quot;; } catch (Exception) { return &quot;&quot;; } }" />
     <!-- The grant's entry for that name, when it is reachable over this surface's protocols. "" otherwise. -->
-    <set-variable name="aip-route" value="@{ var entry = ((JObject)context.Variables[&quot;aip-reg&quot;])[&quot;models&quot;][(string)context.Variables[&quot;aip-model&quot;]] as JObject; if (entry == null) { return &quot;&quot;; } var wanted = (string)context.Variables[&quot;aip-surface&quot;] == &quot;anthropic&quot; ? &quot;anthropic.&quot; : &quot;openai.&quot;; return ((JArray)entry[&quot;protocols&quot;]).Any(p =&gt; ((string)p).StartsWith(wanted)) ? entry.ToString(Formatting.None) : &quot;&quot;; }" />
+    <set-variable name="aip-route" value="@{ var entry = ((JObject)context.Variables[&quot;aip-reg&quot;])[&quot;models&quot;][(string)context.Variables[&quot;aip-model&quot;]] as JObject; if (entry == null) { return &quot;&quot;; } var wanted = (string)context.Variables[&quot;aip-surface&quot;] == &quot;anthropic&quot; ? &quot;anthropic.&quot; : &quot;openai.&quot;; return ((JArray)entry[&quot;protocols&quot;]).Any(p =&gt; ((string)p).StartsWith(wanted)) ? entry.ToString(Newtonsoft.Json.Formatting.None) : &quot;&quot;; }" />
     <set-variable name="aip-refuse" value="@{ var blocked = (string)((JObject)context.Variables[&quot;aip-reg&quot;])[&quot;blocked&quot;]; if (blocked.Length &gt; 0) { return blocked; } if ((bool)context.Variables[&quot;aip-is-models&quot;]) { return &quot;&quot;; } if (context.Request.Method != &quot;POST&quot;) { return &quot;not_found&quot;; } return ((string)context.Variables[&quot;aip-route&quot;]).Length == 0 ? &quot;model_not_allowed&quot; : &quot;&quot;; }" />
     <choose>
         <when condition="@(((string)context.Variables[&quot;aip-refuse&quot;]).Length &gt; 0)">
@@ -40,13 +40,13 @@
         var type = status == 401 ? "authentication_error" : status == 403 ? "permission_error" : status == 404 ? "not_found_error" : status == 429 ? "rate_limit_error" : "api_error";
         return new JObject(
             new JProperty("type", "error"),
-            new JProperty("error", new JObject(new JProperty("type", type), new JProperty("message", code + ": " + message)))).ToString(Formatting.None);
+            new JProperty("error", new JObject(new JProperty("type", type), new JProperty("message", code + ": " + message)))).ToString(Newtonsoft.Json.Formatting.None);
     }
     return new JObject(new JProperty("error", new JObject(
         new JProperty("message", message),
         new JProperty("type", status == 429 ? "rate_limit_error" : status &gt;= 500 ? "api_error" : "invalid_request_error"),
         new JProperty("param", code == "model_not_allowed" ? (JToken)"model" : JValue.CreateNull()),
-        new JProperty("code", code)))).ToString(Formatting.None);
+        new JProperty("code", code)))).ToString(Newtonsoft.Json.Formatting.None);
 }</set-body>
             </return-response>
         </when>
@@ -79,7 +79,7 @@
                             new JProperty("object", "list"),
                             new JProperty("data", new JArray(models.Properties().Select(p =&gt; new JObject(
                                 new JProperty("id", p.Name), new JProperty("object", "model"),
-                                new JProperty("created", created), new JProperty("owned_by", (string)reg["platform"])))))).ToString(Formatting.None);
+                                new JProperty("created", created), new JProperty("owned_by", (string)reg["platform"])))))).ToString(Newtonsoft.Json.Formatting.None);
                     }
                     int limit;
                     if (!int.TryParse(context.Request.Url.Query.GetValueOrDefault("limit", ""), out limit) || limit &lt; 1) { limit = 20; }
@@ -92,7 +92,7 @@
                             new JProperty("display_name", id), new JProperty("created_at", createdAt))))),
                         new JProperty("has_more", all.Count &gt; page.Count),
                         new JProperty("first_id", page.Count &gt; 0 ? (JToken)page[0] : JValue.CreateNull()),
-                        new JProperty("last_id", page.Count &gt; 0 ? (JToken)page[page.Count - 1] : JValue.CreateNull())).ToString(Formatting.None);
+                        new JProperty("last_id", page.Count &gt; 0 ? (JToken)page[page.Count - 1] : JValue.CreateNull())).ToString(Newtonsoft.Json.Formatting.None);
                 }</set-body>
             </return-response>
         </when>
@@ -104,7 +104,7 @@
             <set-body>@{
                 var body = context.Request.Body.As&lt;JObject&gt;(preserveContent: true);
                 body["model"] = (string)JObject.Parse((string)context.Variables["aip-route"])["d"];
-                return body.ToString(Formatting.None);
+                return body.ToString(Newtonsoft.Json.Formatting.None);
             }</set-body>
         </when>
     </choose>

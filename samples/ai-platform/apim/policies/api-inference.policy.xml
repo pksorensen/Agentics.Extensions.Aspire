@@ -37,13 +37,13 @@
         var type = status == 401 ? "authentication_error" : status == 403 ? "permission_error" : status == 404 ? "not_found_error" : status == 429 ? "rate_limit_error" : "api_error";
         return new JObject(
             new JProperty("type", "error"),
-            new JProperty("error", new JObject(new JProperty("type", type), new JProperty("message", code + ": " + message)))).ToString(Formatting.None);
+            new JProperty("error", new JObject(new JProperty("type", type), new JProperty("message", code + ": " + message)))).ToString(Newtonsoft.Json.Formatting.None);
     }
     return new JObject(new JProperty("error", new JObject(
         new JProperty("message", message),
         new JProperty("type", status == 429 ? "rate_limit_error" : status &gt;= 500 ? "api_error" : "invalid_request_error"),
         new JProperty("param", code == "model_not_allowed" ? (JToken)"model" : JValue.CreateNull()),
-        new JProperty("code", code)))).ToString(Formatting.None);
+        new JProperty("code", code)))).ToString(Newtonsoft.Json.Formatting.None);
 }</set-body>
                 </return-response>
             </when>
@@ -92,13 +92,13 @@
         var type = status == 401 ? "authentication_error" : status == 403 ? "permission_error" : status == 404 ? "not_found_error" : status == 429 ? "rate_limit_error" : "api_error";
         return new JObject(
             new JProperty("type", "error"),
-            new JProperty("error", new JObject(new JProperty("type", type), new JProperty("message", code + ": " + message)))).ToString(Formatting.None);
+            new JProperty("error", new JObject(new JProperty("type", type), new JProperty("message", code + ": " + message)))).ToString(Newtonsoft.Json.Formatting.None);
     }
     return new JObject(new JProperty("error", new JObject(
         new JProperty("message", message),
         new JProperty("type", status == 429 ? "rate_limit_error" : status &gt;= 500 ? "api_error" : "invalid_request_error"),
         new JProperty("param", code == "model_not_allowed" ? (JToken)"model" : JValue.CreateNull()),
-        new JProperty("code", code)))).ToString(Formatting.None);
+        new JProperty("code", code)))).ToString(Newtonsoft.Json.Formatting.None);
 }</set-body>
                 </return-response>
             </when>
