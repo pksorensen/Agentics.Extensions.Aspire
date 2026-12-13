@@ -13,7 +13,7 @@ namespace Aspire.Hosting;
 /// Hetzner's Inference API for an AppHost:
 /// <code>
 /// var hetzner = builder.AddHetzner("hetzner")
-///     .RunAsEmulator(e => e.WithScenarios("scenarios").WithTokenLimit(20).WithVat(0.25).WithInferencePort(7774));
+///     .RunAsEmulator(e => e.WithScenarios("scenarios").WithTokenLimit(20).WithInferencePort(7774));
 /// builder.AddProject&lt;Projects.Api&gt;("api").WithReference(hetzner);
 /// </code>
 /// Without <c>RunAsEmulator</c> (and always under publish) it is the real service, with the key and the API token

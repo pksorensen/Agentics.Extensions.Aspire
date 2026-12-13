@@ -104,7 +104,7 @@ public sealed class HetznerEmulatorBuilder
 
     internal string? ScenarioDirectory { get; private set; }
     internal int TokenLimit { get; private set; } = 20;
-    internal decimal Vat { get; private set; } = 0.25m;
+    internal decimal Vat { get; private set; }
     internal int RequestsPerMinute { get; private set; } = 100;
     internal int PropagationDelayMs { get; private set; }
     internal int ChunkSize { get; private set; } = 24;
@@ -150,7 +150,8 @@ public sealed class HetznerEmulatorBuilder
         return this;
     }
 
-    /// <summary>The VAT rate the management API adds to net prices and usage to give gross. Default 0.25.</summary>
+    /// <summary>The VAT rate the management API adds to net prices and usage to give gross. Default 0,
+    /// as a business account billed with reverse charge sees it (gross == net, measured).</summary>
     public HetznerEmulatorBuilder WithVat(double rate)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(rate);

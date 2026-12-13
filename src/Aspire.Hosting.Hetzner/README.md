@@ -11,7 +11,6 @@ var hetzner = builder.AddHetzner("hetzner")
     .RunAsEmulator(e => e
         .WithScenarios("scenarios")          // Foundry-emulator playback scenarios (*.yaml, *.json)
         .WithTokenLimit(20)                  // 21st token: 403 resource_limit_exceeded
-        .WithVat(0.25)                       // gross = net × 1.25 in the management API
         .WithInferencePort(7774)             // pin the ports when a URL must be a string at build time
         .WithManagementPort(7775));
 
@@ -68,7 +67,8 @@ port pinned (`WithInferencePort`), since a dynamic port is known only once the a
   - `cost_cap` must be between 1.00 and 20000.00.
   - The 21st token is refused (the limit is configurable).
   - `DELETE` makes the key a 401 at once.
-- Prices are the list prices in EUR per million tokens (net), with gross = net × (1 + VAT):
+- Prices are the list prices in EUR per million tokens (net). Gross = net × (1 + VAT); VAT defaults to 0, because a
+  business account is billed with reverse charge and the real API shows gross == net. `WithVat(0.25)` adds 25 %:
 
   | Model | Input | Cached | Output |
   | --- | --- | --- | --- |

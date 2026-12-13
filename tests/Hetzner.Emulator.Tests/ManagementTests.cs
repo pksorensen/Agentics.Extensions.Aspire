@@ -111,6 +111,16 @@ public sealed class ManagementTests
         Assert.Equal((HttpStatusCode)HetznerManagement.InvalidInputStatus, response.StatusCode);
         Assert.Equal("invalid_input", (string?)json["error"]!["code"]);
         Assert.Equal("cost_cap", (string?)json["error"]!["details"]!["fields"]![0]!["name"]);
+        Assert.Equal("invalid input in field 'cost_cap'", (string?)json["error"]!["message"]);
+    }
+
+    [Fact]
+    public async Task Cost_cap_out_of_range_has_the_measured_body()
+    {
+        using var emu = new Emulator();
+        var (response, body) = await emu.Send(Management(HttpMethod.Post, "/v1/inference_tokens", NewToken("tangkraft-cap", "0.00")));
+        Assert.Equal((HttpStatusCode)422, response.StatusCode);
+        Assert.Equal("{\"error\":{\"code\":\"invalid_input\",\"message\":\"invalid input in field 'cost_cap'\",\"details\":{\"fields\":[{\"name\":\"cost_cap\",\"messages\":[\"must be between 1.00 and 20000.00\"]}]}}}", body);
     }
 
     [Theory]
@@ -180,7 +190,7 @@ public sealed class ManagementTests
     [Fact]
     public async Task Inference_models_list_prices_net_and_gross_with_vat()
     {
-        using var emu = new Emulator();
+        using var emu = new Emulator(new HetznerBehaviour(Vat: 0.25m));
         var (response, json) = await emu.SendJson(Management(HttpMethod.Get, "/v1/inference_models"));
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal("3600", response.Headers.GetValues("ratelimit-limit").Single());
@@ -203,9 +213,9 @@ public sealed class ManagementTests
     }
 
     [Fact]
-    public async Task Vat_is_configurable()
+    public async Task Vat_defaults_to_zero_as_on_a_reverse_charge_account()
     {
-        using var emu = new Emulator(new HetznerBehaviour(Vat: 0m));
+        using var emu = new Emulator();
         var (_, json) = await emu.SendJson(Management(HttpMethod.Get, "/v1/inference_models"));
         var input = json["inference_models"]![0]!["prices"]!["unbatched"]!["input"]!;
         Assert.Equal((string?)input["net"], (string?)input["gross"]);
@@ -214,7 +224,7 @@ public sealed class ManagementTests
     [Fact]
     public async Task Usage_is_priced_per_model_line_and_summed_on_the_token()
     {
-        using var emu = new Emulator();
+        using var emu = new Emulator(new HetznerBehaviour(Vat: 0.25m));
         // The million scenario bills exactly 1M input and 50,000 output tokens on GLM-5.3-Flash: 0.10 + 0.02 = 0.12 net.
         Assert.Equal(HttpStatusCode.OK, (await emu.Send(Post("/v1/chat/completions", Chat("million")))).Response.StatusCode);
         var id = emu.State.Tokens.Single(t => t.Name == "tangkraft-dev").Id;

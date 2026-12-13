@@ -18,8 +18,8 @@ namespace Aspire.Hosting.Hetzner.Emulator;
 internal static partial class HetznerManagement
 {
     /// <summary>The status <c>invalid_input</c> answers with. 422 is what the real API answered for an
-    /// invalid <c>label_selector</c> (measured); the OpenAPI document does not pin it for a bad
-    /// <c>cost_cap</c>, so the same status is used for every validation failure.</summary>
+    /// invalid <c>label_selector</c> (measured), and what the OpenAPI document gives <c>invalid_input</c>; it is used
+    /// for every validation failure, <c>cost_cap</c> included (that body was measured, its status was not).</summary>
     internal const int InvalidInputStatus = 422;
 
     private const int RateLimit = 3600;
@@ -196,7 +196,7 @@ internal static partial class HetznerManagement
             return Invalid("cost_cap", "Missing data for required field 'net'.");
         if (!MoneyPattern().IsMatch(net) || !decimal.TryParse(net, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out cap))
             return Invalid("cost_cap", "String does not match expected pattern.");
-        if (cap is < 1.00m or > 20000.00m) return Invalid("cost_cap", "Must be greater than or equal to 1.00 and less than or equal to 20000.00.");
+        if (cap is < 1.00m or > 20000.00m) return Invalid("cost_cap", "must be between 1.00 and 20000.00");
         return null;
     }
 
