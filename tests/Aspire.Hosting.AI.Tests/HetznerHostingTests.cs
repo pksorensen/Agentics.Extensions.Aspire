@@ -98,6 +98,16 @@ public sealed class HetznerHostingTests
     }
 
     [Fact]
+    public async Task Shared_mode_with_an_api_token_passes_it_on_so_earlier_mode_tokens_are_cleaned_up()
+    {
+        var (ai, key, api) = Sample();
+        ai.WithHetzner(key, h => { h.ApiToken = api; h.Models(m => m.Add("chat-eu", "zai-org/GLM-5.3-Flash")); });
+        var hetzner = Upstream(await ConfigAsync(ai));
+        Assert.Equal("shared", Setting(hetzner, "upstreamKeys"));
+        Assert.False(string.IsNullOrEmpty(hetzner["native"]!["adminKeyVariable"]?.GetValue<string>()));
+    }
+
+    [Fact]
     public async Task Per_registration_carries_its_price_cap_labels_and_instance_in_the_invariant_culture()
     {
         var culture = CultureInfo.CurrentCulture;
