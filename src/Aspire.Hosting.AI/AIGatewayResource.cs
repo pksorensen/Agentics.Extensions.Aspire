@@ -54,6 +54,9 @@ public sealed class AIGatewayResource : Resource
     internal Dictionary<string, string> TierDefaults { get; } = new(StringComparer.Ordinal);
     /// <summary>How the emulator reaches each Foundry upstream, by upstream id. Not part of the neutral catalog.</summary>
     internal Dictionary<string, FoundryBinding> FoundryBindings { get; } = new(StringComparer.Ordinal);
+    /// <summary>OpenAI-compatible upstreams whose address and keys are another resource's, read at start (an emulator
+    /// on a dynamic port, or one added after the verb), by upstream id. Not part of the neutral catalog.</summary>
+    internal Dictionary<string, UpstreamResourceBinding> UpstreamResourceBindings { get; } = new(StringComparer.Ordinal);
 
     /// <summary>The upstreams, model routes and tier defaults the With* verbs declared: implementation-neutral and
     /// serialisable. <c>RunAsEmulator</c> translates it into the emulator's configuration; another implementation
@@ -106,6 +109,16 @@ public sealed class AIGatewayResource : Resource
 
     /// <summary>Emulator-side binding of a Foundry upstream: its Aspire endpoint, account and account key.</summary>
     internal sealed record FoundryBinding(EndpointReference Endpoint, string Account, Func<string> AccountKey);
+
+    /// <summary>Emulator-side binding of an OpenAI-compatible upstream backed by a resource. Each URL is a string or a
+    /// <see cref="ReferenceExpression"/> (Aspire resolves it for the platform's network); everything is read at start,
+    /// so it does not matter whether the resource's <c>RunAsEmulator</c> ran before or after the verb.</summary>
+    internal sealed record UpstreamResourceBinding(
+        Func<object> BaseUrl,
+        Func<object?> AnthropicBaseUrl,
+        Func<object?> AdminUrl,
+        Func<ParameterResource> ApiKey,
+        Func<ParameterResource?> AdminKey);
 
     internal static string PackageVersion { get; } =
         (typeof(AIGatewayResource).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "latest")

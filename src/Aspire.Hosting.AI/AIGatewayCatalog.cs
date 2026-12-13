@@ -40,7 +40,12 @@ public sealed record AIUpstreamDefinition(
     [JsonIgnore] public ParameterResource? ApiKey { get; init; }
 
     /// <summary>True when the upstream serves the Anthropic Messages API.</summary>
-    [JsonIgnore] public bool SpeaksAnthropic => Kind == AIUpstreamKinds.Fake || AnthropicBaseUrl is not null;
+    [JsonIgnore] public bool SpeaksAnthropic => Kind == AIUpstreamKinds.Fake || AnthropicBaseUrl is not null || AnthropicAtStart;
+
+    /// <summary>The upstream serves the Anthropic Messages API at an address known only at start (an emulator on a
+    /// dynamic port), so <see cref="AnthropicBaseUrl"/> is null like <see cref="BaseUrl"/>.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AnthropicAtStart { get; init; }
 
     /// <summary>How much of a request the platform handles itself: <see cref="AIDataPlaneModes.Full"/> (parse,
     /// enforce, translate, meter) or <see cref="AIDataPlaneModes.Passthrough"/> (judge credential, model and limits,

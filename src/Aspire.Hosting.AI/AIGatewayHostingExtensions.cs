@@ -520,7 +520,7 @@ public static class AIGatewayHostingExtensions
 
     // ---- internals ----------------------------------------------------------------------------
 
-    private static void AddWait(IResource waiter, IDistributedApplicationBuilder app, IResource dependency)
+    internal static void AddWait(IResource waiter, IDistributedApplicationBuilder app, IResource dependency)
     {
         if (ReferenceEquals(waiter, dependency)) return;
         if (waiter.Annotations.OfType<WaitAnnotation>().Any(w => ReferenceEquals(w.Resource, dependency))) return;
@@ -546,7 +546,17 @@ public static class AIGatewayHostingExtensions
 
         var users = AIGatewayDomainExtensions.WithProfiles(gateway,
             gateway.SignIn is { } signIn ? signIn.Users() : gateway.Users.Count > 0 ? gateway.Users.ToList() : DefaultUsers);
-        var tokens = new List<(string Token, EndpointReference Endpoint)>();
+        var tokens = new List<(string Token, object Value)>();
+        // A URL that is a string goes into the JSON as it is; an expression goes in as a token spliced back below.
+        string? Url(object? value, string token)
+        {
+            switch (value)
+            {
+                case null: return null;
+                case string literal: return container ? AIPlatformBinding.ForContainer(literal) : literal;
+                default: tokens.Add((token, value)); return token;
+            }
+        }
         // Translate the neutral catalog (AIGatewayResource.Catalog) into the emulator's configuration.
         var neutral = gateway.Catalog;
         var upstreams = neutral.Upstreams.Select((u, i) =>
@@ -556,18 +566,25 @@ public static class AIGatewayHostingExtensions
                 case AIUpstreamKinds.Fake:
                     return new AIPlatformUpstream(u.Id, u.Kind, "", "", "", Reply: u.Reply);
                 case AIUpstreamKinds.OpenAICompatible:
+                    // An upstream backed by a resource (an emulator) is read now: its address may be an endpoint known
+                    // only at start, and its keys may have been replaced by seeded ones after the verb ran.
+                    gateway.UpstreamResourceBindings.TryGetValue(u.Id, out var bound);
                     // The key travels in its own variable, bound to the secret parameter, never in the JSON (spec §9.2).
                     var variable = UpstreamKeyVariable(i);
-                    ctx.EnvironmentVariables[variable] = u.ApiKey
+                    ctx.EnvironmentVariables[variable] = bound?.ApiKey() ?? u.ApiKey
                         ?? throw new DistributedApplicationException($"Upstream '{u.Id}' names key parameter '{u.ApiKeyParameter}' but carries none.");
                     // The same for the admin key of the upstream's own key API. Which provider `Native.Kind`
                     // names is the emulator's to know: nothing here changes when a provider is added.
-                    var adminVariable = u.Native?.AdminKey is { } adminKey ? UpstreamAdminKeyVariable(i) : null;
-                    if (adminVariable is not null) ctx.EnvironmentVariables[adminVariable] = u.Native!.AdminKey!;
-                    return new AIPlatformUpstream(u.Id, u.Kind, u.BaseUrl!, "", "", ApiKeyVariable: variable, AnthropicBaseUrl: u.AnthropicBaseUrl)
+                    var adminKey = u.Native is null ? null : bound is not null ? bound.AdminKey() : u.Native.AdminKey;
+                    var adminVariable = adminKey is not null ? UpstreamAdminKeyVariable(i) : null;
+                    if (adminVariable is not null) ctx.EnvironmentVariables[adminVariable] = adminKey!;
+                    var baseUrl = bound is null ? u.BaseUrl! : Url(bound.BaseUrl(), $"__AIP_UPSTREAM_{i}_BASE__")!;
+                    var anthropicBaseUrl = bound is null ? u.AnthropicBaseUrl : Url(bound.AnthropicBaseUrl(), $"__AIP_UPSTREAM_{i}_ANTHROPIC__");
+                    var adminUrl = bound is null ? u.Native?.AdminUrl : Url(bound.AdminUrl(), $"__AIP_UPSTREAM_{i}_ADMIN__");
+                    return new AIPlatformUpstream(u.Id, u.Kind, baseUrl, "", "", ApiKeyVariable: variable, AnthropicBaseUrl: anthropicBaseUrl)
                     {
                         DataPlane = u.DataPlane == AIDataPlaneModes.Full ? null : u.DataPlane,
-                        Native = u.Native is { } n ? new AIPlatformNativeKeys(n.Kind, n.Keys, n.AdminUrl, adminVariable, n.Settings) : null,
+                        Native = u.Native is { } n ? new AIPlatformNativeKeys(n.Kind, n.Keys, adminUrl, adminVariable, n.Settings) : null,
                         UpstreamOnlyHeaders = u.UpstreamOnlyHeaders,
                         CallerContext = u.CallerContext,
                     };
@@ -624,7 +641,7 @@ public static class AIGatewayHostingExtensions
         await AIGatewayGitExtensions.AddEmulatorEnvironmentAsync(gateway, ctx, container).ConfigureAwait(false);
     }
 
-    private static AIPlatformToolCatalog? ToolCatalogConfig(AIGatewayResource gateway, List<(string Token, EndpointReference Endpoint)> tokens)
+    private static AIPlatformToolCatalog? ToolCatalogConfig(AIGatewayResource gateway, List<(string Token, object Value)> tokens)
     {
         if (gateway.ToolCatalog is not { } binding) return null;
         const string token = "__AIP_TOOL_CATALOG__";
@@ -648,7 +665,7 @@ public static class AIGatewayHostingExtensions
         new("anders.berg@tangkraft.test", "Anders Berg", true),
     ];
 
-    private static string BackchannelToken(List<(string Token, EndpointReference Endpoint)> tokens,
+    private static string BackchannelToken(List<(string Token, object Value)> tokens,
         MicrosoftTenantResource tenant)
     {
         const string token = "__AIP_SIGNIN_BACKCHANNEL__";
@@ -656,7 +673,9 @@ public static class AIGatewayHostingExtensions
         return token;
     }
 
-    private static ReferenceExpression Splice(string json, List<(string Token, EndpointReference Endpoint)> tokens)
+    /// <summary>The JSON with each token replaced by its value: an <see cref="EndpointReference"/> or a
+    /// <see cref="ReferenceExpression"/>, which Aspire resolves for the network of the resource that reads it.</summary>
+    private static ReferenceExpression Splice(string json, List<(string Token, object Value)> tokens)
     {
         var builder = new ReferenceExpressionBuilder();
         var rest = json;
@@ -670,7 +689,7 @@ public static class AIGatewayHostingExtensions
                 break;
             }
             builder.AppendLiteral(Escape(rest[..next.Index]));
-            builder.AppendValueProvider(next.t.Endpoint);
+            builder.AppendValueProvider(next.t.Value);
             rest = rest[(next.Index + next.t.Token.Length)..];
         }
         return builder.Build();

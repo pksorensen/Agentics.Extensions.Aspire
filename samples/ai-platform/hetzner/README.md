@@ -10,6 +10,21 @@ dotnet user-secrets set Parameters:hetzner-api-token '<Hetzner API token, read/w
 aspire start                                   # platform on http://localhost:7774
 ```
 
+## Without Hetzner: `Hetzner:Emulated=true`
+
+```bash
+Hetzner__Emulated=true Hetzner__UpstreamKeys=pool aspire start    # no secrets, no account, no money
+```
+
+The Hetzner emulator (`AddHetzner("hetzner").RunAsEmulator()`, built from this checkout) answers on
+`http://localhost:7772` (inference) and `:7773` (management), with a seeded inference key and API token, and the
+platform is wired to it with `ai.WithHetzner(hetzner, h => …)`. Every key mode works as it does at Hetzner: in
+`pool` and `registration` the platform mints, labels, lists and deletes tokens at the emulator. The models answer
+with the emulator's deterministic placeholder text (no scenarios are loaded). Its state is in `.local/hetzner/`.
+
+Ports: the platform on 7774, the dashboard on 7775, OTLP on 7776, the resource service on 7779, the emulator on
+7772 and 7773.
+
 ## The key toggle
 
 `Hetzner:UpstreamKeys` in `appsettings.json` (or `--Hetzner:UpstreamKeys=pool`); any other value stops the AppHost:

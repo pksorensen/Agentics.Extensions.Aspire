@@ -317,7 +317,8 @@ public static class AIGatewayLiteLlmExtensions
             {
                 yaml.Append($"  - model_name: {Q(model.PlatformModel)}\n    litellm_params:\n");
                 yaml.Append($"      model: {Q("openai/" + model.UpstreamModel)}\n");
-                yaml.Append($"      api_base: {Q(AIPlatformBinding.ForContainer(upstream.BaseUrl!))}\n");
+                yaml.Append($"      api_base: {Q(AIPlatformBinding.ForContainer(upstream.BaseUrl ?? throw new DistributedApplicationException(
+                    $"Upstream '{upstream.Id}' has no address before start (an emulator on a dynamic port): pin its port to put it behind LiteLLM.")))}\n");
                 yaml.Append($"      api_key: {Q("os.environ/" + variable)}\n");
                 yaml.Append($"    model_info:\n      aip_geography: [{string.Join(", ", model.Geography.Select(Q))}]\n");
                 yaml.Append($"      aip_family: {Q(model.Family)}\n      aip_upstream: {Q(upstream.Id)}\n");

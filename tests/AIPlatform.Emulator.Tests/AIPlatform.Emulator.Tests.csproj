@@ -19,6 +19,9 @@
     <ProjectReference Include="../../src/Aspire.Hosting.Foundry/Aspire.Hosting.Foundry.csproj" />
     <!-- A gateway with keys of its own, hosted in-process as the upstream of the thin-platform tests. -->
     <ProjectReference Include="../AIPlatform.FakeGateway/AIPlatform.FakeGateway.csproj" />
+    <!-- The real Hetzner emulator, in-process as the upstream of the chain tests (its library, not Hetzner.Emulator,
+         for the same one-Program reason as Foundry). -->
+    <ProjectReference Include="../../src/Aspire.Hosting.Hetzner/Aspire.Hosting.Hetzner.csproj" />
     <ProjectReference Include="../AIPlatform.FakeOpenAI/AIPlatform.FakeOpenAI.csproj" />
     <ProjectReference Include="../AIPlatform.FakeVendors/AIPlatform.FakeVendors.csproj" />
   </ItemGroup>

@@ -286,6 +286,78 @@ public static class AIGatewayHetznerExtensions
         return gateway.WithNativeKeys(name, Kind, options.ApiToken, options.ApiUrl, AINativeKeys.Mirrored, settings);
     }
 
+    /// <summary>
+    /// Adds Hetzner as upstream <paramref name="name"/>, with the address and credentials of an
+    /// <c>AddHetzner(...)</c> resource: the real service, or under <c>RunAsEmulator</c> the local emulator with its
+    /// seeded inference key and API token, so the whole chain runs with no Hetzner account and no money.
+    /// <code>
+    /// var hetzner = builder.AddHetzner("hetzner").RunAsEmulator();
+    /// ai.WithHetzner(hetzner, h => { h.UpstreamKeys = HetznerUpstreamKeys.Pool(2); h.Models(m => m.Add("chat-eu", "zai-org/GLM-5.3-Flash")); });
+    /// </code>
+    /// <para>The URLs and keys are read from the resource when the platform starts, as endpoint expressions, so the
+    /// platform reaches an emulator on a dynamic port and from a container. The neutral catalog carries the URLs as
+    /// strings only where they are known up front: the real service, or an emulator on pinned ports (null otherwise).
+    /// <see cref="HetznerOptions.ApiToken"/> defaults to the resource's API token whenever the platform mints, and
+    /// in shared mode against an emulator (so the admin usage report works). The platform waits for the emulator.</para>
+    /// </summary>
+    [AspireExport("withHetznerResource", MethodName = "withHetznerResource", RunSyncOnBackgroundThread = true)]
+    public static IResourceBuilder<AIGatewayResource> WithHetzner(this IResourceBuilder<AIGatewayResource> gateway,
+        IResourceBuilder<HetznerResource> hetzner, Action<HetznerOptions> configure, string name = "hetzner")
+    {
+        ArgumentNullException.ThrowIfNull(gateway);
+        ArgumentNullException.ThrowIfNull(hetzner);
+        ArgumentNullException.ThrowIfNull(configure);
+        var resource = hetzner.Resource;
+        var app = gateway.ApplicationBuilder;
+        string? Root(string? v1) => v1 is null ? null : v1.EndsWith("/v1", StringComparison.Ordinal) ? v1[..^3] : v1;
+        var inferenceRoot = Root(resource.InferenceUrlLiteral);
+        var managementUrl = resource.ManagementUrlLiteral;
+        IResourceBuilder<ParameterResource>? ownApiToken = null;
+
+        gateway.WithHetzner(app.CreateResourceBuilder(resource.InferenceKey), h =>
+        {
+            configure(h);
+            if (h.InferenceUrl is not null || h.ApiUrl is not null)
+                throw new DistributedApplicationException(
+                    $"Upstream '{name}' takes its URLs from Hetzner resource '{resource.Name}': leave InferenceUrl and ApiUrl unset.");
+            ownApiToken = h.ApiToken;
+            if (h.ApiToken is null && ((h.UpstreamKeys ?? HetznerUpstreamKeys.Shared).Mode != HetznerKeyMode.Shared || resource.IsEmulated))
+                h.ApiToken = app.CreateResourceBuilder(resource.ApiToken);
+            // A stand-in only until the binding below takes over: the verb wants absolute URLs.
+            h.InferenceUrl = inferenceRoot ?? InferenceUrl;
+            h.ApiUrl = managementUrl ?? HetznerResource.ManagementApiUrl;
+        }, name);
+
+        var upstreams = gateway.Resource.Upstreams;
+        var index = upstreams.FindIndex(u => u.Id == name);
+        var declared = upstreams[index];
+        var withAdmin = declared.Native?.AdminKey is not null;
+        // Unknown until start (an emulator on a dynamic port): null in the neutral catalog, as for Foundry.
+        upstreams[index] = declared with
+        {
+            BaseUrl = inferenceRoot is null ? null : inferenceRoot + "/v1",
+            AnthropicBaseUrl = inferenceRoot,
+            Native = declared.Native! with { AdminUrl = managementUrl?.TrimEnd('/') },
+            AnthropicAtStart = inferenceRoot is null,
+        };
+
+        gateway.Resource.UpstreamResourceBindings[name] = new AIGatewayResource.UpstreamResourceBinding(
+            BaseUrl: () => resource.Emulator is { } e ? ReferenceExpression.Create($"{e.InferenceEndpoint}/v1") : HetznerResource.InferenceApiUrl,
+            AnthropicBaseUrl: () => resource.Emulator is { } e ? ReferenceExpression.Create($"{e.InferenceEndpoint}") : InferenceUrl,
+            AdminUrl: () => resource.Emulator is { } e ? ReferenceExpression.Create($"{e.ManagementEndpoint}/v1") : HetznerResource.ManagementApiUrl,
+            ApiKey: () => resource.InferenceKey,
+            AdminKey: () => withAdmin ? ownApiToken?.Resource ?? resource.ApiToken : null);
+
+        // The platform waits for the emulator, whichever of RunAsEmulator was called first.
+        app.Eventing.Subscribe<BeforeStartEvent>((_, _) =>
+        {
+            if (resource.Emulator is { } emulator && gateway.Resource.Emulator is { } platform)
+                AIGatewayHostingExtensions.AddWait(platform, app, emulator.Runner.Resource);
+            return Task.CompletedTask;
+        });
+        return gateway;
+    }
+
     private static readonly System.Text.RegularExpressions.Regex LabelName = new(@"^[A-Za-z0-9]([A-Za-z0-9._-]{0,61}[A-Za-z0-9])?$");
     private static readonly System.Text.RegularExpressions.Regex DnsSubdomain = new(@"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$");
 

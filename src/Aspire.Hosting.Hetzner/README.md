@@ -39,6 +39,18 @@ secret `ParameterResource`s in both modes. An API that takes the base URL as a p
 port pinned (`WithInferencePort`), since a dynamic port is known only once the app runs;
 `InferenceUrlLiteral` is null otherwise.
 
+The AI gateway takes the resource itself, real or emulated, and reads both URLs and both credentials from it
+when the platform starts (endpoint expressions, so a dynamic port and a containerised platform work):
+
+```csharp
+var hetzner = builder.AddHetzner("hetzner").RunAsEmulator();
+ai.WithHetzner(hetzner, h =>
+{
+    h.UpstreamKeys = HetznerUpstreamKeys.Pool(2);   // the platform mints at the emulator with its seeded API token
+    h.Models(m => m.Add("chat-eu", "zai-org/GLM-5.3-Flash"));
+});
+```
+
 ## What the emulator does
 
 **Inference** (`{inference}/v1`, `Authorization: Bearer hit_…` on every route):
