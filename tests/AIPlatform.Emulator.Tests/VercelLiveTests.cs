@@ -51,9 +51,11 @@ public sealed class VercelLiveTests
         }
     }
 
-    private static Task<(HttpStatusCode Status, System.Text.Json.Nodes.JsonNode? Body, HttpResponseMessage Response)> Post(HttpClient c, string key, string path, object body, bool xApiKey = false) =>
+    private static Task<(HttpStatusCode Status, System.Text.Json.Nodes.JsonNode? Body, HttpResponseMessage Response)> Post(HttpClient c, string key, string path, object body, bool xApiKey = false,
+        Action<HttpRequestMessage>? tweak = null) =>
         SendAsync(c, HttpMethod.Post, path, null, body, r =>
         {
+            tweak?.Invoke(r);
             if (xApiKey) { r.Headers.TryAddWithoutValidation("x-api-key", key); r.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01"); }
             else r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
         });
@@ -80,6 +82,16 @@ public sealed class VercelLiveTests
         Assert.Equal(HttpStatusCode.OK, chat.Status);
         Assert.Equal("chat-fast", chat.Body!["model"]!.GetValue<string>());
         Assert.Null(chat.Body["choices"]![0]!["message"]!["provider_metadata"]);
+        Assert.Null(chat.Body["usage"]!["cost"]);                                            // billing is the admin report's
+        Assert.DoesNotContain("gen_", chat.Body["id"]!.GetValue<string>());
+        Assert.False(chat.Response.Headers.Contains("X-Matched-Path"));
+        Assert.DoesNotContain(chat.Response.Headers, h => h.Key.StartsWith("Access-Control-", StringComparison.OrdinalIgnoreCase));
+
+        // Measured: the gateway takes the model from ai-model-id over the body. Forwarded, this paid-only model would
+        // answer 403 (a 502 here); dropped, the granted model answers.
+        var steered = await Post(c, key, "/openai/v1/chat/completions", new { model = "chat-fast", max_completion_tokens = 64, messages = new[] { new { role = "user", content = "Hej" } } },
+            tweak: r => r.Headers.TryAddWithoutValidation("ai-model-id", "anthropic/claude-haiku-5.5"));
+        Assert.Equal(HttpStatusCode.OK, steered.Status);
 
         var stream = await Post(c, key, "/openai/v1/chat/completions", new { model = "chat-fast", stream = true, max_completion_tokens = 64, messages = new[] { new { role = "user", content = "Sig hej." } } });
         var text = await stream.Response.Content.ReadAsStringAsync(Ct);

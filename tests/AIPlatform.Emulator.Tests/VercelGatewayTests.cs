@@ -207,7 +207,8 @@ public sealed class VercelGatewayTests : IAsyncLifetime
         Assert.Equal("chat-fast", chat.Body!["model"]!.GetValue<string>());                  // §9.4
         Assert.Null(chat.Body["choices"]![0]!["message"]!["provider_metadata"]);            // §9.8
         Assert.Null(chat.Body["generationId"]);
-        Assert.Equal(0.000343, chat.Body["usage"]!["gateway_cost"]!.GetValue<double>());   // usage relayed as is, cost included
+        Assert.Null(chat.Body["usage"]!["gateway_cost"]);                                    // §14.1: prices are the admin report's
+        Assert.True(chat.Body["usage"]!["prompt_tokens"]!.GetValue<long>() > 0);
         Assert.False(chat.Response.Headers.Contains("x-vercel-id"));
         Assert.DoesNotContain(chat.Response.Headers, h => h.Key.StartsWith("x-ratelimit-", StringComparison.OrdinalIgnoreCase));
         Assert.Equal("global", chat.Response.Headers.GetValues("ai-platform-geography").Single());
@@ -351,26 +352,166 @@ public sealed class VercelGatewayTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task A_spent_budget_is_a_token_limit_with_a_short_retry_and_a_rate_limit_keeps_the_gateways_wait()
+    public async Task Spent_credit_is_a_503_naming_no_registration_limit_and_a_rate_limit_keeps_the_gateways_wait()
     {
         var c = Platform(Seed("\"budgetRetrySeconds\": \"120\""));
         var (_, key) = await RegisterAllAsync(c);
 
+        // A key budget (402 quota_for_entity_exceeded): the operator's, not this registration's monthly limit (§9.7).
         var broke = await Post(c, key, "/openai/v1/chat/completions", Chat("chat-fast", "[[vercel:402]]"));
-        Assert.Equal((HttpStatusCode)429, broke.Status);
-        Assert.Equal("token_limit_exceeded", broke.Body!["error"]!["code"]!.GetValue<string>());
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, broke.Status);
+        Assert.Null(broke.Body!["error"]!["code"]?.GetValue<string>());
+        Assert.Equal("api_error", broke.Body["error"]!["type"]!.GetValue<string>());
         Assert.Equal("120", broke.Response.Headers.GetValues("Retry-After").Single());
+        Assert.False(broke.Response.Headers.Contains("ai-platform-limit"));
 
+        // No credit on the account (402): the same, on the Messages surface.
         _gw.Keys[Shared].Balance = 0;
         var empty = await Post(c, key, "/anthropic/v1/messages", new { model = "chat-fast", max_tokens = 16, messages = new[] { new { role = "user", content = "Hej" } } }, anthropicStyle: true);
-        Assert.Equal((HttpStatusCode)429, empty.Status);
-        Assert.StartsWith("token_limit_exceeded", empty.Body!["error"]!["message"]!.GetValue<string>());
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, empty.Status);
+        Assert.Equal("api_error", empty.Body!["error"]!["type"]!.GetValue<string>());
+        Assert.DoesNotContain("token_limit_exceeded", empty.Body["error"]!["message"]!.GetValue<string>());
+        Assert.False(empty.Response.Headers.Contains("ai-platform-limit"));
         _gw.Keys[Shared].Balance = 5;
 
         var limited = await Post(c, key, "/openai/v1/chat/completions", Chat("chat-fast", "[[vercel:429]]"));
         Assert.Equal((HttpStatusCode)429, limited.Status);
         Assert.Equal("12", limited.Response.Headers.GetValues("Retry-After").Single());
         Assert.DoesNotContain(limited.Response.Headers, h => h.Key.StartsWith("x-ratelimit-", StringComparison.OrdinalIgnoreCase));
+        AssertNoLeak();
+    }
+
+    // =========================================================================================
+    // steering by header and by top-level body members; what the gateway's answer may carry
+    // =========================================================================================
+
+    /// <summary>The gateway's own list of control headers (its CORS answer, measured 2026-12-13), less the ones the
+    /// platform sets itself.</summary>
+    private static readonly string[] GatewayControlHeaders =
+    [
+        "ai-model-id", "ai-language-model-id", "ai-gateway-auth-method", "ai-gateway-protocol-version", "ai-language-model-streaming",
+        "ai-language-model-specification-version", "ai-reporting-tags", "ai-reporting-user", "http-referer", "x-title",
+        "x-ai-gateway-api-key", "idempotency-key", "x-vercel-ai-gateway-team", "x-vercel-gateway-extended-time", "x-session-id",
+        "x-session-affinity", "DPoP", "TypeSafe-Danger-Zone-Long-Context",
+    ];
+
+    [Fact]
+    public async Task A_caller_cannot_pick_the_model_with_a_header_or_any_other_gateway_control_header()
+    {
+        var c = Platform(Seed());
+        var (_, key) = await RegisterAllAsync(c);
+        // Granted chat-fast; ai-model-id would make the gateway serve another model and the answer would still say chat-fast.
+        void Steer(HttpRequestMessage r)
+        {
+            foreach (var h in GatewayControlHeaders)
+                r.Headers.TryAddWithoutValidation(h, h == "ai-model-id" || h == "ai-language-model-id" ? "google/fake-eu-chat" : "steer");
+            r.Headers.TryAddWithoutValidation("x-custom-anything", "steer");
+        }
+        var chat = await Post(c, key, "/openai/v1/chat/completions", Chat("chat-fast"), tweak: Steer);
+        Assert.Equal(HttpStatusCode.OK, chat.Status);
+        foreach (var h in GatewayControlHeaders.Append("x-custom-anything"))
+            Assert.False(_gw.Last!.Headers.ContainsKey(h.ToLowerInvariant()), $"{h} reached the gateway");
+        Assert.Equal("openai/gpt-5-mini", LastUpstreamBody["model"]!.GetValue<string>());
+
+        var messages = await Post(c, key, "/anthropic/v1/messages", new { model = "chat-fast", max_tokens = 16, messages = new[] { new { role = "user", content = "Hej" } } },
+            anthropicStyle: true, tweak: r => { Steer(r); r.Headers.TryAddWithoutValidation("anthropic-beta", "interleaved-thinking-2025-05-14"); });
+        Assert.Equal(HttpStatusCode.OK, messages.Status);
+        Assert.False(_gw.Last!.Headers.ContainsKey("ai-model-id"));
+        Assert.Equal("2023-06-01", _gw.Last.Headers["anthropic-version"]);                // the protocol's own headers still go
+        Assert.Equal("interleaved-thinking-2025-05-14", _gw.Last.Headers["anthropic-beta"]);
+        AssertNoLeak();
+    }
+
+    [Fact]
+    public async Task Top_level_fallback_models_provider_and_end_user_ids_are_removed()
+    {
+        var c = Platform(Seed());
+        var (_, key) = await RegisterAllAsync(c);
+        var body = new JsonObject
+        {
+            ["model"] = "chat-fast", ["models"] = new JsonArray("google/fake-eu-chat"), ["provider"] = new JsonObject { ["sort"] = "cost" },
+            ["safety_identifier"] = "anders.berg@tangkraft.test", ["temperature"] = 0.2,
+            ["tools"] = new JsonArray(new JsonObject { ["type"] = "function", ["function"] = new JsonObject { ["name"] = "price", ["parameters"] = new JsonObject { ["type"] = "object" } } }),
+            ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "Hej" }),
+        };
+        var chat = await SendAsync(c, HttpMethod.Post, "/openai/v1/chat/completions", null, body, r => r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key));
+        Assert.Equal(HttpStatusCode.OK, chat.Status);
+        var seen = LastUpstreamBody;
+        Assert.Null(seen["models"]);
+        Assert.Null(seen["provider"]);
+        Assert.Null(seen["safety_identifier"]);
+        Assert.Equal(0.2, seen["temperature"]!.GetValue<double>());   // ordinary parameters stay
+        Assert.NotNull(seen["tools"]);
+
+        // The fake obeys the top-level list when the primary fails: forwarded, an unknown primary would be served by it.
+        var raw = new JsonObject { ["model"] = "chat-fast", ["models"] = new JsonArray("google/fake-eu-chat"), ["input"] = "Hej" };
+        var responses = await SendAsync(c, HttpMethod.Post, "/openai/v1/responses", null, raw, r => r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key));
+        Assert.Equal(HttpStatusCode.OK, responses.Status);
+        Assert.Null(LastUpstreamBody["models"]);
+        AssertNoLeak();
+    }
+
+    [Fact]
+    public async Task An_answer_from_another_model_is_refused_when_whole_and_logged_when_streamed()
+    {
+        var c = Platform(Seed());
+        var (_, key) = await RegisterAllAsync(c);
+        var chat = await Post(c, key, "/openai/v1/chat/completions", Chat("chat-fast", "[[vercel:other-model]]"));
+        Assert.Equal(HttpStatusCode.BadGateway, chat.Status);
+        Assert.Contains("other than the one granted", chat.Body!["error"]!["message"]!.GetValue<string>());
+        Assert.DoesNotContain("fake-eu-chat", chat.Body.ToJsonString());
+
+        var stream = await Post(c, key, "/openai/v1/chat/completions", Chat("chat-fast", "[[vercel:other-model]]", stream: true));
+        Assert.Equal(HttpStatusCode.OK, stream.Status);
+        Assert.DoesNotContain("fake-eu-chat", await stream.Response.Content.ReadAsStringAsync(Ct));
+        lock (_logs) Assert.Contains(_logs, l => l.Contains("streamed an answer from model google/fake-eu-chat", StringComparison.Ordinal));
+
+        // The model asked for answers on every surface: no false refusal.
+        Assert.Equal(HttpStatusCode.OK, (await Post(c, key, "/openai/v1/responses", new { model = "chat-fast", input = "Hej" })).Status);
+        Assert.Equal(HttpStatusCode.OK, (await Post(c, key, "/anthropic/v1/messages", new { model = "chat-fast", max_tokens = 16, messages = new[] { new { role = "user", content = "Hej" } } }, anthropicStyle: true)).Status);
+        Assert.Equal(HttpStatusCode.OK, (await Post(c, key, "/openai/v1/embeddings", new { model = "embed", input = "hej" })).Status);
+        AssertNoLeak();
+    }
+
+    private static readonly string[] AllowedAnswerHeaders = ["Content-Type", "Content-Length", "Retry-After", "Cache-Control", "Date", "Transfer-Encoding"];
+
+    [Fact]
+    public async Task Answers_carry_no_gateway_header_no_billing_and_no_gateway_generation_id_on_any_surface()
+    {
+        var c = Platform(Seed("\"attribution\": \"true\""));
+        var (token, key) = await RegisterAllAsync(c);
+        var calls = new (string Path, object Body, bool Anthropic)[]
+        {
+            ("/openai/v1/chat/completions", Chat("chat-fast"), false),
+            ("/openai/v1/chat/completions", Chat("chat-fast", stream: true), false),
+            ("/openai/v1/responses", new { model = "chat-fast", input = "Hej" }, false),
+            ("/openai/v1/responses", new { model = "chat-fast", input = "Hej", stream = true }, false),
+            ("/anthropic/v1/messages", new { model = "chat-fast", max_tokens = 16, messages = new[] { new { role = "user", content = "Hej" } } }, true),
+            ("/anthropic/v1/messages", new { model = "chat-fast", max_tokens = 16, stream = true, messages = new[] { new { role = "user", content = "Hej" } } }, true),
+            ("/openai/v1/embeddings", new { model = "embed", input = "hej" }, false),
+        };
+        foreach (var (path, body, anthropic) in calls)
+        {
+            var r = await Post(c, key, path, body, anthropicStyle: anthropic);
+            Assert.Equal(HttpStatusCode.OK, r.Status);
+            var names = r.Response.Headers.Concat(r.Response.Content.Headers).Select(h => h.Key).ToList();
+            Assert.All(names, n => Assert.True(n.StartsWith("ai-platform-", StringComparison.OrdinalIgnoreCase) || AllowedAnswerHeaders.Contains(n, StringComparer.OrdinalIgnoreCase),
+                $"{path}: the gateway's header {n} reached the caller"));
+            var text = await r.Response.Content.ReadAsStringAsync(Ct);
+            foreach (var billing in new[] { "\"cost\"", "market_cost", "gateway_cost", "is_byok", "reporting_tag_write_cost", "surcharge_cost", "cost_details" })
+                Assert.DoesNotContain(billing, text);
+            Assert.DoesNotContain("gen_", text);
+            Assert.Contains("_tokens", text);   // token counts stay
+        }
+
+        // One stream, one id: every chunk carries the same platform id.
+        var chunks = await (await Post(c, key, "/openai/v1/chat/completions", Chat("chat-fast", stream: true))).Response.Content.ReadAsStringAsync(Ct);
+        var ids = chunks.Split('\n').Where(l => l.StartsWith("data: {", StringComparison.Ordinal))
+            .Select(l => JsonNode.Parse(l[6..])!["id"]!.GetValue<string>()).Distinct().ToList();
+        Assert.StartsWith("chatcmpl-", Assert.Single(ids));
+
+        var usage = await SendAsync(c, HttpMethod.Get, "/api/v1/usage?project=kundeservice", token);
+        Assert.True(usage.Body!["rows"]!.AsArray().Sum(r => r!["inputTokens"]?.GetValue<long>() ?? 0) > 0, "tokens still metered");
         AssertNoLeak();
     }
 
@@ -425,8 +566,8 @@ public sealed class VercelGatewayTests : IAsyncLifetime
         _gw.Keys[Shared].BudgetExceeded = true;
         // The revoked key is still parked; with both refused, the caller hears the gateway's verdict in protocol terms.
         var both = await Post(c, key, "/openai/v1/chat/completions", Chat("chat-fast"));
-        Assert.Equal((HttpStatusCode)429, both.Status);
-        Assert.Equal("token_limit_exceeded", both.Body!["error"]!["code"]!.GetValue<string>());
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, both.Status);
+        Assert.Null(both.Body!["error"]!["code"]?.GetValue<string>());   // the account's budget, not the registration's limit
 
         var admin = await TokenAsync(c, Anders, "ai.develop ai.admin");
         var report = await SendAsync(c, HttpMethod.Get, "/api/v1/admin/upstreams/vercel/native-usage", admin);

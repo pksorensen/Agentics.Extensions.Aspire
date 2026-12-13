@@ -91,6 +91,12 @@ public interface INativeKeyProvider
     /// anything. The caller's model name is put back by the platform itself.</summary>
     bool SanitizeAnswer(UpstreamConfig upstream, JsonObject answer) => false;
 
+    /// <summary>Full data plane only, before the platform puts the caller's model name back: the upstream model ids one
+    /// JSON answer (a body or one streamed event) says served the request, when the upstream says so (e.g. a routing
+    /// gateway's routing block). The platform compares them with the model it asked for: a non-streamed answer from
+    /// another model is refused with 502, a streamed one is logged. Empty: the answer does not say.</summary>
+    IReadOnlyCollection<string> ServedModels(UpstreamConfig upstream, JsonObject answer) => [];
+
     /// <summary>Removes secrets of the upstream's own shape (e.g. any key with its prefix, not only the one
     /// presented) from text that may reach the caller. A response header whose value it changes is not relayed.</summary>
     string RedactSecrets(UpstreamConfig upstream, string text) => text;
@@ -99,7 +105,10 @@ public interface INativeKeyProvider
 /// <summary>A refused upstream request, as the provider reads it.</summary>
 /// <param name="Kind">What happened.</param>
 /// <param name="RetryAfterSeconds">When it is worth trying again, when the provider knows.</param>
-public sealed record UpstreamRefusal(UpstreamRefusalKind Kind, int? RetryAfterSeconds = null);
+/// <param name="AccountWide">For <see cref="UpstreamRefusalKind.CostCap"/>: the cap is the upstream account's credit or
+/// a budget the operator set, not a monthly cap per registration. The platform then answers <c>503</c> with
+/// <c>Retry-After</c> and names no protocol limit (spec §9.7 limits are per registration).</param>
+public sealed record UpstreamRefusal(UpstreamRefusalKind Kind, int? RetryAfterSeconds = null, bool AccountWide = false);
 
 public enum UpstreamRefusalKind
 {
@@ -141,6 +150,11 @@ public sealed class NativeKeyUnavailableException(string message) : Exception(me
 /// request (<see cref="INativeKeyProvider.PickKey"/>), e.g. from a pool it owns, instead of the one
 /// <see cref="UpstreamConfig.ApiKey"/>.</param>
 /// <param name="Maintained">The platform's background loop calls <see cref="INativeKeyProvider.MaintainAsync"/>.</param>
+/// <param name="ForwardedRequestHeaders">An allowlist: when set, only these caller request headers (exact names, any
+/// case) go upstream, for an upstream that takes routing instructions from headers it does not document in full.
+/// Null: every header but the built-in and <paramref name="UpstreamOnlyHeaderPrefixes"/> denylists.</param>
+/// <param name="RelayedResponseHeaders">An allowlist: when set, only these upstream response headers reach the
+/// caller (the platform's own <c>ai-platform-*</c> are added after). Null: every header but the denylists.</param>
 public sealed record NativeCapabilities(
     bool PerCredentialKeys = false,
     bool CallerChosenKey = false,
@@ -153,7 +167,9 @@ public sealed record NativeCapabilities(
     string? KeyHeader = null,
     bool BearerOnly = false,
     bool ProviderPicksKey = false,
-    bool Maintained = false);
+    bool Maintained = false,
+    IReadOnlyList<string>? ForwardedRequestHeaders = null,
+    IReadOnlyList<string>? RelayedResponseHeaders = null);
 
 /// <summary>Everything a provider may use to mint or re-scope one native key.</summary>
 /// <param name="Upstream">The upstream: its base URL, and under <see cref="UpstreamConfig.Native"/> the admin URL,

@@ -78,12 +78,21 @@ namespace AIPlatform.Emulator.Native;
 /// model answers 404 <c>model_not_found</c> (also 502); a region no provider of the model serves answers 400
 /// <c>NoInferenceEndpointProvidersError</c> (also 502); a rate limit answers 429 <c>rate_limit_exceeded</c> with
 /// <c>Retry-After</c> and <c>x-ratelimit-*</c> (free tier: 5 requests a minute per model); no positive credit balance
-/// answers 402 (documented), a key budget 402 <c>quota_for_entity_exceeded</c> (documented), both answered 429
-/// <c>token_limit_exceeded</c> with <c>Retry-After: budgetRetrySeconds</c>. Answers name the serving provider in
+/// answers 402 (documented), a key budget 402 <c>quota_for_entity_exceeded</c> (documented), both answered 503
+/// <c>api_error</c> with <c>Retry-After: budgetRetrySeconds</c> and no protocol limit named (the account's credit is
+/// not a registration's limit, spec §9.7). Answers name the serving provider in
 /// <c>provider_metadata</c>/<c>providerMetadata</c> (body and last stream event) and in error messages; the platform
 /// removes the metadata and replaces provider names in relayed error messages. The usage object carries
-/// <c>cost</c>, <c>market_cost</c>, <c>gateway_cost</c>, <c>is_byok</c> and reasoning tokens; it is relayed as is and
-/// the platform meters tokens from it. <c>GET /v1/credits</c> reads the balance; <c>GET /v1/report</c> (spend per
+/// <c>cost</c>, <c>market_cost</c>, <c>gateway_cost</c>, <c>surcharge_cost</c>, <c>reporting_tag_write_cost</c>,
+/// <c>is_byok</c> and <c>cost_details</c> beside the token counts; the platform meters tokens from it and removes the
+/// billing members (prices are the admin report's, spec §14.1). The top-level <c>id</c> is the gateway's generation id
+/// (<c>gen_…</c>, also in <c>X-Generation-Id</c>); it becomes a platform id. Only <c>Content-Type</c>,
+/// <c>Retry-After</c> and <c>Cache-Control</c> of the gateway's response headers are relayed, and only
+/// <c>anthropic-version</c>, <c>anthropic-beta</c> and <c>accept</c> of the caller's request headers are forwarded:
+/// the gateway takes the model from an <c>ai-model-id</c> header over the body (measured), and the top-level
+/// <c>models</c> fallback list (measured) and <c>provider</c> (documented) are removed with
+/// <c>providerOptions.gateway</c>. An answer whose routing block or model names another model than the one asked for
+/// is refused with 502 (logged when it was streamed). <c>GET /v1/credits</c> reads the balance; <c>GET /v1/report</c> (spend per
 /// user, model, key, …) answers 403 below the Pro plan and is billed per query, so it is only asked when
 /// <c>spendReport: true</c>.
 /// </para>
@@ -109,12 +118,41 @@ public sealed class VercelProvider : INativeKeyProvider, INativeKeyAdmin, IHoste
     /// describe the platform's account (its rate limits) or the gateway's routing. Both ways.</summary>
     private static readonly string[] GatewayHeaders = ["ai-reporting-", "x-session-id", "x-ratelimit-", "ai-gateway-", "x-ai-gateway-"];
 
-    private static readonly NativeCapabilities SharedCaps = new(UpstreamOnlyHeaderPrefixes: GatewayHeaders);
+    /// <summary>The only caller request headers that go to the gateway. Measured 2026-12-13: the gateway takes the model
+    /// from an <c>ai-model-id</c> header over the body's <c>model</c>, and its CORS answer lists some thirty more control
+    /// headers (<c>ai-gateway-auth-method</c>, <c>x-vercel-ai-gateway-team</c>, <c>x-session-affinity</c>,
+    /// <c>idempotency-key</c>, <c>DPoP</c>, …), so a denylist cannot keep up. The platform's own (the key, the
+    /// content type, <c>ai-reporting-user</c>) are added after.</summary>
+    private static readonly string[] ForwardedHeaders = ["anthropic-version", "anthropic-beta", "accept"];
+
+    /// <summary>The only gateway response headers that reach the caller. Everything else names the gateway
+    /// (<c>Server: Vercel</c>, <c>X-Matched-Path</c>, <c>X-Generation-Id</c>, <c>x-vercel-id</c>) or sets a policy that is
+    /// the platform's to set (<c>Access-Control-*</c>, <c>Strict-Transport-Security</c>).</summary>
+    private static readonly string[] RelayedHeaders = ["Content-Type", "Retry-After", "Cache-Control"];
+
+    private static readonly NativeCapabilities SharedCaps = new(UpstreamOnlyHeaderPrefixes: GatewayHeaders,
+        ForwardedRequestHeaders: ForwardedHeaders, RelayedResponseHeaders: RelayedHeaders);
     private static readonly NativeCapabilities PoolCaps = SharedCaps with { ProviderPicksKey = true };
 
     /// <summary>The members of an answer that name the gateway's routing: the serving provider, its attempts, its
     /// response ids and the gateway's generation id.</summary>
     private static readonly string[] RoutingMembers = ["provider_metadata", "providerMetadata", "generationId", "generation_id"];
+
+    /// <summary>The gateway's billing members of a <c>usage</c> object (measured 2026-12-13 on chat, streamed and not;
+    /// documented for the generation record). Upstream prices are the admin report's (spec §14.1), and
+    /// <c>is_byok</c>, <c>gateway_cost</c> and <c>reporting_tag_write_cost</c> name the gateway and its setup.</summary>
+    private static readonly string[] BillingMembers = ["cost", "market_cost", "gateway_cost", "surcharge_cost", "reporting_tag_write_cost",
+        "is_byok", "cost_details", "upstream_inference_cost", "total_cost"];
+
+    /// <summary>Top-level body members by which a caller routes the gateway: a fallback list (<c>models</c>, measured:
+    /// obeyed when the primary fails), provider sorting (<c>provider</c>, documented shorthand for
+    /// <c>providerOptions.gateway.sort</c>), and end-user identifiers that land in the gateway's reporting
+    /// (<c>user</c>, <c>safety_identifier</c>, documented as mapped to <c>providerOptions.gateway.safetyIdentifier</c>).</summary>
+    private static readonly string[] RoutingBodyMembers = ["models", "provider", "provider_options", "user", "safety_identifier"];
+
+    /// <summary>A secret per process: a gateway generation id becomes a platform id through it, the same for every
+    /// event of one answer, and cannot be turned back.</summary>
+    private static readonly byte[] IdSalt = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
 
     private static readonly string[] Regions = ["eu", "us", "au", "jp"];
 
@@ -257,10 +295,9 @@ public sealed class VercelProvider : INativeKeyProvider, INativeKeyAdmin, IHoste
             if (options.Count == 0) body.Remove("providerOptions");
         }
         else body.Remove("providerOptions");
-        body.Remove("provider_options");
-        // A Chat Completions `user` lands in Vercel's spend reporting (and is billed there); the caller may have put a
-        // person's address in it. The platform's own attribution, if any, goes in a header that overrides it anyway.
-        body.Remove("user");
+        // A Chat Completions `user` (and `safety_identifier`) lands in Vercel's spend reporting (and is billed there);
+        // the caller may have put a person's address in it. The platform's own attribution, if any, goes in a header.
+        foreach (var member in RoutingBodyMembers) body.Remove(member);
 
         var gateway = new JsonObject();
         if (s.InferenceRegion is { } region) gateway["inferenceRegion"] = new JsonObject { ["scope"] = "zone", ["geoRegion"] = region };
@@ -290,6 +327,7 @@ public sealed class VercelProvider : INativeKeyProvider, INativeKeyAdmin, IHoste
         var providers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         CollectProviders(answer, providers, 0);
         var changed = Strip(answer, 0);
+        changed |= RewriteIds(answer, 0);
         if (answer["error"] is JsonObject error)
         {
             if (error["param"] is JsonObject) { error.Remove("param"); changed = true; }
@@ -334,11 +372,69 @@ public sealed class VercelProvider : INativeKeyProvider, INativeKeyAdmin, IHoste
         {
             foreach (var member in RoutingMembers)
                 changed |= o.Remove(member);
+            // Only inside a `usage` object: a `cost` key elsewhere (a tool call's arguments) is content.
+            if (o["usage"] is JsonObject usage)
+                foreach (var member in BillingMembers)
+                    changed |= usage.Remove(member);
             foreach (var (_, value) in o.ToList()) changed |= Strip(value, depth + 1);
         }
         else if (node is JsonArray a)
             foreach (var item in a) changed |= Strip(item, depth + 1);
         return changed;
+    }
+
+    /// <summary>A gateway generation id (<c>gen_…</c>) as the top-level <c>id</c> of an answer, of a Responses
+    /// <c>response</c> or of a Messages <c>message</c> becomes a platform id of the surface's own shape: stable
+    /// across the events of one answer, not reversible.</summary>
+    private static bool RewriteIds(JsonObject o, int depth)
+    {
+        var changed = false;
+        if (o["id"] is JsonValue v && v.TryGetValue<string>(out var id) && id.StartsWith("gen_", StringComparison.Ordinal))
+        {
+            var prefix = (string?)(o["object"] as JsonValue) switch
+            {
+                "response" => "resp_",
+                "chat.completion" or "chat.completion.chunk" => "chatcmpl-",
+                _ => (string?)(o["type"] as JsonValue) == "message" ? "msg_" : "chatcmpl-",
+            };
+            var hash = System.Security.Cryptography.HMACSHA256.HashData(IdSalt, Encoding.UTF8.GetBytes(id));
+            o["id"] = prefix + Convert.ToHexString(hash, 0, 12).ToLowerInvariant();
+            changed = true;
+        }
+        if (depth == 0)
+            foreach (var inner in new[] { "response", "message" })
+                if (o[inner] is JsonObject nested) changed |= RewriteIds(nested, 1);
+        return changed;
+    }
+
+    public IReadOnlyCollection<string> ServedModels(UpstreamConfig upstream, JsonObject answer)
+    {
+        var served = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // The model the answer names, when it carries its creator (a Responses stream's last event names it without).
+        void Named(JsonNode? m)
+        {
+            if (m is JsonValue v && v.TryGetValue<string>(out var id) && id.Contains('/')) served.Add(id);
+        }
+        Named(answer["model"]);
+        Named(answer["response"]?["model"]);
+        Named(answer["message"]?["model"]);
+        CollectRouted(answer, served, 0);
+        return served;
+    }
+
+    /// <summary>The routing block's <c>originalModelId</c>/<c>canonicalSlug</c>: the model the gateway served.</summary>
+    private static void CollectRouted(JsonNode? node, HashSet<string> into, int depth)
+    {
+        if (depth > 12 || node is null) return;
+        if (node is JsonObject o)
+        {
+            if (o["routing"] is JsonObject routing)
+                foreach (var key in new[] { "originalModelId", "canonicalSlug" })
+                    if (routing[key] is JsonValue v && v.TryGetValue<string>(out var id) && id.Contains('/')) into.Add(id);
+            foreach (var (_, value) in o) CollectRouted(value, into, depth + 1);
+        }
+        else if (node is JsonArray a)
+            foreach (var item in a) CollectRouted(item, into, depth + 1);
     }
 
     private static bool Redact(JsonNode? node, int depth)
@@ -387,8 +483,9 @@ public sealed class VercelProvider : INativeKeyProvider, INativeKeyAdmin, IHoste
             case 401:
                 return null;   // the key: KeyRejected, answered 502 (never invalid_credential: the caller's key was good)
             case 402:
-                // No positive credit balance, or a key's budget (quota_for_entity_exceeded): a budget, not a month.
-                return new UpstreamRefusal(UpstreamRefusalKind.CostCap, S(upstream).BudgetRetrySeconds);
+                // No positive credit balance, or a key's budget (quota_for_entity_exceeded): the account's or the
+                // operator's, not a registration's monthly limit. A pool moves on to another key; otherwise 503.
+                return new UpstreamRefusal(UpstreamRefusalKind.CostCap, S(upstream).BudgetRetrySeconds, AccountWide: true);
             case 403:
                 // Measured: a model the account's plan does not cover ("Free tier users do not have access to this
                 // model", no_providers_available), and ZDR on an account that cannot have it (permission_denied). The

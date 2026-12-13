@@ -70,6 +70,14 @@ public sealed class NativeKeys : BackgroundService
         || CapabilitiesOf(upstream).UpstreamOnlyHeaderPrefixes is { } prefixes
         && prefixes.Any(p => header.StartsWith(p, StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>A caller request header may go upstream: true unless the provider keeps an allowlist without it.</summary>
+    public bool ForwardsRequestHeader(UpstreamConfig upstream, string header) =>
+        CapabilitiesOf(upstream).ForwardedRequestHeaders is not { } allowed || allowed.Contains(header, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>An upstream response header may reach the caller: true unless the provider keeps an allowlist without it.</summary>
+    public bool RelaysResponseHeader(UpstreamConfig upstream, string header) =>
+        CapabilitiesOf(upstream).RelayedResponseHeaders is not { } allowed || allowed.Contains(header, StringComparer.OrdinalIgnoreCase);
+
     /// <summary>The native key value of a credential, derived, so nothing is stored and a lost upstream can be refilled.</summary>
     public string Derive(UpstreamConfig upstream, string credentialId) =>
         CapabilitiesOf(upstream).DerivedKeyPrefix

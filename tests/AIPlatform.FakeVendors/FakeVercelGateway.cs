@@ -66,7 +66,10 @@ public sealed class FakeVercelGatewayState
 /// answers 200 with a key in the model's text. It obeys a caller's <c>providerOptions.gateway.models</c> (serves the
 /// fallback when the primary is unknown), so a platform that forwards it lets a caller reach an ungranted model.</para>
 /// <para>Triggers in the body: <c>[[vercel:echo]]</c>, <c>[[vercel:answer-echo]]</c>, <c>[[vercel:402]]</c>,
-/// <c>[[vercel:429]]</c>, <c>[[vercel:500]]</c>.</para>
+/// <c>[[vercel:429]]</c>, <c>[[vercel:500]]</c>, <c>[[vercel:other-model]]</c> (serves another model, as a team
+/// routing rule would). It also obeys an <c>ai-model-id</c> header over the body and a top-level <c>models</c>
+/// fallback list, and stamps <c>Server</c>, <c>X-Matched-Path</c>, <c>X-Generation-Id</c>, CORS and HSTS headers,
+/// all measured on the real gateway.</para>
 /// </summary>
 public static class FakeVercelGatewayApp
 {
@@ -89,6 +92,11 @@ public static class FakeVercelGatewayApp
         http.Response.Headers["x-ratelimit-limit-requests"] = "5";
         http.Response.Headers["x-ratelimit-remaining-requests"] = "4";
         http.Response.Headers.Server = "Vercel";
+        // Measured on every answer: the gateway's own CORS (naming its control headers) and HSTS.
+        http.Response.Headers.AccessControlAllowOrigin = "*";
+        http.Response.Headers.AccessControlAllowHeaders = "Content-Type, Authorization, ai-model-id, ai-reporting-user, x-ai-gateway-api-key, x-vercel-ai-gateway-team, x-session-affinity";
+        http.Response.Headers.AccessControlExposeHeaders = "retry-after, x-ai-gateway-token-count";
+        http.Response.Headers.StrictTransportSecurity = "max-age=63072000; includeSubDomains; preload";
     }
 
     private static void Record(HttpContext http, FakeVercelGatewayState state, byte[] raw)
@@ -218,12 +226,18 @@ public static class FakeVercelGatewayApp
         foreach (var tag in http.Request.Headers["ai-reporting-tags"].ToString().Split(',', StringSplitOptions.RemoveEmptyEntries))
             if (tag.Trim().Length > 64) return Error(http, 400, "invalid_request_error", "Invalid ai-reporting-tags header: tag exceeds 64 characters");
 
-        var requested = (string?)(body["model"] as JsonValue) ?? "";
+        // Measured: an ai-model-id header wins over the body's model.
+        var requested = http.Request.Headers["ai-model-id"].ToString() is { Length: > 0 } fromHeader ? fromHeader : (string?)(body["model"] as JsonValue) ?? "";
         var gateway = body["providerOptions"]?["gateway"] as JsonObject;
         var model = state.Catalogue.FirstOrDefault(m => m.Id == requested);
-        // The gateway obeys a caller's fallback list: the primary missing, it serves the first fallback it knows.
-        if (model is null && gateway?["models"] is JsonArray fallbacks)
-            model = fallbacks.Select(f => state.Catalogue.FirstOrDefault(m => m.Id == (string?)(f as JsonValue))).FirstOrDefault(m => m is not null);
+        // The gateway obeys a caller's fallback list (providerOptions.gateway.models, or the top-level models,
+        // both measured): the primary missing, it serves the first fallback it knows.
+        foreach (var list in new[] { gateway?["models"], body["models"] })
+            if (model is null && list is JsonArray fallbacks)
+                model = fallbacks.Select(f => state.Catalogue.FirstOrDefault(m => m.Id == (string?)(f as JsonValue))).FirstOrDefault(m => m is not null);
+        // A routing fallback of the gateway's own (a team rule): serves another model than the one asked for.
+        if (model is not null && text.Contains("[[vercel:other-model]]", StringComparison.Ordinal))
+            model = state.Catalogue.First(m => m.Type == model.Type && m.Id != model.Id && !m.PaidOnly);
         if (model is null) return Error(http, 404, "model_not_found", $"Model '{requested}' not found");
 
         if (key.Revoked) return Error(http, 401, "authentication_error", "Authentication failed.");
@@ -269,6 +283,7 @@ public static class FakeVercelGatewayApp
         };
         if (http.Request.Headers.ContainsKey("ai-reporting-user")) usage["reporting_tag_write_cost"] = 0.000075;
         var id = "gen_" + Guid.NewGuid().ToString("n")[..26];
+        http.Response.Headers["X-Generation-Id"] = id;
         switch (path)
         {
             case "/v1/embeddings":
@@ -276,7 +291,7 @@ public static class FakeVercelGatewayApp
                 {
                     ["object"] = "list", ["model"] = model.Id,
                     ["data"] = new JsonArray(new JsonObject { ["object"] = "embedding", ["index"] = 0, ["embedding"] = new JsonArray(0.1, -0.2, 0.3) }),
-                    ["usage"] = new JsonObject { ["prompt_tokens"] = input, ["total_tokens"] = input },
+                    ["usage"] = new JsonObject { ["prompt_tokens"] = input, ["total_tokens"] = input, ["cost"] = 0.00000001, ["is_byok"] = false },
                     ["providerMetadata"] = Routing(model.Id),
                 }, FakeVendor.Web);
             case "/v1/chat/completions" when stream:
@@ -307,7 +322,7 @@ public static class FakeVercelGatewayApp
                 }, FakeVendor.Web);
             case "/v1/responses":
             {
-                var responseUsage = new JsonObject { ["input_tokens"] = input, ["output_tokens"] = output, ["total_tokens"] = input + output };
+                var responseUsage = new JsonObject { ["input_tokens"] = input, ["output_tokens"] = output, ["total_tokens"] = input + output, ["cost"] = 0.000343, ["is_byok"] = false };
                 JsonObject Response(string served, string status, bool done) => new()
                 {
                     ["id"] = id, ["object"] = "response", ["status"] = status, ["model"] = served,
@@ -335,7 +350,7 @@ public static class FakeVercelGatewayApp
                         ["id"] = id, ["type"] = "message", ["role"] = "assistant", ["model"] = model.Id,
                         ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = reply }),
                         ["stop_reason"] = "end_turn", ["stop_sequence"] = null,
-                        ["usage"] = new JsonObject { ["input_tokens"] = input, ["output_tokens"] = output },
+                        ["usage"] = new JsonObject { ["input_tokens"] = input, ["output_tokens"] = output, ["cost"] = 0.000343, ["gateway_cost"] = 0.000343, ["is_byok"] = false },
                         ["provider_metadata"] = Routing(model.Id),
                     }, FakeVendor.Web);
                 return Sse([
@@ -354,7 +369,7 @@ public static class FakeVercelGatewayApp
                     ("message_delta", new JsonObject
                     {
                         ["type"] = "message_delta", ["delta"] = new JsonObject { ["stop_reason"] = "end_turn" },
-                        ["usage"] = new JsonObject { ["output_tokens"] = output }, ["provider_metadata"] = Routing(model.Id),
+                        ["usage"] = new JsonObject { ["output_tokens"] = output, ["cost"] = 0.000343, ["market_cost"] = 0.000343 }, ["provider_metadata"] = Routing(model.Id),
                     }),
                     ("message_stop", new JsonObject { ["type"] = "message_stop" }),
                 ], done: false);
