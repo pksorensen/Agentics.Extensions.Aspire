@@ -479,6 +479,25 @@ public sealed class OpenAIProviderTests : IAsyncLifetime
         Assert.Contains("protocol.unavailable", denied.Body!.ToJsonString());
     }
 
+    /// <summary>What the hosting verb refuses, a hand-written configuration can still say: a model on the OpenAI
+    /// upstream that lists <c>anthropic.messages</c>. The emulator does not refuse the configuration; it advertises the
+    /// protocol, grants it, and answers 502 at request time without calling OpenAI. Recorded as it is.</summary>
+    [Fact]
+    public async Task A_hand_written_catalogue_that_claims_messages_for_an_openai_model_is_advertised_and_fails_at_request_time()
+    {
+        var (_, c) = Platform(Seed().Replace("""{ "id": "chat-global", "family": "gpt-5-mini", "protocols": ["openai.chat", "openai.responses"]""",
+            """{ "id": "chat-global", "family": "gpt-5-mini", "protocols": ["openai.chat", "openai.responses", "anthropic.messages"]"""));
+        var discovery = await SendAsync(c, HttpMethod.Get, "/.well-known/ai-platform");
+        Assert.Contains("anthropic.messages", discovery.Body!["models"]!["protocols"]!.AsArray().Select(p => p!.GetValue<string>()));
+        var token = await TokenAsync(c, Mikkel);
+        var (_, key, _) = await RegisterAsync(c, token, "claims-messages", "app",
+            new { roles = new object[] { new { name = "chat", protocols = new[] { "anthropic.messages" } } }, dataBoundary = new[] { "global" } });
+        var messages = await SendAsync(c, HttpMethod.Post, "/anthropic/v1/messages", null, new { model = "chat", max_tokens = 10, messages = new[] { new { role = "user", content = "Hej" } } },
+            r => { r.Headers.TryAddWithoutValidation("x-api-key", key); r.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01"); });
+        Assert.Equal(HttpStatusCode.BadGateway, messages.Status);
+        Assert.Empty(_oa.Seen);
+    }
+
     [Fact]
     public async Task A_caller_cannot_steer_openai_with_its_organisation_and_project_headers()
     {
