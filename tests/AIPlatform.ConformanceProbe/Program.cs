@@ -302,6 +302,8 @@ sealed class Probe(Options o)
         _api = (string)_discovery["controlPlane"]!["url"]!;
         _openai = (string?)_discovery["inference"]?["openai"]?["baseUrl"] ?? $"{o.Url}/openai/v1";
         _anthropic = (string?)_discovery["inference"]?["anthropic"]?["baseUrl"] ?? "";
+        // Discovery always echoes the path (§8.1); the surface exists only when anthropic.messages is listed (§9.1).
+        if (_discovery["models"]?["protocols"] is JsonArray offered && !offered.Any(p => (string?)p == "anthropic.messages")) _anthropic = "";
         _prefix = (string?)_discovery["callerContext"]?["headerPrefix"] ?? _prefix;
         _geography = (string?)_discovery["dataBoundary"]?["servedGeographyHeader"] ?? _geography;
         var keyHeaders = _discovery["credentials"]?["keyHeaders"]?.AsArray().Select(h => (string)h!).ToList() ?? ["authorization"];
@@ -351,7 +353,7 @@ sealed class Probe(Options o)
 
         if (_anthropic.Length == 0)
         {
-            foreach (var id in new[] { "D9.1-2", "D9.3-4", "D9.3-5", "D9.3-6", "D9.6-4", "D9.8-2" }) Row(id, null, "the platform lists no Anthropic surface");
+            foreach (var id in new[] { "D9.1-2", "D9.3-4", "D9.3-5", "D9.3-6", "D9.6-4", "D9.8-2" }) Row(id, null, "the platform does not list anthropic.messages");
         }
         else
         {
