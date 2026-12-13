@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+
 namespace AIPlatform.Emulator.Native;
 
 /// <summary>
@@ -71,6 +73,27 @@ public interface INativeKeyProvider
     /// came (a 401 then counts as <see cref="UpstreamRefusalKind.KeyRejected"/>). Only called for non-2xx answers;
     /// <paramref name="body"/> is at most a few KB of the answer and never reaches the caller from here.</summary>
     UpstreamRefusal? Classify(UpstreamConfig upstream, int status, string body) => null;
+
+    // ---- optional: a provider that shapes the full data plane's traffic (default: as it comes) ----
+
+    /// <summary>Full data plane only, after <c>model</c> was set to the upstream model: the provider may remove
+    /// fields by which a caller could steer the upstream around the platform (e.g. a routing gateway's own fallback
+    /// list) and add the platform's own (e.g. a pinned region). <paramref name="registration"/> is the registration
+    /// id (<c>project/app/stage</c>), never a person.</summary>
+    void PrepareBody(UpstreamConfig upstream, string protocol, string registration, JsonObject body) { }
+
+    /// <summary>Full data plane only, after the caller's headers were copied and before the key is added: headers
+    /// the platform sets itself (e.g. an attribution header carrying the registration id).</summary>
+    void PrepareHeaders(UpstreamConfig upstream, string protocol, string registration, HttpRequestMessage message) { }
+
+    /// <summary>Full data plane only: removes what names the upstream's own routing from one JSON answer (a body, an
+    /// error body, or one streamed event) before the caller sees it (spec §9.8). Returns true when it changed
+    /// anything. The caller's model name is put back by the platform itself.</summary>
+    bool SanitizeAnswer(UpstreamConfig upstream, JsonObject answer) => false;
+
+    /// <summary>Removes secrets of the upstream's own shape (e.g. any key with its prefix, not only the one
+    /// presented) from text that may reach the caller. A response header whose value it changes is not relayed.</summary>
+    string RedactSecrets(UpstreamConfig upstream, string text) => text;
 }
 
 /// <summary>A refused upstream request, as the provider reads it.</summary>

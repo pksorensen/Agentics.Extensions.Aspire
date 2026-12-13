@@ -355,6 +355,8 @@ internal static class DataPlane
                 dropUsageChunk = true;
             }
         }
+        var provider = native.ProviderOf(upstream);
+        provider.PrepareBody(upstream, protocol, reg.Key, body);
         var forwardBody = Encoding.UTF8.GetBytes(body.ToJsonString(Wire.Options));
         var target = upstream switch
         {
@@ -369,6 +371,7 @@ internal static class DataPlane
             var message = new HttpRequestMessage(HttpMethod.Post, target) { Content = new ByteArrayContent(forwardBody) };
             message.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
             CopyRequestHeaders(context, message, upstream, holder);
+            provider.PrepareHeaders(upstream, protocol, reg.Key, message);
             if (upstream.IsFoundry)
                 message.Headers.TryAddWithoutValidation("api-key", mirror.UpstreamKey(holder.Credential.Id));
             else
@@ -434,6 +437,7 @@ internal static class DataPlane
             {
                 if (HopByHop.Contains(name) || UpstreamOnly(name) || native.UpstreamOnly(upstream, name) || name.StartsWith(ContextPrefix, StringComparison.OrdinalIgnoreCase)) continue;
                 if (Native.UpstreamExchange.CarriesKey(values, presentedKey)) continue;
+                if (values.Any(v => provider.RedactSecrets(upstream, v) != v)) continue;
                 context.Response.Headers[name] = values.ToArray();
             }
             context.Response.Headers[GeographyHeader] = string.Join(",", model.Geography);
@@ -448,7 +452,7 @@ internal static class DataPlane
                 context.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
                 await context.Response.StartAsync(context.RequestAborted);
                 await using var upstreamStream = await response.Content.ReadAsStreamAsync(context.RequestAborted);
-                usage = await RelayEvents(upstreamStream, context, callerModel!, dropUsageChunk);
+                usage = await RelayEvents(upstreamStream, context, callerModel!, dropUsageChunk, json => provider.SanitizeAnswer(upstream, json));
             }
             else
             {
@@ -461,8 +465,19 @@ internal static class DataPlane
                         {
                             usage = TokenCount.From(json["usage"] as JsonObject);
                             if (json["model"] is JsonValue) json["model"] = callerModel;
+                            provider.SanitizeAnswer(upstream, json);
                             bytes = Encoding.UTF8.GetBytes(json.ToJsonString(Wire.Options));
                         }
+                    }
+                    catch (JsonException) { /* pass through untouched */ }
+                }
+                else if (mediaType.Contains("json", StringComparison.OrdinalIgnoreCase))
+                {
+                    // A relayed error: the provider removes what names its routing (spec §9.8).
+                    try
+                    {
+                        if (JsonNode.Parse(bytes) is JsonObject json && provider.SanitizeAnswer(upstream, json))
+                            bytes = Encoding.UTF8.GetBytes(json.ToJsonString(Wire.Options));
                     }
                     catch (JsonException) { /* pass through untouched */ }
                 }
@@ -515,7 +530,7 @@ internal static class DataPlane
 
     /// <summary>Relays SSE one event at a time: rewrites <c>model</c> back to the caller's value
     /// (gap G-15), finds the last usage, and drops the usage-only chat chunk the caller did not ask for.</summary>
-    private static async Task<TokenCount?> RelayEvents(Stream upstream, HttpContext context, string callerModel, bool dropUsageChunk)
+    private static async Task<TokenCount?> RelayEvents(Stream upstream, HttpContext context, string callerModel, bool dropUsageChunk, Func<JsonObject, bool>? sanitize = null)
     {
         TokenCount? usage = null;
         var ct = context.RequestAborted;
@@ -552,6 +567,7 @@ internal static class DataPlane
                 }
                 if (json["model"] is JsonValue) json["model"] = callerModel;
                 if (dropUsageChunk && json["choices"] is JsonArray { Count: 0 } && json["usage"] is JsonObject) { skip = true; break; }
+                sanitize?.Invoke(json);
                 output.Append("data: ").Append(json.ToJsonString(Wire.Options)).Append('\n');
             }
             lines.Clear();

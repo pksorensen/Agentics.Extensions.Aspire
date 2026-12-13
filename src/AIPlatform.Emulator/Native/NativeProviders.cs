@@ -11,7 +11,16 @@ public static class NativeProviders
         .AddNativeProvider<AzureApimProvider>()
         .AddNativeProvider<AnthropicProvider>()
         .AddNativeProvider<HetznerProvider>()
+        .AddVercelProvider()
         ;
+
+    /// <summary>Vercel also checks its catalogue at start, before the platform answers anything.</summary>
+    private static IServiceCollection AddVercelProvider(this IServiceCollection services)
+    {
+        services.AddSingleton<VercelProvider>();
+        services.AddSingleton<INativeKeyProvider>(sp => sp.GetRequiredService<VercelProvider>());
+        return services.AddHostedService(sp => sp.GetRequiredService<VercelProvider>());
+    }
 
     public static IServiceCollection AddNativeProvider<T>(this IServiceCollection services) where T : class, INativeKeyProvider =>
         services.AddSingleton<INativeKeyProvider, T>();

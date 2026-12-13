@@ -48,6 +48,8 @@ internal static class UpstreamExchange
             {
                 // A 401/403 body never reaches the caller (Map answers 502), so it is not kept.
                 var relayed = response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden ? null : Scrub(body, key, upstreamModel, callerModel);
+                // Secrets of the upstream's own shape too: a hostile or careless upstream may echo a sibling key.
+                if (relayed is { Length: > 0 }) relayed = Encoding.UTF8.GetBytes(provider.RedactSecrets(upstream, Encoding.UTF8.GetString(relayed)));
                 return new Outcome(response, relayed, refusal, key);
             }
 
