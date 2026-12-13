@@ -17,5 +17,6 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Aspire.Hosting.AI.Tests" />
+    <InternalsVisibleTo Include="Aspire.Hosting.AI.Azure" />
   </ItemGroup>
 </Project>

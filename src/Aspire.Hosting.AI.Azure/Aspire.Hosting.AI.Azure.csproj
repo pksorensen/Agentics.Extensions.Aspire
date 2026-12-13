@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>Agentics.Extensions.Aspire.AI.Azure</PackageId>
+    <Description>Publishes an ai-platform/1 platform (Agentics.Extensions.Aspire.AI) to Azure: Azure API Management as the platform origin, Microsoft Foundry behind it, and the thin control plane on Azure Container Apps. ai.RunAsEmulator(...).PublishAsAzureApiManagement(...).</Description>
+    <PackageTags>$(PackageTags);ai;ai-platform;azure;api-management;foundry</PackageTags>
+    <!-- The API Management and Foundry hosting integrations are previews in Aspire 17. -->
+    <NoWarn>$(NoWarn);NU5104;ASPIREAZURE001;ASPIREAZURE002;ASPIREAZURE003;ASPIRECOMPUTE001;ASPIREPIPELINES001;ASPIREPIPELINES002;ASPIREPIPELINES003;AZPROVISION001</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Aspire.Hosting" Version="17.0.1" />
+    <PackageReference Include="Aspire.Hosting.Azure.ApiManagement" Version="17.0.1-preview.1.26602.2" />
+    <PackageReference Include="Aspire.Hosting.Azure.AppContainers" Version="17.0.1" />
+    <PackageReference Include="Aspire.Hosting.Azure.ApplicationInsights" Version="17.0.1" />
+    <PackageReference Include="Aspire.Hosting.Foundry" Version="17.0.1-preview.1.26602.2" />
+    <ProjectReference Include="../Aspire.Hosting.AI/Aspire.Hosting.AI.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The policies are the ones the azure-apim provider and its tests are written against; one copy. -->
+    <InternalsVisibleTo Include="Aspire.Hosting.AI.Azure.Tests" />
+    <EmbeddedResource Include="../../samples/ai-platform/apim/policies/*.xml" LogicalName="aip-apim/%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

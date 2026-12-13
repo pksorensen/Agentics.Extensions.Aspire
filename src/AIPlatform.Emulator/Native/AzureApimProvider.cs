@@ -349,7 +349,10 @@ public sealed class AzureApimProvider : INativeKeyProvider
         var endpoint = Optional(upstream, "identityEndpoint") ?? _configuration["IDENTITY_ENDPOINT"]
             ?? throw new InvalidOperationException($"Upstream '{upstream.Id}': auth is managed-identity, but IDENTITY_ENDPOINT is not set in this process.");
         var url = $"{endpoint}{(endpoint.Contains('?') ? '&' : '?')}api-version=2019-08-01&resource={Uri.EscapeDataString(resource)}";
-        if (Optional(upstream, "clientId") is { } clientId) url += $"&client_id={Uri.EscapeDataString(clientId)}";
+        // A user-assigned identity must be named. Azure Container Apps (and Aspire's deployment of them) put the
+        // identity's client id in AZURE_CLIENT_ID; a clientId setting wins over it.
+        if ((Optional(upstream, "clientId") ?? (_configuration["AZURE_CLIENT_ID"] is { Length: > 0 } envClientId ? envClientId : null)) is { } clientId)
+            url += $"&client_id={Uri.EscapeDataString(clientId)}";
         var request = new HttpRequestMessage(HttpMethod.Get, url);
         request.Headers.TryAddWithoutValidation("X-IDENTITY-HEADER", _configuration["IDENTITY_HEADER"] ?? "");
         return request;

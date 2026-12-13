@@ -181,15 +181,23 @@ sealed class Probe(Options o)
         return new Answer((int)response.StatusCode, text, response);
     }
 
-    private static JsonObject ChatBody(string model, bool stream = false) => new()
+    /// <summary>A chat body. The OpenAI surface gets no output limit: reasoning models (gpt-5*, o*) reject
+    /// <c>max_tokens</c> and count their reasoning against <c>max_completion_tokens</c>, so a small cap there
+    /// can end the answer before any text. The Messages API requires <c>max_tokens</c>, so it keeps one.</summary>
+    private static JsonObject ChatBody(string model, bool stream = false, bool messagesApi = false)
     {
-        ["model"] = model,
-        ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "Say hello." }),
-        ["max_tokens"] = 40,
-        ["stream"] = stream,
-    };
+        var body = new JsonObject
+        {
+            ["model"] = model,
+            ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "Say hello." }),
+            ["stream"] = stream,
+        };
+        if (messagesApi) body["max_tokens"] = 40;
+        return body;
+    }
 
-    private static JsonObject ResponsesBody(string model) => new() { ["model"] = model, ["input"] = "Say hello.", ["max_output_tokens"] = 40 };
+    /// <summary>No <c>max_output_tokens</c>, for the same reason as <see cref="ChatBody"/>.</summary>
+    private static JsonObject ResponsesBody(string model) => new() { ["model"] = model, ["input"] = "Say hello." };
 
     /// <summary>One inference call on the OpenAI surface: chat when the model speaks it, else responses.</summary>
     private Task<Answer> OpenAI(Model model, string sent, string key, bool stream = false, Action<HttpRequestMessage>? tweak = null) =>
@@ -197,7 +205,7 @@ sealed class Probe(Options o)
             : Send(HttpMethod.Post, $"{_openai}/responses", ResponsesBody(sent), key, tweak);
 
     private Task<Answer> Messages(string sent, string key, bool stream = false, Action<HttpRequestMessage>? tweak = null, string path = "/v1/messages") =>
-        Send(HttpMethod.Post, _anthropic + path, ChatBody(sent, stream), null, r =>
+        Send(HttpMethod.Post, _anthropic + path, ChatBody(sent, stream, messagesApi: true), null, r =>
         {
             r.Headers.TryAddWithoutValidation("x-api-key", key);
             r.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
