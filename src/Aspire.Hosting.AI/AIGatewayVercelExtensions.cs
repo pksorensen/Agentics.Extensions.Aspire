@@ -130,7 +130,7 @@ public sealed class VercelOptions
     public bool DisallowPromptTraining { get; set; }
 
     /// <summary>Only providers with zero data retention (Vercel's <c>zeroDataRetention</c>; a paid Vercel plan).</summary>
-    [AspireExportIgnore(Reason = "Set with zeroDataRetention().")]
+    [AspireExportIgnore(Reason = "Set with requireZeroDataRetention().")]
     public bool ZeroDataRetention { get; set; }
 
     /// <summary>Ask Vercel's spend report (<c>/v1/report</c>, grouped by user) for the admin report. Off by default:

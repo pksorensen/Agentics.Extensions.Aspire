@@ -113,7 +113,11 @@ gateway's routing metadata (`provider_metadata`, `providerMetadata`, `generation
 error messages and anything shaped like a `vck_` key; usage, cost included, is relayed as reported.
 
 `v.InferenceRegion` (`eu`, `us`, `au`, `jp`), `v.DisallowPromptTraining` and `v.ZeroDataRetention` go on every
-request, and the region is the models' published geography (unpinned: `global`). At start the platform checks each
+request, and the region is the models' published geography (unpinned: `global`). The emulator's default project
+boundary is `EU`, so with no region pinned a registration for a Vercel model is denied (`boundary.unmeetable`):
+either widen it (`RunAsEmulator(o => o.DataBoundary = ["global"])`) or pin `eu` and pick models whose providers
+serve the EU (the catalogue's `regions`; `openai/gpt-5-mini`, for one, lists none, and pinned it stops the
+platform at start). At start the platform checks each
 model against the gateway's catalogue (`v.AdoptCatalog`, default on): an unknown id (`v.UnknownModels = Warn` to
 only warn), a chat id that is not a language model, or a region or retention the model's providers do not offer
 stops the platform. Context window, limits, price per token and availability on the account go to

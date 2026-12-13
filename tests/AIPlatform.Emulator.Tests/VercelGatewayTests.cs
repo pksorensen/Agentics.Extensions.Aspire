@@ -602,6 +602,27 @@ public sealed class VercelGatewayTests : IAsyncLifetime
         AssertNoLeak();
     }
 
+    [Fact]
+    public async Task Under_an_EU_boundary_an_unpinned_model_is_refused_at_registration_and_a_pinned_one_is_granted()
+    {
+        // Unpinned, the gateway may route anywhere: the platform says "global" and an EU project cannot have it.
+        var c = Platform(Seed(boundary: "\"EU\""));
+        var token = await TokenAsync(c, Mikkel);
+        await SendAsync(c, HttpMethod.Post, "/api/v1/projects", token, new { id = "eu", displayName = "eu", tier = "experiment" });
+        await SendAsync(c, HttpMethod.Put, "/api/v1/projects/eu/apps/app", token, new { displayName = "app" });
+        var grant = await SendAsync(c, HttpMethod.Put, "/api/v1/projects/eu/apps/app/stages/dev", token,
+            new { roles = new object[] { new { name = "chat-fast" } }, dataBoundary = new[] { "EU" } });
+        Assert.Equal("denied", grant.Body!["status"]!.GetValue<string>());
+        Assert.Equal("boundary.unmeetable", grant.Body["reasons"]![0]!["code"]!.GetValue<string>());
+        Assert.Equal(0, _gw.Inference);
+
+        // Pinned to eu, with models whose providers serve the EU, the same project gets them.
+        var pinned = Platform(Seed("\"inferenceRegion\": \"eu\"", EuModels, "\"EU\""));
+        var t2 = await TokenAsync(pinned, Mikkel);
+        var (g2, _, _) = await RegisterAsync(pinned, t2, "eu", "app", new { roles = new object[] { new { name = "chat-eu" } }, dataBoundary = new[] { "EU" } });
+        Assert.Equal("active", g2["status"]!.GetValue<string>());
+    }
+
     // =========================================================================================
     // configurations the platform refuses
     // =========================================================================================
