@@ -288,6 +288,13 @@ public static class FakeAnthropicApp
     {
         var (raw, body) = await FakeVendor.ReadAsync(http, state);
         Stamp(http);
+        // Measured 2026-12-13: the compatibility endpoint answers with OpenAI-style names for the organisation's
+        // request id and rate limits, besides Cloudflare's.
+        var h = http.Response.Headers;
+        h["x-request-id"] = FakeVendor.Id("req_01");
+        h["x-ratelimit-remaining-tokens"] = "599000";
+        h["x-ratelimit-reset-requests"] = "2026-12-13T22:40:17Z";
+        h["cf-ray"] = "8f00fake0000-CPH";
         if (Presented(http) is not { } key || !Serves(state, org, key)) return OpenAIError(401, "authentication_error", "authentication_error", "Invalid Anthropic API Key");
         if (ProfileProblem(http, org) is { } problem) return OpenAIError(400, "invalid_request_error", "invalid_request_error", problem);
         if (body is null) return OpenAIError(400, "invalid_request_error", "invalid_request_error", "The request body is not valid JSON.");

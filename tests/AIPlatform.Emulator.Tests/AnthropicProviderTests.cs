@@ -45,9 +45,9 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
           "upstreams": [
             { "id": "anthropic", "kind": "openai-compatible", "baseUrl": "http://api.anthropic.test/v1", "anthropicBaseUrl": "http://api.anthropic.test",
               "apiKeyVariable": "ANTHROPIC_KEY",
-              "native": { "kind": "anthropic", "adminUrl": "http://api.anthropic.test/v1/organizations", "adminKeyVariable": "ANTHROPIC_ADMIN_KEY",
+              "native": { "kind": "anthropic", "keys": "mirrored", "adminUrl": "http://api.anthropic.test/v1/organizations", "adminKeyVariable": "ANTHROPIC_ADMIN_KEY",
                 "poolKeyVariables": [{{pool}}],
-                "settings": { "upstreamKeys": "{{mode}}", "attribution": "{{attribution}}", "instance": "{{Instance}}"{{settings}} } } }
+                "settings": { "upstreamKeys": "{{mode}}", "attribution": "{{attribution}}", "accessType": "application", "instance": "{{Instance}}"{{settings}} } } }
           ],
           "models": [
             { "id": "chat-fast", "family": "claude-fake", "protocols": ["anthropic.messages"], "geography": ["global"], "upstream": "anthropic", "deployment": "claude-fake-small" },
@@ -488,6 +488,11 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
         Assert.Equal("chat-large", chat.Body!["model"]!.GetValue<string>());
         var stream = await ChatAsync(c, key, "chat-large", stream: true);
         Assert.Equal(HttpStatusCode.OK, stream.Status);
+        // The endpoint's request id and the organisation's rate limits under their OpenAI-style names stay behind.
+        foreach (var response in new[] { chat.Response, stream.Response })
+            Assert.DoesNotContain(response.Headers.Concat(response.Content.Headers), h =>
+                h.Key.StartsWith("x-ratelimit-", StringComparison.OrdinalIgnoreCase) || h.Key.Equals("x-request-id", StringComparison.OrdinalIgnoreCase)
+                || h.Key.StartsWith("cf-", StringComparison.OrdinalIgnoreCase));
 
         // A Messages-only model is not reachable over the OpenAI surface (§10.3: no translation).
         var before = Inferences;

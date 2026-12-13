@@ -99,6 +99,8 @@ public sealed class AnthropicProvider : INativeKeyProvider, INativeKeyAdmin, INa
     [
         "anthropic-organization-id", "anthropic-workspace-id", ProfileHeader, "anthropic-ratelimit-", "request-id",
         "traceresponse", "server-timing",
+        // The OpenAI SDK compatibility endpoint names the same things the OpenAI way (measured 2026-12-13).
+        "x-ratelimit-", "x-request-id",
     ];
 
     private static readonly NativeCapabilities SharedCaps = new(KeyHeader: "x-api-key", UpstreamOnlyHeaderPrefixes: UpstreamHeaders);

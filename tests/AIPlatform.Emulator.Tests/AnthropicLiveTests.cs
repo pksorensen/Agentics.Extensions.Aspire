@@ -115,7 +115,7 @@ public sealed class AnthropicLiveTests
         foreach (var secret in new[] { Env("ANTHROPIC_KEY"), Env("ANTHROPIC_ADMIN_KEY") })
             if (secret is { Length: > 12 })
                 Assert.DoesNotContain(seen, s => s.Contains(secret[^8..], StringComparison.Ordinal));
-        foreach (var header in new[] { "anthropic-organization-id", "anthropic-workspace-id", "anthropic-ratelimit-", "\nrequest-id:" })
+        foreach (var header in new[] { "anthropic-organization-id", "anthropic-workspace-id", "anthropic-ratelimit-", "x-ratelimit-", "request-id:", "cf-ray" })
             Assert.False(seen.Any(s => s.Contains(header, StringComparison.OrdinalIgnoreCase)), $"'{header.Trim()}' reached the consumer in response {seen.FindIndex(s => s.Contains(header, StringComparison.OrdinalIgnoreCase))}.");
     }
 
