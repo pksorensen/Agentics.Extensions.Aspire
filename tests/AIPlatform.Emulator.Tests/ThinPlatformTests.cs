@@ -168,6 +168,10 @@ public sealed class ThinPlatformTests : IAsyncLifetime
         Assert.Equal(["gw-chat"], ((NativeKeyRequest)rescoped).UpstreamModels);
         Assert.Equal(500, ((NativeKeyRequest)rescoped).TokensPerMinute);
         Assert.Equal("native-" + id, ((NativeKeyRequest)rescoped).KeyId);
+        // The provider answered with the same value again. It is still the stored one, and still what goes upstream.
+        Assert.Equal(Shared, store.Doc.Credentials.Single(x => x.Id == id).Native!["gw"].Secret);
+        Assert.Equal(HttpStatusCode.OK, (await ChatAsync(c, key, "gw-chat")).Status);
+        Assert.Equal("Bearer " + Shared, _gw.Last!.Headers["authorization"]);
 
         // Suspend, resume, revoke.
         _recorder.Calls.Clear();

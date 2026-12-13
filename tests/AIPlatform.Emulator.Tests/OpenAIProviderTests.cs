@@ -1,0 +1,542 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json.Nodes;
+using AIPlatform.Emulator.Native;
+using AIPlatform.FakeOpenAI;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using static AIPlatform.Emulator.Tests.PlatformFixture;
+
+namespace AIPlatform.Emulator.Tests;
+
+/// <summary>
+/// Native keys at OpenAI (mode B): one project per registration, one service account and key per credential,
+/// through the organisation Admin API. Everything here runs against <c>tests/AIPlatform.FakeOpenAI</c>, in-process;
+/// nothing was run against the real service.
+/// </summary>
+public sealed class OpenAIProviderTests : IAsyncLifetime
+{
+    private const string AdminKey = "sk-admin-test-not-a-real-key";
+    private const string Unused = "sk-proj-shared-never-presented";
+
+    private WebApplication? _openai;
+    private readonly FakeOpenAIState _oa = new() { AdminKey = AdminKey };
+    private readonly List<IDisposable> _platforms = [];
+
+    private static string Seed(string dataPlane = "full", string keys = "mirrored", string settings = """{ "usageIntervalSeconds": "0" }""", string protocols = """["openai.chat", "openai.responses"]""") => $$"""
+        {
+          "publicUrl": "{{PlatformUrl}}",
+          "platform": { "name": "Tangkraft AI", "operator": "Tangkraft IT", "instance": "twin" },
+          "demoApproval": true,
+          "users": [ { "username": "{{Mikkel}}", "name": "Mikkel Lund" }, { "username": "{{Anders}}", "name": "Anders Berg", "admin": true } ],
+          "clients": [ { "clientId": "aip-cli", "grants": ["device_code", "refresh_token"] } ],
+          "upstreams": [
+            { "id": "fake", "kind": "fake" },
+            { "id": "openai", "kind": "openai-compatible", "baseUrl": "http://openai.test/v1", "apiKeyVariable": "OPENAI_SHARED", "dataPlane": "{{dataPlane}}",
+              "native": { "kind": "openai", "keys": "{{keys}}", "adminKeyVariable": "OPENAI_ADMIN", "settings": {{settings}} } }
+          ],
+          "models": [
+            { "id": "chat-a", "family": "fake", "protocols": ["openai.chat"], "geography": ["SE"], "upstream": "fake", "deployment": "fake-small" },
+            { "id": "chat-global", "family": "gpt-5-mini", "protocols": {{protocols}}, "geography": ["global"], "upstream": "openai", "deployment": "gpt-5-mini" },
+            { "id": "chat-big-global", "family": "gpt-5.1", "protocols": ["openai.chat", "openai.responses"], "geography": ["global"], "upstream": "openai", "deployment": "gpt-5.1" }
+          ],
+          "tierDefaults": { "chat": "chat-global" },
+          "projectPolicy": { "dataBoundary": ["global"] }
+        }
+        """;
+
+    public async ValueTask InitializeAsync()
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders();
+        _openai = builder.Build();
+        FakeOpenAIApp.Map(_openai, _oa);
+        await _openai.StartAsync();
+    }
+
+    private (WebApplicationFactory<Program> Factory, HttpClient Client) Platform(string seed)
+    {
+        var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
+        {
+            b.UseSetting("AIP_EMULATOR_JSON", seed);
+            b.UseSetting("AIP_DATA_DIR", NewDataDir());
+            b.UseSetting("OPENAI_SHARED", Unused);
+            b.UseSetting("OPENAI_ADMIN", AdminKey);
+            b.ConfigureTestServices(s => s.AddHttpClient("upstream").ConfigurePrimaryHttpMessageHandler(() => _openai!.GetTestServer().CreateHandler()));
+            b.ConfigureLogging(l => { l.ClearProviders(); if (Environment.GetEnvironmentVariable("AIP_TEST_LOG") is not null) l.AddConsole(); });
+        });
+        _platforms.Add(factory);
+        return (factory, factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false }));
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        foreach (var p in _platforms) p.Dispose();
+        if (_openai is not null) await _openai.DisposeAsync();
+    }
+
+    private static readonly object AllRoles = new
+    {
+        roles = new object[] { new { name = "chat" }, new { name = "chat-big-global" }, new { name = "chat-a" } },
+        dataBoundary = new[] { "global" },
+    };
+
+    private static async Task<(string Token, string Key, string CredentialId)> RegisterAllAsync(HttpClient c, string project = "thin", string app = "app")
+    {
+        var token = await TokenAsync(c, Mikkel);
+        var (grant, key, id) = await RegisterAsync(c, token, project, app, AllRoles);
+        Assert.Equal("active", grant["status"]!.GetValue<string>());
+        return (token, key, id);
+    }
+
+    private static Task<(HttpStatusCode Status, JsonNode? Body, HttpResponseMessage Response)> Raw(HttpClient c, string key, string json, string path = "/openai/v1/chat/completions") =>
+        SendAsync(c, HttpMethod.Post, path, null, null, r =>
+        {
+            r.Content = new StringContent(json, Encoding.UTF8, "application/json");
+            r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+        });
+
+    private string Presented => _oa.Last!.Headers["authorization"]["Bearer ".Length..];
+
+    private static OpenAIProvider.NativeId NativeOf(WebApplicationFactory<Program> factory, string credentialId) =>
+        OpenAIProvider.NativeId.Parse(factory.Services.GetRequiredService<PlatformStore>().Doc.Credentials.Single(x => x.Id == credentialId).Native!["openai"].KeyId)!;
+
+    // ---- mint ----
+
+    [Fact]
+    public async Task A_credential_gets_a_project_for_its_registration_and_a_service_account_with_a_key()
+    {
+        var (factory, c) = Platform(Seed());
+        var (_, key, id) = await RegisterAllAsync(c);
+
+        // One project, named after the registration, limited to the grant's models on this upstream (spec §8.7).
+        var project = Assert.Single(_oa.Projects.Values);
+        Assert.Equal("aip:thin/app/dev", project.Name);
+        Assert.Equal("allow_list", project.PermissionsMode);
+        Assert.Equal(["gpt-5-mini", "gpt-5.1"], project.PermissionModels.Order(StringComparer.Ordinal));
+        Assert.Equal(2_000_000, project.RateLimits["text-embedding-3-small"][0]);   // not granted: left at the organisation's
+        // The registration's tokens per minute, on each granted model (OpenAI counts per model).
+        Assert.All(project.PermissionModels, m => Assert.Equal(200_000, project.RateLimits[m][0]));
+
+        // One service account, named after the credential, with one key that expires with the credential.
+        var account = Assert.Single(project.ServiceAccounts.Values);
+        Assert.Equal((id, "member"), (account.Name, account.Role));
+        var native = Assert.Single(project.Keys.Values);
+        Assert.StartsWith("sk-svcacct-", native.Value);
+        Assert.NotNull(native.ExpiresAt);
+        Assert.Equal(new OpenAIProvider.NativeId(project.Id, account.Id, native.Id, []).ToString(), NativeOf(factory, id).ToString());
+
+        // OpenAI chose the value, so the platform keeps it (it cannot be derived), and presents it instead of the caller's.
+        var store = factory.Services.GetRequiredService<PlatformStore>();
+        Assert.Equal(native.Value, store.Doc.Credentials.Single(x => x.Id == id).Native!["openai"].Secret);
+        var chat = await ChatAsync(c, key, "chat");
+        Assert.Equal(HttpStatusCode.OK, chat.Status);
+        Assert.Equal(native.Value, Presented);
+        Assert.DoesNotContain(_oa.Last!.Headers.Values, v => v.Contains("aip_") || v.Contains(AdminKey) || v.Contains(Unused));
+
+        // Full data plane: the caller's model name comes back, not the dated snapshot OpenAI answered with (§9.4),
+        // and nothing names the organisation or the project (§9.8).
+        Assert.Equal("chat", chat.Body!["model"]!.GetValue<string>());
+        Assert.DoesNotContain(chat.Response.Headers, h => h.Key.StartsWith("openai-", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal("global", chat.Response.Headers.GetValues("ai-platform-geography").Single());
+    }
+
+    [Fact]
+    public async Task The_key_openai_chose_is_still_presented_after_the_grant_changed()
+    {
+        var (factory, c) = Platform(Seed());
+        var (token, key, id) = await RegisterAllAsync(c);
+        var value = Assert.Single(_oa.Projects.Values.Single().Keys.Values).Value;
+
+        var narrowed = await SendAsync(c, HttpMethod.Put, "/api/v1/projects/thin/apps/app/stages/dev", token,
+            new { roles = new object[] { new { name = "chat" } }, requestedLimits = new { tokensPerMinute = 500 }, dataBoundary = new[] { "global" } });
+        Assert.Equal(HttpStatusCode.OK, narrowed.Status);
+
+        // Re-scoped in place: same project, same account, same key; a narrower allowlist and a lower limit.
+        var project = Assert.Single(_oa.Projects.Values);
+        Assert.Equal(["gpt-5-mini"], project.PermissionModels);
+        Assert.Equal(500, project.RateLimits["gpt-5-mini"][0]);
+        Assert.Equal(value, Assert.Single(project.Keys.Values).Value);
+        // The value is shown once, so the provider can only say "unchanged". The platform must keep what it stored.
+        Assert.Equal(value, factory.Services.GetRequiredService<PlatformStore>().Doc.Credentials.Single(x => x.Id == id).Native!["openai"].Secret);
+        Assert.Equal(HttpStatusCode.OK, (await ChatAsync(c, key, "chat")).Status);
+        Assert.Equal(value, Presented);
+    }
+
+    [Fact]
+    public async Task Credentials_of_one_registration_share_a_project_and_registrations_do_not()
+    {
+        var (_, c) = Platform(Seed());
+        var (token, _, first) = await RegisterAllAsync(c);
+        var second = await SendAsync(c, HttpMethod.Post, "/api/v1/projects/thin/apps/app/stages/dev/credentials", token, new { label = "second" });
+        Assert.Equal(HttpStatusCode.Created, second.Status);
+        var project = Assert.Single(_oa.Projects.Values);
+        Assert.Equal([first, second.Body!["id"]!.GetValue<string>()], project.ServiceAccounts.Values.Select(a => a.Name).Order(StringComparer.Ordinal));
+        Assert.Equal(2, project.Keys.Count);
+
+        await RegisterAllAsync(c, "thin", "other-app");
+        await RegisterAllAsync(c, "second-project");
+        Assert.Equal(["aip:second-project/app/dev", "aip:thin/app/dev", "aip:thin/other-app/dev"], _oa.Projects.Values.Select(p => p.Name).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task Two_mints_at_once_for_a_new_registration_make_one_project()
+    {
+        var (factory, c) = Platform(Seed());
+        var provider = factory.Services.GetServices<INativeKeyProvider>().OfType<OpenAIProvider>().Single();
+        var upstream = factory.Services.GetRequiredService<EmulatorConfig>().FindUpstream("openai")!;
+        var minted = await Task.WhenAll(Enumerable.Range(0, 6).Select(i => provider.EnsureAsync(Request(upstream, $"cred_{i}"), Ct)));
+        var project = Assert.Single(_oa.Projects.Values);
+        Assert.Equal(6, project.ServiceAccounts.Count);
+        Assert.All(minted, m => Assert.StartsWith(project.Id + "/", m.KeyId));
+    }
+
+    private static NativeKeyRequest Request(UpstreamConfig upstream, string credential, string? keyId = null, bool blocked = false, long tpm = 1_000,
+        string key = "", string project = "direct", DateTimeOffset? expires = null) =>
+        new(upstream, credential, key, keyId, project, "app", "dev", "workload", null, ["gpt-5-mini"], ["chat-global"], tpm, 0,
+            expires ?? DateTimeOffset.UtcNow.AddDays(90), blocked, new Dictionary<string, string>());
+
+    // ---- suspend, resume, revoke ----
+
+    [Fact]
+    public async Task Suspend_deletes_the_key_and_keeps_the_account_and_resume_mints_a_new_key_the_caller_never_sees()
+    {
+        var (factory, c) = Platform(Seed());
+        var (_, key, id) = await RegisterAllAsync(c);
+        var project = Assert.Single(_oa.Projects.Values);
+        var before = Assert.Single(project.Keys.Values);
+
+        var admin = await TokenAsync(c, Anders, "ai.develop ai.admin");
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(c, HttpMethod.Post, "/api/v1/projects/thin/apps/app/stages/dev/suspend", admin, new { reason = "test" })).Status);
+        // OpenAI cannot disable a key, so there is none while the registration is suspended (spec §8.10). The key the
+        // platform held is useless even to someone who took it from the platform's state.
+        Assert.Empty(project.Keys);
+        Assert.Single(project.ServiceAccounts);
+        Assert.Equal((HttpStatusCode.Forbidden, "registration_suspended"), await Code(ChatAsync(c, key, "chat")));
+        var direct = await SendAsync(_openai!.GetTestClient(), HttpMethod.Post, "/v1/chat/completions", before.Value, new { model = "gpt-5-mini", messages = Array.Empty<object>() });
+        Assert.Equal(HttpStatusCode.Unauthorized, direct.Status);
+        Assert.Equal("", NativeOf(factory, id).Key);
+
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(c, HttpMethod.Post, "/api/v1/projects/thin/apps/app/stages/dev/resume", admin, new { })).Status);
+        var after = Assert.Single(project.Keys.Values);
+        Assert.NotEqual(before.Value, after.Value);
+        Assert.Equal(Assert.Single(project.ServiceAccounts.Values).Id, after.ServiceAccountId);
+        // The caller's platform key is the same one as before, and works again.
+        Assert.Equal(HttpStatusCode.OK, (await ChatAsync(c, key, "chat")).Status);
+        Assert.Equal(after.Value, Presented);
+        // The key that was deleted is remembered by id, for the usage it still explains.
+        Assert.Equal((after.Id, before.Id), (NativeOf(factory, id).Key, Assert.Single(NativeOf(factory, id).Retired)));
+    }
+
+    [Fact]
+    public async Task Revoke_deletes_the_key_and_the_account_and_leaves_the_project_because_it_cannot_be_deleted()
+    {
+        var (_, c) = Platform(Seed());
+        var (token, key, id) = await RegisterAllAsync(c);
+        var value = Assert.Single(_oa.Projects.Values.Single().Keys.Values).Value;
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(c, HttpMethod.Delete, $"/api/v1/projects/thin/apps/app/stages/dev/credentials/{id}", token)).Status);
+
+        var project = Assert.Single(_oa.Projects.Values);
+        Assert.Empty(project.Keys);
+        Assert.Empty(project.ServiceAccounts);
+        Assert.Null(project.ArchivedAt);   // archiving is permanent; the registration may mint again tomorrow
+        Assert.DoesNotContain(_oa.AdminCalls, call => call.Contains("/archive"));
+        Assert.Equal(HttpStatusCode.Unauthorized, (await ChatAsync(c, key, "chat")).Status);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await SendAsync(_openai!.GetTestClient(), HttpMethod.Post, "/v1/chat/completions", value, new { model = "gpt-5-mini", messages = Array.Empty<object>() })).Status);
+
+        // The next key of the same registration lands in the same project.
+        var again = await SendAsync(c, HttpMethod.Post, "/api/v1/projects/thin/apps/app/stages/dev/credentials", token, new { label = "again" });
+        Assert.Equal(HttpStatusCode.Created, again.Status);
+        Assert.Single(_oa.Projects);
+        Assert.Single(project.Keys);
+    }
+
+    // ---- repair ----
+
+    [Fact]
+    public async Task A_key_that_openai_no_longer_has_is_minted_again_on_the_first_refused_request()
+    {
+        foreach (var plane in new[] { "full", "passthrough" })
+        {
+            var (_, c) = Platform(Seed(plane));
+            var (_, key, _) = await RegisterAllAsync(c, "lost-" + plane);
+            var project = _oa.Projects.Values.Single(p => p.Name == $"aip:lost-{plane}/app/dev");
+            var lost = Assert.Single(project.Keys.Values);
+            project.Keys.Clear();   // deleted in the dashboard, or expired by an organisation policy
+
+            Assert.Equal(HttpStatusCode.OK, (await ChatAsync(c, key, "chat")).Status);
+            var minted = Assert.Single(project.Keys.Values);
+            Assert.NotEqual(lost.Value, minted.Value);
+            Assert.Equal(minted.Value, Presented);
+            Assert.Single(project.ServiceAccounts);
+        }
+    }
+
+    [Fact]
+    public async Task An_archived_project_is_replaced_by_a_new_one_of_the_same_name()
+    {
+        var (factory, c) = Platform(Seed());
+        var (_, key, id) = await RegisterAllAsync(c);
+        var old = Assert.Single(_oa.Projects.Values);
+        var archive = await SendAsync(_openai!.GetTestClient(), HttpMethod.Post, $"/v1/organization/projects/{old.Id}/archive", AdminKey);
+        Assert.Equal("archived", archive.Body!["status"]!.GetValue<string>());
+
+        // There is no un-archive: the registration moves to a second project, and the first one stays for ever.
+        Assert.Equal(HttpStatusCode.OK, (await ChatAsync(c, key, "chat")).Status);
+        Assert.Equal(2, _oa.Projects.Count);
+        var fresh = Assert.Single(_oa.Active);
+        Assert.Equal((old.Name, "allow_list"), (fresh.Name, fresh.PermissionsMode));
+        Assert.Equal(fresh.Id, NativeOf(factory, id).Project);
+    }
+
+    [Fact]
+    public async Task A_service_account_left_behind_by_a_failed_mint_is_replaced_not_doubled()
+    {
+        var (factory, _) = Platform(Seed());
+        var provider = factory.Services.GetServices<INativeKeyProvider>().OfType<OpenAIProvider>().Single();
+        var upstream = factory.Services.GetRequiredService<EmulatorConfig>().FindUpstream("openai")!;
+        // The first mint reached OpenAI, but the platform never learned the ids (it crashed, or the answer was lost).
+        await provider.EnsureAsync(Request(upstream, "cred_lost"), Ct);
+        var second = await provider.EnsureAsync(Request(upstream, "cred_lost"), Ct);
+        var project = Assert.Single(_oa.Projects.Values);
+        var account = Assert.Single(project.ServiceAccounts.Values);
+        Assert.Equal(second.Secret, Assert.Single(project.Keys.Values).Value);
+        Assert.Equal(account.Id, OpenAIProvider.NativeId.Parse(second.KeyId)!.ServiceAccount);
+    }
+
+    [Fact]
+    public async Task A_credential_minted_while_the_registration_is_blocked_has_nothing_at_openai_until_it_is_unblocked()
+    {
+        var (factory, _) = Platform(Seed());
+        var provider = factory.Services.GetServices<INativeKeyProvider>().OfType<OpenAIProvider>().Single();
+        var upstream = factory.Services.GetRequiredService<EmulatorConfig>().FindUpstream("openai")!;
+        var pending = await provider.EnsureAsync(Request(upstream, "cred_pending", blocked: true), Ct);
+        var project = Assert.Single(_oa.Projects.Values);
+        Assert.Equal(("", $"{project.Id}//"), (pending.Secret, pending.KeyId));
+        Assert.Empty(project.ServiceAccounts);
+        Assert.Null(project.PermissionsMode);
+
+        var approved = await provider.EnsureAsync(Request(upstream, "cred_pending", pending.KeyId), Ct);
+        Assert.StartsWith("sk-svcacct-", approved.Secret);
+        Assert.Equal("member", Assert.Single(project.ServiceAccounts.Values).Role);
+        // Revoking a credential that never got a key is not an error.
+        await provider.RevokeAsync(new NativeKeyRef(upstream, "cred_other", pending.KeyId, ""), Ct);
+    }
+
+    // ---- limits ----
+
+    [Fact]
+    public async Task A_limit_above_the_organisations_is_refused_by_openai_and_the_key_is_minted_anyway()
+    {
+        var (factory, _) = Platform(Seed());
+        var provider = factory.Services.GetServices<INativeKeyProvider>().OfType<OpenAIProvider>().Single();
+        var upstream = factory.Services.GetRequiredService<EmulatorConfig>().FindUpstream("openai")!;
+        var low = await provider.EnsureAsync(Request(upstream, "cred_limit", tpm: 500), Ct);
+        var project = Assert.Single(_oa.Projects.Values);
+        Assert.Equal(500, project.RateLimits["gpt-5-mini"][0]);
+        Assert.Equal(2_000_000, project.RateLimits["gpt-5.1"][0]);   // not granted: left alone
+
+        // The grant is raised beyond what the organisation has. The adapter cannot learn the organisation's figure
+        // from the Admin API, so the earlier, lower project limit stays: stricter than the grant, never looser.
+        var high = await provider.EnsureAsync(Request(upstream, "cred_limit", low.KeyId, tpm: 50_000_000, key: low.Secret), Ct);
+        Assert.Equal(500, project.RateLimits["gpt-5-mini"][0]);
+        Assert.Equal(low.Secret, high.Secret);
+    }
+
+    [Fact]
+    public async Task A_limit_openai_enforces_reaches_the_caller_in_openais_shape_and_names_the_organisation()
+    {
+        var (_, c) = Platform(Seed("passthrough"));
+        var token = await TokenAsync(c, Mikkel);
+        var (_, key, _) = await RegisterAsync(c, token, "limited", "app", new { roles = new object[] { new { name = "chat" } }, requestedLimits = new { tokensPerMinute = 1 }, dataBoundary = new[] { "global" } });
+        Assert.Equal(HttpStatusCode.OK, (await ChatAsync(c, key, "chat")).Status);
+        var limited = await ChatAsync(c, key, "chat");
+        Assert.Equal((HttpStatusCode)429, limited.Status);
+        // Not `token_limit_exceeded` and no `ai-platform-limit` (spec §9.7): the platform has not read any usage yet.
+        Assert.Equal("rate_limit_exceeded", limited.Body!["error"]!["code"]!.GetValue<string>());
+        Assert.False(limited.Response.Headers.Contains("ai-platform-limit"));
+        Assert.True(limited.Response.Headers.Contains("Retry-After"));
+        // And passthrough cannot take the upstream's identifiers out of a body it does not read (spec §9.8).
+        var message = limited.Body["error"]!["message"]!.GetValue<string>();
+        Assert.Contains(_oa.Organization, message);
+        Assert.Contains(_oa.Projects.Values.Single().Id, message);
+    }
+
+    // ---- usage ----
+
+    [Fact]
+    public async Task Usage_is_read_per_key_from_the_usage_api_and_lands_under_the_platform_model()
+    {
+        _oa.CachedTokens = 2;
+        var (factory, c) = Platform(Seed("passthrough"));
+        var (token, key, id) = await RegisterAllAsync(c);
+        var keys = factory.Services.GetRequiredService<NativeKeys>();
+
+        Assert.Equal(HttpStatusCode.OK, (await ChatAsync(c, key, "chat")).Status);
+        Assert.Equal(HttpStatusCode.OK, (await ChatAsync(c, key, "chat-big-global")).Status);
+        // Passthrough does not read the answer: the caller gets the dated snapshot OpenAI answered with (§9.4 SHOULD),
+        // also through the Responses API.
+        var responses = await Raw(c, key, """{"model":"chat","input":"Hej"}""", "/openai/v1/responses");
+        Assert.Equal((HttpStatusCode.OK, "gpt-5-mini-2025-08-07"), (responses.Status, responses.Body!["model"]!.GetValue<string>()));
+
+        await keys.SyncAsync(Ct);
+        var usage = await SendAsync(c, HttpMethod.Get, "/api/v1/usage?project=thin&groupBy=platformModel", token);
+        // OpenAI reports the dated snapshot (gpt-5-mini-2025-08-07); the ledger names the platform model (spec §14.1).
+        var rows = usage.Body!["rows"]!.AsArray().ToDictionary(r => r!["platformModel"]!.GetValue<string>(), r => r!);
+        Assert.Equal(["chat-big-global", "chat-global"], rows.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal((1, 2), (rows["chat-big-global"]["requests"]!.GetValue<long>(), rows["chat-global"]["requests"]!.GetValue<long>()));
+        Assert.True(rows["chat-global"]["inputTokens"]!.GetValue<long>() > 0 && rows["chat-global"]["outputTokens"]!.GetValue<long>() > 0);
+        // input_cached_tokens of both requests (2 of the chat, 1 of the one-token Responses call).
+        Assert.Equal(3, rows["chat-global"]["cachedInputTokens"]!.GetValue<long>());
+
+        // Totals, so a second read adds nothing, and a key that was replaced still counts.
+        await keys.SyncAsync(Ct);
+        var admin = await TokenAsync(c, Anders, "ai.develop ai.admin");
+        await SendAsync(c, HttpMethod.Post, "/api/v1/projects/thin/apps/app/stages/dev/suspend", admin, new { reason = "test" });
+        await SendAsync(c, HttpMethod.Post, "/api/v1/projects/thin/apps/app/stages/dev/resume", admin, new { });
+        Assert.Equal(HttpStatusCode.OK, (await ChatAsync(c, key, "chat")).Status);
+        await keys.SyncAsync(Ct);
+        var after = await SendAsync(c, HttpMethod.Get, "/api/v1/usage?project=thin&groupBy=platformModel", token);
+        var chat = after.Body!["rows"]!.AsArray().Single(r => r!["platformModel"]!.GetValue<string>() == "chat-global")!;
+        Assert.Equal(3, chat["requests"]!.GetValue<long>());
+        Assert.Equal(2, NativeOf(factory, id).AllKeys.Count());
+
+        // Asked by project and key, grouped by model, in day buckets.
+        var call = _oa.AdminCalls.Last(x => x.Contains("/usage/completions"));
+        Assert.Contains("group_by=model", call);
+        Assert.Contains("project_ids=" + _oa.Projects.Values.Single().Id, call);
+        Assert.Equal(2, call.Split("api_key_ids=").Length - 1);
+    }
+
+    [Fact]
+    public async Task Usage_older_than_one_page_of_buckets_is_followed_and_reads_are_spaced_out()
+    {
+        var (factory, _) = Platform(Seed("passthrough", settings: """{ "usageIntervalSeconds": "3600" }"""));
+        var provider = factory.Services.GetServices<INativeKeyProvider>().OfType<OpenAIProvider>().Single();
+        var upstream = factory.Services.GetRequiredService<EmulatorConfig>().FindUpstream("openai")!;
+        var minted = await provider.EnsureAsync(Request(upstream, "cred_old"), Ct);
+        var id = OpenAIProvider.NativeId.Parse(minted.KeyId)!;
+        var now = DateTimeOffset.UtcNow;
+        // One request 80 days ago and one today: three pages of 31 day-buckets.
+        _oa.Usage.Enqueue(new FakeOpenAIUsage(now.AddDays(-80), "completions", id.Project, id.Key, "gpt-5-mini-2025-08-07", 10, 0, 5));
+        _oa.Usage.Enqueue(new FakeOpenAIUsage(now.AddMinutes(-1), "completions", id.Project, id.Key, "gpt-5-mini-2025-08-07", 20, 0, 7));
+        // Embeddings are metered by an endpoint of their own.
+        _oa.Usage.Enqueue(new FakeOpenAIUsage(now.AddMinutes(-1), "embeddings", id.Project, id.Key, "text-embedding-3-small", 4, 0, 0));
+        _oa.Usage.Enqueue(new FakeOpenAIUsage(now.AddMinutes(-1), "completions", id.Project, "key_of_someone_else", "gpt-5-mini-2025-08-07", 999, 0, 999));
+
+        var key = new NativeKeyRef(upstream, "cred_old", minted.KeyId, minted.Secret);
+        var rows = await provider.UsageAsync(key, now.AddDays(-90), Ct);
+        Assert.Equal([new NativeUsage("gpt-5-mini", 2, 30, 12), new NativeUsage("text-embedding-3-small", 1, 4, 0)], rows!.OrderBy(r => r.UpstreamModel, StringComparer.Ordinal));
+        Assert.Equal(3, _oa.AdminCalls.Count(x => x.Contains("/usage/completions")));
+        // Within the interval the provider does not ask again: null means "nothing new to say", and nothing is written.
+        Assert.Null(await provider.UsageAsync(key, now.AddDays(-90), Ct));
+        Assert.Equal(3, _oa.AdminCalls.Count(x => x.Contains("/usage/completions")));
+    }
+
+    [Theory]
+    [InlineData("gpt-5-mini-2025-08-07", "gpt-5-mini")]
+    [InlineData("gpt-5-mini", "gpt-5-mini")]
+    [InlineData("gpt-5.1-2025-11-13", "gpt-5.1")]
+    [InlineData("gpt-5.1-codex-2025-11-13", "gpt-5.1-codex")]     // the longest catalogue name, not the first prefix
+    [InlineData("gpt-5-mini-preview", "gpt-5-mini-preview")]      // not a date: another model
+    [InlineData("o9-2026-01-01", "o9-2026-01-01")]                // not in the catalogue: reported as it is
+    public void A_snapshot_name_in_usage_maps_back_to_the_catalogues_name(string reported, string expected) =>
+        Assert.Equal(expected, OpenAIProvider.Deployment(reported, ["gpt-5.1", "gpt-5.1-codex", "gpt-5-mini"]));
+
+    // ---- what OpenAI is not ----
+
+    [Fact]
+    public void Caller_keys_are_impossible_because_openai_chooses_the_key_value()
+    {
+        var failure = Assert.ThrowsAny<Exception>(() => Platform(Seed(keys: "caller")));
+        Assert.Contains("'caller'", failure.ToString());
+    }
+
+    [Fact]
+    public async Task There_is_no_messages_api_so_the_platform_offers_none_for_these_models()
+    {
+        var (_, c) = Platform(Seed().Replace("""{ "id": "fake", "kind": "fake" },""", "").Replace("""{ "id": "chat-a", "family": "fake", "protocols": ["openai.chat"], "geography": ["SE"], "upstream": "fake", "deployment": "fake-small" },""", ""));
+        var discovery = await SendAsync(c, HttpMethod.Get, "/.well-known/ai-platform");
+        Assert.DoesNotContain("anthropic.messages", discovery.Body!["models"]!["protocols"]!.AsArray().Select(p => p!.GetValue<string>()));
+        // The base URL is fixed by the protocol (§9.1) and still stated; the paths below it answer 404 in the Anthropic shape.
+        Assert.EndsWith("/anthropic", discovery.Body["inference"]!["anthropic"]!["baseUrl"]!.GetValue<string>());
+        var token = await TokenAsync(c, Mikkel);
+        var (_, key, _) = await RegisterAsync(c, token, "no-messages", "app", new { roles = new object[] { new { name = "chat" } }, dataBoundary = new[] { "global" } });
+        var messages = await SendAsync(c, HttpMethod.Post, "/anthropic/v1/messages", null, new { model = "chat", max_tokens = 10, messages = new[] { new { role = "user", content = "Hej" } } },
+            r => { r.Headers.TryAddWithoutValidation("x-api-key", key); r.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01"); });
+        Assert.Equal(HttpStatusCode.NotFound, messages.Status);
+        Assert.Equal("error", messages.Body!["type"]!.GetValue<string>());
+        Assert.Empty(_oa.Seen);
+        // A role that asks for Messages is denied in the grant, with the reason, not at request time.
+        var denied = await SendAsync(c, HttpMethod.Put, "/api/v1/projects/no-messages/apps/app/stages/dev", token,
+            new { roles = new object[] { new { name = "chat", protocols = new[] { "anthropic.messages" } } }, dataBoundary = new[] { "global" } });
+        Assert.Contains("protocol.unavailable", denied.Body!.ToJsonString());
+    }
+
+    /// <summary>What the hosting verb refuses, a hand-written configuration can still say: a model on the OpenAI
+    /// upstream that lists <c>anthropic.messages</c>. The emulator does not refuse the configuration; it advertises the
+    /// protocol, grants it, and answers 502 at request time without calling OpenAI. Recorded as it is.</summary>
+    [Fact]
+    public async Task A_hand_written_catalogue_that_claims_messages_for_an_openai_model_is_advertised_and_fails_at_request_time()
+    {
+        var (_, c) = Platform(Seed().Replace("""{ "id": "chat-global", "family": "gpt-5-mini", "protocols": ["openai.chat", "openai.responses"]""",
+            """{ "id": "chat-global", "family": "gpt-5-mini", "protocols": ["openai.chat", "openai.responses", "anthropic.messages"]"""));
+        var discovery = await SendAsync(c, HttpMethod.Get, "/.well-known/ai-platform");
+        Assert.Contains("anthropic.messages", discovery.Body!["models"]!["protocols"]!.AsArray().Select(p => p!.GetValue<string>()));
+        var token = await TokenAsync(c, Mikkel);
+        var (_, key, _) = await RegisterAsync(c, token, "claims-messages", "app",
+            new { roles = new object[] { new { name = "chat", protocols = new[] { "anthropic.messages" } } }, dataBoundary = new[] { "global" } });
+        var messages = await SendAsync(c, HttpMethod.Post, "/anthropic/v1/messages", null, new { model = "chat", max_tokens = 10, messages = new[] { new { role = "user", content = "Hej" } } },
+            r => { r.Headers.TryAddWithoutValidation("x-api-key", key); r.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01"); });
+        Assert.Equal(HttpStatusCode.BadGateway, messages.Status);
+        Assert.Empty(_oa.Seen);
+    }
+
+    [Fact]
+    public async Task A_caller_cannot_steer_openai_with_its_organisation_and_project_headers()
+    {
+        foreach (var plane in new[] { "full", "passthrough" })
+        {
+            var (_, c) = Platform(Seed(plane));
+            var (_, key, _) = await RegisterAllAsync(c, "steer-" + plane);
+            var r = await SendAsync(c, HttpMethod.Post, "/openai/v1/chat/completions", key, new { model = "chat", messages = new[] { new { role = "user", content = "Hej" } } },
+                m => { m.Headers.TryAddWithoutValidation("OpenAI-Project", "proj_someone_elses"); m.Headers.TryAddWithoutValidation("OpenAI-Organization", "org-other"); m.Headers.TryAddWithoutValidation("x-app-trace", "t-1"); });
+            Assert.Equal(HttpStatusCode.OK, r.Status);
+            var seen = _oa.Last!.Headers;
+            Assert.False(seen.ContainsKey("openai-project") || seen.ContainsKey("openai-organization"));
+            Assert.Equal("t-1", seen["x-app-trace"]);
+            // A third party: the developer's name and the project's context stay at the platform by default (§9.5).
+            Assert.DoesNotContain(seen.Keys, k => k.StartsWith("ai-platform-", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(r.Response.Headers, h => h.Key.StartsWith("openai-", StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    [Fact]
+    public async Task The_admin_api_is_down_at_mint_and_the_key_arrives_with_the_next_request()
+    {
+        _oa.AdminKey = "rotated";   // every admin call is refused: 401
+        var (factory, c) = Platform(Seed());
+        var (_, key, id) = await RegisterAllAsync(c);   // 201 all the same (spec §8.8.1: the key is shown once)
+        Assert.Empty(_oa.Projects);
+        // Nothing to present: the platform answers 502, never the admin key, never the unused shared key.
+        Assert.Equal(HttpStatusCode.BadGateway, (await ChatAsync(c, key, "chat")).Status);
+
+        _oa.AdminKey = AdminKey;
+        await factory.Services.GetRequiredService<NativeKeys>().SyncAsync(Ct);
+        Assert.Equal(HttpStatusCode.OK, (await ChatAsync(c, key, "chat")).Status);
+        Assert.Equal(Assert.Single(_oa.Projects.Values.Single().Keys.Values).Value, Presented);
+        Assert.NotEqual("", NativeOf(factory, id).Key);
+    }
+
+    private static async Task<(HttpStatusCode, string?)> Code(Task<(HttpStatusCode Status, JsonNode? Body, HttpResponseMessage Response)> call)
+    {
+        var (status, body, _) = await call;
+        return (status, (string?)body?["error"]?["code"]);
+    }
+}

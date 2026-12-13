@@ -155,7 +155,9 @@ public sealed class NativeKeys : BackgroundService
             var state = credential.Native.GetValueOrDefault(upstream.Id) ?? new NativeKeyState();
             state.KeyId = native.KeyId;
             // Stored only when the upstream chose the value: a derived key is recomputed, a caller's key is never kept.
-            state.Secret = upstream.Native!.IsCaller || native.Secret == request.Key ? null : native.Secret;
+            // Compared with the derived value, not with request.Key: on a re-scope request.Key is the stored secret,
+            // and an upstream that shows a key once can only answer "unchanged" by returning it.
+            state.Secret = upstream.Native!.IsCaller || native.Secret == Derive(upstream, credential.Id) ? null : native.Secret;
             state.Blocked = request.Blocked;
             state.Removed = false;
             credential.Native[upstream.Id] = state;
