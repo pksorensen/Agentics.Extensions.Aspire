@@ -1,0 +1,103 @@
+using Aspire.Hosting.ApplicationModel;
+
+namespace Aspire.Hosting.AI;
+
+/// <summary>What <c>WithOpenAICompatible(…, configure)</c> lets an AppHost say about one upstream beyond its address.</summary>
+public sealed class AIUpstreamOptions
+{
+    /// <summary>Where the service speaks the Anthropic Messages API (the part before <c>/v1/messages</c>), if it does.</summary>
+    public string? AnthropicBaseUrl { get; set; }
+
+    /// <summary><see cref="AIDataPlane.Full"/> (default) or <see cref="AIDataPlane.Passthrough"/>.</summary>
+    public AIDataPlane DataPlane { get; set; } = AIDataPlane.Full;
+
+    /// <summary>The upstream's own key API; see <see cref="AIGatewayThinPlatformExtensions.WithNativeKeys"/>.</summary>
+    public AIUpstreamNativeKeys? Native { get; set; }
+
+    /// <summary>Prefixes of response headers by which the upstream identifies itself (e.g. <c>x-gateway-</c>).</summary>
+    public List<string> UpstreamOnlyHeaders { get; } = [];
+}
+
+/// <summary>How much of a request the platform handles itself, per upstream.</summary>
+public enum AIDataPlane
+{
+    /// <summary>Parse, enforce, translate model names both ways, read usage from the answer.</summary>
+    Full,
+    /// <summary>Judge the credential, the registration, the model and the limits; then forward the bytes, replacing
+    /// only the credential and the model name. The answer is not read.</summary>
+    Passthrough,
+}
+
+/// <summary>
+/// The platform as a thin proxy in front of what an organisation already runs: a data-plane mode per upstream and
+/// the upstream's own keys. Everything lands in <see cref="AIGatewayResource.Catalog"/>, so another implementation
+/// reads the same declaration. A provider package wraps these in a verb of its own, e.g.
+/// <c>WithSomeGateway(name, url, masterKey, models)</c> = <c>WithOpenAICompatible</c> + <c>WithNativeKeys(name, "some-gateway", masterKey)</c>.
+/// </summary>
+public static class AIGatewayThinPlatformExtensions
+{
+    /// <summary><see cref="AIGatewayHostingExtensions.WithOpenAICompatible(IResourceBuilder{AIGatewayResource}, string, string, IResourceBuilder{ParameterResource}, Action{AIModelCatalogBuilder}, string?)"/>
+    /// with options: <c>o => o.DataPlane = AIDataPlane.Passthrough</c>.</summary>
+    public static IResourceBuilder<AIGatewayResource> WithOpenAICompatible(this IResourceBuilder<AIGatewayResource> gateway,
+        string name, string baseUrl, IResourceBuilder<ParameterResource> apiKey, Action<AIModelCatalogBuilder> models,
+        Action<AIUpstreamOptions> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+        var options = new AIUpstreamOptions();
+        configure(options);
+        gateway.WithOpenAICompatible(name, baseUrl, apiKey, models, options.AnthropicBaseUrl);
+        Update(gateway, name, u => u with
+        {
+            DataPlane = options.DataPlane == AIDataPlane.Passthrough ? AIDataPlaneModes.Passthrough : AIDataPlaneModes.Full,
+            Native = options.Native,
+            UpstreamOnlyHeaders = options.UpstreamOnlyHeaders.Count == 0 ? null : options.UpstreamOnlyHeaders.ToList(),
+        });
+        return gateway;
+    }
+
+    /// <summary>Sets the data-plane mode of an upstream that is already declared.</summary>
+    public static IResourceBuilder<AIGatewayResource> WithDataPlane(this IResourceBuilder<AIGatewayResource> gateway, string upstream, AIDataPlane mode)
+    {
+        Update(gateway, upstream, u => u with { DataPlane = mode == AIDataPlane.Passthrough ? AIDataPlaneModes.Passthrough : AIDataPlaneModes.Full });
+        return gateway;
+    }
+
+    /// <summary>
+    /// Says that an upstream keeps keys of its own and names the key API (<paramref name="kind"/>): the platform then
+    /// keeps one native key per credential there, scoped to the grant, and blocks and deletes it with the credential.
+    /// <paramref name="adminKey"/> is the secret the key API takes. With <see cref="AINativeKeyModes.Caller"/> the
+    /// caller's own key value is registered at the upstream and no credential header is rewritten.
+    /// </summary>
+    public static IResourceBuilder<AIGatewayResource> WithNativeKeys(this IResourceBuilder<AIGatewayResource> gateway, string upstream, string kind,
+        IResourceBuilder<ParameterResource>? adminKey = null, string? adminUrl = null, string keys = AINativeKeyModes.Mirrored,
+        IReadOnlyDictionary<string, string>? settings = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(kind);
+        if (keys is not (AINativeKeyModes.Mirrored or AINativeKeyModes.Caller))
+            throw new ArgumentException($"'{keys}' is not a native key mode ({AINativeKeyModes.Mirrored}, {AINativeKeyModes.Caller}).", nameof(keys));
+        if (adminUrl is not null && !Uri.TryCreate(adminUrl, UriKind.Absolute, out _))
+            throw new ArgumentException($"'{adminUrl}' is not an absolute URL.", nameof(adminUrl));
+        if (adminKey is { Resource.Secret: false })
+            throw new DistributedApplicationException($"The admin key for upstream '{upstream}' must be a secret parameter: AddParameter(\"{adminKey.Resource.Name}\", secret: true).");
+        Update(gateway, upstream, u => u with
+        {
+            Native = new AIUpstreamNativeKeys(kind, keys, adminUrl?.TrimEnd('/'), adminKey?.Resource.Name, settings) { AdminKey = adminKey?.Resource },
+        });
+        return gateway;
+    }
+
+    private static void Update(IResourceBuilder<AIGatewayResource> gateway, string upstream, Func<AIUpstreamDefinition, AIUpstreamDefinition> change)
+    {
+        ArgumentNullException.ThrowIfNull(gateway);
+        var upstreams = gateway.Resource.Upstreams;
+        var index = upstreams.FindIndex(u => u.Id == upstream);
+        if (index < 0)
+            throw new DistributedApplicationException($"'{gateway.Resource.Name}' has no upstream '{upstream}'. Declare it first (WithOpenAICompatible, …).");
+        var changed = change(upstreams[index]);
+        // Both need a network upstream the platform does not have to understand: a body it only forwards, keys the upstream keeps.
+        if (changed.Kind != AIUpstreamKinds.OpenAICompatible && (changed.DataPlane != AIDataPlaneModes.Full || changed.Native is not null))
+            throw new DistributedApplicationException(
+                $"Upstream '{upstream}' is of kind '{changed.Kind}': passthrough and native keys are for {AIUpstreamKinds.OpenAICompatible} upstreams.");
+        upstreams[index] = changed;
+    }
+}

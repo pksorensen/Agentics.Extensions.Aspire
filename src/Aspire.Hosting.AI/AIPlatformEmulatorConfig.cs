@@ -150,7 +150,18 @@ public sealed record AIPlatformTier(long TokensPerMinute, long TokensPerMonth);
 /// <param name="ApiKeyVariable"><c>openai-compatible</c>: the environment variable holding the upstream key; the key
 /// itself is never in the config JSON.</param>
 public sealed record AIPlatformUpstream(string Id, string Kind, string BaseUrl, string Account, string AccountKey, string? PlatformUrl = null,
-    string? ApiKeyVariable = null, string? AnthropicBaseUrl = null, string? Reply = null);
+    string? ApiKeyVariable = null, string? AnthropicBaseUrl = null, string? Reply = null)
+{
+    /// <summary><c>full</c> (default when absent) or <c>passthrough</c>.</summary>
+    public string? DataPlane { get; init; }
+    /// <summary>The upstream's own key API; null for one shared key.</summary>
+    public AIPlatformNativeKeys? Native { get; init; }
+    /// <summary>Response-header prefixes the platform removes for this upstream.</summary>
+    public IReadOnlyList<string>? UpstreamOnlyHeaders { get; init; }
+}
+
+/// <summary><c>upstreams[].native</c> in the emulator config: the admin key is named by its environment variable.</summary>
+public sealed record AIPlatformNativeKeys(string Kind, string Keys, string? AdminUrl, string? AdminKeyVariable, IReadOnlyDictionary<string, string>? Settings);
 
 /// <summary><c>mcp</c> in the emulator config (P§8.2).</summary>
 public sealed record AIPlatformMcp(AIMcpCardTheme? CardTheme);

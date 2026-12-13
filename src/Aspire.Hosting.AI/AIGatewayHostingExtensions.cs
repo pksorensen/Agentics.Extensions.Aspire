@@ -530,6 +530,7 @@ public static class AIGatewayHostingExtensions
     /// <summary>Serialises the options into <c>AIP_EMULATOR_JSON</c> at start, after every With* call.
     /// Upstream URLs stay endpoint expressions, so Aspire resolves them for the runner's network.</summary>
     internal static string UpstreamKeyVariable(int index) => $"AIP_UPSTREAM_KEY_{index}";
+    internal static string UpstreamAdminKeyVariable(int index) => $"AIP_UPSTREAM_ADMIN_KEY_{index}";
 
     internal static async Task ConfigureEmulatorEnvironmentAsync(AIGatewayResource gateway, EnvironmentCallbackContext ctx,
         string dataDir, bool container)
@@ -559,7 +560,16 @@ public static class AIGatewayHostingExtensions
                     var variable = UpstreamKeyVariable(i);
                     ctx.EnvironmentVariables[variable] = u.ApiKey
                         ?? throw new DistributedApplicationException($"Upstream '{u.Id}' names key parameter '{u.ApiKeyParameter}' but carries none.");
-                    return new AIPlatformUpstream(u.Id, u.Kind, u.BaseUrl!, "", "", ApiKeyVariable: variable, AnthropicBaseUrl: u.AnthropicBaseUrl);
+                    // The same for the admin key of the upstream's own key API. Which provider `Native.Kind`
+                    // names is the emulator's to know: nothing here changes when a provider is added.
+                    var adminVariable = u.Native?.AdminKey is { } adminKey ? UpstreamAdminKeyVariable(i) : null;
+                    if (adminVariable is not null) ctx.EnvironmentVariables[adminVariable] = u.Native!.AdminKey!;
+                    return new AIPlatformUpstream(u.Id, u.Kind, u.BaseUrl!, "", "", ApiKeyVariable: variable, AnthropicBaseUrl: u.AnthropicBaseUrl)
+                    {
+                        DataPlane = u.DataPlane == AIDataPlaneModes.Full ? null : u.DataPlane,
+                        Native = u.Native is { } n ? new AIPlatformNativeKeys(n.Kind, n.Keys, n.AdminUrl, adminVariable, n.Settings) : null,
+                        UpstreamOnlyHeaders = u.UpstreamOnlyHeaders,
+                    };
                 case AIUpstreamKinds.Foundry:
                     var foundry = gateway.FoundryBindings[u.Id];
                     var token = $"__AIP_UPSTREAM_{i}__";

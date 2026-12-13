@@ -41,6 +41,56 @@ public sealed record AIUpstreamDefinition(
 
     /// <summary>True when the upstream serves the Anthropic Messages API.</summary>
     [JsonIgnore] public bool SpeaksAnthropic => Kind == AIUpstreamKinds.Fake || AnthropicBaseUrl is not null;
+
+    /// <summary>How much of a request the platform handles itself: <see cref="AIDataPlaneModes.Full"/> (parse,
+    /// enforce, translate, meter) or <see cref="AIDataPlaneModes.Passthrough"/> (judge credential, model and limits,
+    /// then forward the bytes with only the credential and the model name replaced).</summary>
+    public string DataPlane { get; init; } = AIDataPlaneModes.Full;
+
+    /// <summary>Keys of its own that this upstream keeps, one per platform credential; null when the platform
+    /// presents one shared key (<see cref="ApiKeyParameter"/>).</summary>
+    public AIUpstreamNativeKeys? Native { get; init; }
+
+    /// <summary>Prefixes of response headers by which the upstream identifies itself; the platform removes them (spec §9.8).</summary>
+    public IReadOnlyList<string>? UpstreamOnlyHeaders { get; init; }
+}
+
+/// <summary>The values of <see cref="AIUpstreamDefinition.DataPlane"/>.</summary>
+public static class AIDataPlaneModes
+{
+    public const string Full = "full";
+    public const string Passthrough = "passthrough";
+}
+
+/// <summary>The values of <see cref="AIUpstreamNativeKeys.Keys"/>.</summary>
+public static class AINativeKeyModes
+{
+    /// <summary>The platform keeps a second key at the upstream for each credential and swaps it in.</summary>
+    public const string Mirrored = "mirrored";
+    /// <summary>The platform registers the caller's own key value at the upstream and forwards the caller's
+    /// credential header untouched (zero-rewrite). Not what spec §9.2 says; see the kit's thin-platform notes.</summary>
+    public const string Caller = "caller";
+}
+
+/// <summary>
+/// The key-management API of an upstream that keeps keys of its own. Implementation-neutral like the rest of the
+/// catalog: <see cref="Kind"/> names the product's key API (the emulator resolves it to a provider), and the admin
+/// key is named, never carried.
+/// </summary>
+/// <param name="Kind">The key API, e.g. <c>fake-gateway</c>.</param>
+/// <param name="Keys">One of <see cref="AINativeKeyModes"/>.</param>
+/// <param name="AdminUrl">Where the key API is, when it is not at the root of the upstream's base URL.</param>
+/// <param name="AdminKeyParameter">The name of the secret parameter that holds the admin key.</param>
+/// <param name="Settings">Free-form settings for the provider of that kind.</param>
+public sealed record AIUpstreamNativeKeys(
+    string Kind,
+    string Keys = AINativeKeyModes.Mirrored,
+    string? AdminUrl = null,
+    string? AdminKeyParameter = null,
+    IReadOnlyDictionary<string, string>? Settings = null)
+{
+    /// <summary>The secret parameter named by <see cref="AdminKeyParameter"/>. Not serialised.</summary>
+    [JsonIgnore] public ParameterResource? AdminKey { get; init; }
 }
 
 /// <summary>
