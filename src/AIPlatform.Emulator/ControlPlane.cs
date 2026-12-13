@@ -41,6 +41,8 @@ internal static class ControlPlane
         api.Map("/projects/{p}/apps/{a}/stages/{s}/vault-target", (HttpContext c) => Problem.NotFound(c, "Secret-store targets are not offered by this platform."));
         // Groups, the tool catalog, access requests, tool approvals and activity: forwarded when a tool catalog is wired (T§7.2).
         ToolCatalogProxy.Map(app, api);
+        // Operator verbs for upstreams with keys of their own (rotate, usage report): admin only, never a key value.
+        Native.NativeAdmin.Map(api);
         api.Map("/{**rest}", (HttpContext c) => Problem.NotFound(c, $"No control-plane endpoint at {c.Request.Path}."));
     }
 

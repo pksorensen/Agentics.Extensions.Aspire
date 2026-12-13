@@ -10,6 +10,7 @@ public static class NativeProviders
         .AddNativeProvider<OpenAIProvider>()
         .AddNativeProvider<AzureApimProvider>()
         .AddNativeProvider<AnthropicProvider>()
+        .AddNativeProvider<HetznerProvider>()
         ;
 
     public static IServiceCollection AddNativeProvider<T>(this IServiceCollection services) where T : class, INativeKeyProvider =>
