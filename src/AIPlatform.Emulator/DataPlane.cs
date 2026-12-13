@@ -113,7 +113,7 @@ internal static class DataPlane
     }
 
     /// <summary>One refusal in the surface's own shape: OpenAI on <c>/openai</c>, Messages on <c>/anthropic</c>.</summary>
-    private static IResult Refuse(HttpContext c, string protocol, int status, string? code, string message, string openAIType, string? param = null,
+    internal static IResult Refuse(HttpContext c, string protocol, int status, string? code, string message, string openAIType, string? param = null,
         int? retryAfter = null, string? limit = null) =>
         protocol == Anthropic
             ? AnthropicError(c, status, code, message, retryAfter, limit)
@@ -129,14 +129,21 @@ internal static class DataPlane
 
     internal sealed record Holder(CredentialRecord Credential, RegistrationRecord Registration, ProjectRecord Project);
 
+    /// <summary>The one credential a request presents, and the header it came in (spec §9.2).</summary>
+    internal static (string Header, string Value)? Presented(HttpContext context)
+    {
+        var auth = context.Request.Headers.Authorization.ToString();
+        if (auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) && auth[7..].Trim() is { Length: > 0 } bearer) return ("authorization", bearer);
+        // Authorization wins when headers disagree; otherwise the first non-empty of the others.
+        foreach (var header in KeyHeaders.Skip(1))
+            if (context.Request.Headers[header].ToString() is { Length: > 0 } value) return (header, value);
+        return null;
+    }
+
     internal static Holder? Authenticate(HttpContext context)
     {
-        string? presented = null;
-        var auth = context.Request.Headers.Authorization.ToString();
-        if (auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) && auth[7..].Trim() is { Length: > 0 } bearer) presented = bearer;
-        // Authorization wins when headers disagree; otherwise the first non-empty of the others.
-        presented ??= KeyHeaders.Skip(1).Select(h => context.Request.Headers[h].ToString()).FirstOrDefault(v => v.Length > 0);
-        if (presented is null || !presented.StartsWith("aip_", StringComparison.Ordinal)) return null;
+        var presented = Presented(context)?.Value;
+        if (presented is null || !presented.StartsWith(context.RequestServices.GetRequiredService<EmulatorConfig>().KeyPrefix, StringComparison.Ordinal)) return null;
 
         var store = context.RequestServices.GetRequiredService<PlatformStore>();
         var now = DateTimeOffset.UtcNow;
@@ -240,6 +247,7 @@ internal static class DataPlane
         var store = services.GetRequiredService<PlatformStore>();
         var windows = services.GetRequiredService<LimitWindows>();
         var mirror = services.GetRequiredService<UpstreamMirror>();
+        var native = services.GetRequiredService<Native.NativeKeys>();
         var http = services.GetRequiredService<IHttpClientFactory>();
         var log = services.GetRequiredService<ILoggerFactory>().CreateLogger("AIPlatform.Emulator.DataPlane");
         Task Fail(IResult result) => result.ExecuteAsync(context);
@@ -268,15 +276,15 @@ internal static class DataPlane
             await context.Request.Body.CopyToAsync(ms, context.RequestAborted);
             raw = ms.ToArray();
         }
-        JsonObject? body;
-        try { body = JsonNode.Parse(raw) as JsonObject; }
-        catch (JsonException) { body = null; }
-        if (body is null)
+        // Only `model` is read here: which upstream serves the request, and so whether the body is parsed at
+        // all (full) or forwarded as it came (passthrough), is known only once the model is resolved.
+        var peek = Native.ModelPeek.Read(raw);
+        if (!peek.IsObject)
         {
             await Fail(Refuse(context, protocol, 400, null, "The request body must be a JSON object.", "invalid_request_error"));
             return;
         }
-        var callerModel = Grants.Str(body["model"]);
+        var callerModel = peek.Model;
         var model = reg.Status == "active" ? Grants.ResolveForCall(config, reg, callerModel) : null;
         if (model is null)
         {
@@ -318,14 +326,22 @@ internal static class DataPlane
             await Fail(Refuse(context, protocol, 502, null, $"No model service is configured for '{callerModel}'.", "api_error"));
             return;
         }
-        if (upstream!.IsOpenAICompatible && upstream.ApiKey is null)
+        var perCredential = native.ProviderOf(upstream!).Capabilities.PerCredentialKeys;
+        if (upstream!.IsOpenAICompatible && !perCredential && upstream.ApiKey is null)
         {
             log.LogWarning("Upstream {Upstream} has no key in {Variable}", upstream.Id, upstream.ApiKeyVariable);
             await Fail(Refuse(context, protocol, 502, null, $"The model service for '{callerModel}' is not configured with a key.", "api_error"));
             return;
         }
 
+        if (upstream.IsPassthrough)
+        {
+            await Native.Passthrough.ForwardAsync(context, upstream, model, holder, raw, peek, path, protocol, countOnly, now);
+            return;
+        }
+
         // 6. Forward: upstream model id in `model`, usage requested for streamed chat (gap G-16).
+        var body = (JsonObject)JsonNode.Parse(raw)!;
         body["model"] = model.Deployment;
         var stream = body["stream"] is JsonValue sv && sv.GetValueKind() == JsonValueKind.True;
         var dropUsageChunk = false;
@@ -354,34 +370,16 @@ internal static class DataPlane
         {
             var message = new HttpRequestMessage(HttpMethod.Post, target) { Content = new ByteArrayContent(forwardBody) };
             message.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
-            foreach (var (name, values) in context.Request.Headers)
-            {
-                if (HopByHop.Contains(name) || CredentialHeaders.Contains(name) || UpstreamOnly(name)) continue;
-                if (name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)) continue;
-                if (name.StartsWith(ContextPrefix, StringComparison.OrdinalIgnoreCase))
-                {
-                    if (!upstream.SendsCallerContext) continue;
-                    var key = name[ContextPrefix.Length..];
-                    // Reserved keys and the registration's own keys are the platform's to set.
-                    if (Reserved.Contains(key, StringComparer.OrdinalIgnoreCase) || reg.Context.Keys.Any(k => k.Equals(key, StringComparison.OrdinalIgnoreCase))) continue;
-                }
-                message.Headers.TryAddWithoutValidation(name, values.ToArray());
-            }
-            if (upstream.SendsCallerContext)
-            {
-                foreach (var (key, value) in reg.Context) message.Headers.TryAddWithoutValidation(ContextPrefix + key, value);
-                message.Headers.TryAddWithoutValidation(ContextPrefix + "project", reg.Project);
-                message.Headers.TryAddWithoutValidation(ContextPrefix + "app", reg.App);
-                message.Headers.TryAddWithoutValidation(ContextPrefix + "stage", reg.Stage);
-                if (holder.Credential.Developer is { } dev) message.Headers.TryAddWithoutValidation(ContextPrefix + "developer", dev);
-            }
+            CopyRequestHeaders(context, message, upstream, holder);
             if (upstream.IsFoundry)
                 message.Headers.TryAddWithoutValidation("api-key", mirror.UpstreamKey(holder.Credential.Id));
             else
             {
-                // The platform's own key for this upstream (spec §9.2: the caller's credential never goes upstream).
-                message.Headers.TryAddWithoutValidation("Authorization", "Bearer " + upstream.ApiKey);
-                if (protocol == Anthropic) message.Headers.TryAddWithoutValidation("x-api-key", upstream.ApiKey);
+                // The platform's own key for this upstream, or the credential's native key there (spec §9.2: the
+                // caller's credential never goes upstream). Only `native.keys: caller` sends the caller's own value.
+                var key = native.KeyFor(upstream, holder.Credential) ?? Presented(context)?.Value;
+                message.Headers.TryAddWithoutValidation("Authorization", "Bearer " + key);
+                if (protocol == Anthropic) message.Headers.TryAddWithoutValidation("x-api-key", key);
             }
             return message;
         }
@@ -406,8 +404,16 @@ internal static class DataPlane
                     using var second = Build();
                     response = await client.SendAsync(second, HttpCompletionOption.ResponseHeadersRead, context.RequestAborted);
                 }
+                else if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized && perCredential && !upstream.Native!.IsCaller)
+                {
+                    // The upstream no longer knows the mirrored native key: put it back and try once more.
+                    response.Dispose();
+                    await native.EnsureAsync(upstream, holder.Credential, null, context.RequestAborted);
+                    using var second = Build();
+                    response = await client.SendAsync(second, HttpCompletionOption.ResponseHeadersRead, context.RequestAborted);
+                }
             }
-            catch (HttpRequestException e)
+            catch (Exception e) when (e is HttpRequestException or InvalidOperationException or JsonException)
             {
                 log.LogWarning("Upstream {Upstream} unreachable for {Registration}: {Message}", upstream.Id, reg.Key, e.Message);
                 await Fail(Refuse(context, protocol, 502, null, "The model service is not reachable.", "api_error"));
@@ -429,7 +435,7 @@ internal static class DataPlane
             context.Response.StatusCode = (int)response.StatusCode;
             foreach (var (name, values) in response.Headers.Concat(response.Content.Headers))
             {
-                if (HopByHop.Contains(name) || UpstreamOnly(name) || name.StartsWith(ContextPrefix, StringComparison.OrdinalIgnoreCase)) continue;
+                if (HopByHop.Contains(name) || UpstreamOnly(name) || native.UpstreamOnly(upstream, name) || name.StartsWith(ContextPrefix, StringComparison.OrdinalIgnoreCase)) continue;
                 context.Response.Headers[name] = values.ToArray();
             }
             context.Response.Headers[GeographyHeader] = string.Join(",", model.Geography);
@@ -480,6 +486,32 @@ internal static class DataPlane
                 store.AppendUsage(record);
             }
         }
+    }
+
+    /// <summary>Everything the caller sent that may go upstream, and the caller context the platform sets itself
+    /// (spec §9.5). No credential: the caller adds the one this upstream gets.</summary>
+    internal static void CopyRequestHeaders(HttpContext context, HttpRequestMessage message, UpstreamConfig upstream, Holder holder)
+    {
+        var reg = holder.Registration;
+        foreach (var (name, values) in context.Request.Headers)
+        {
+            if (HopByHop.Contains(name) || CredentialHeaders.Contains(name) || UpstreamOnly(name)) continue;
+            if (name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)) continue;
+            if (name.StartsWith(ContextPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                if (!upstream.SendsCallerContext) continue;
+                var key = name[ContextPrefix.Length..];
+                // Reserved keys and the registration's own keys are the platform's to set.
+                if (Reserved.Contains(key, StringComparer.OrdinalIgnoreCase) || reg.Context.Keys.Any(k => k.Equals(key, StringComparison.OrdinalIgnoreCase))) continue;
+            }
+            message.Headers.TryAddWithoutValidation(name, values.ToArray());
+        }
+        if (!upstream.SendsCallerContext) return;
+        foreach (var (key, value) in reg.Context) message.Headers.TryAddWithoutValidation(ContextPrefix + key, value);
+        message.Headers.TryAddWithoutValidation(ContextPrefix + "project", reg.Project);
+        message.Headers.TryAddWithoutValidation(ContextPrefix + "app", reg.App);
+        message.Headers.TryAddWithoutValidation(ContextPrefix + "stage", reg.Stage);
+        if (holder.Credential.Developer is { } dev) message.Headers.TryAddWithoutValidation(ContextPrefix + "developer", dev);
     }
 
     /// <summary>Relays SSE one event at a time: rewrites <c>model</c> back to the caller's value

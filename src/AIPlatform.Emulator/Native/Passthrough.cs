@@ -1,0 +1,191 @@
+using System.Buffers;
+using System.Text.Json;
+using Microsoft.AspNetCore.Http.Features;
+
+namespace AIPlatform.Emulator.Native;
+
+/// <summary>
+/// The thin data plane (<c>"dataPlane": "passthrough"</c> on an upstream). By the time a request gets here the
+/// platform has done what needs no body: the credential (spec §9.2), the registration's state (§8.10), the model
+/// against the grant and the boundary (§9.4, §12.3) and the limit windows (§9.7), all from memory.
+/// <para>What it then changes: the credential header (the upstream's key instead of the caller's, unless
+/// <c>native.keys</c> is <c>caller</c>), the bytes of the <c>model</c> value when the route maps it to another
+/// upstream name, the caller-context request headers (§9.5) and the response headers (§9.6, §9.8). Everything
+/// else, request body and response body, is forwarded as bytes.</para>
+/// <para>What it gives up against <c>full</c>, because each needs the body: the response's <c>model</c> stays
+/// the upstream's name (§9.4 SHOULD); usage is not read from the answer (§14.1), so it must come from the
+/// upstream (<see cref="INativeKeyProvider.UsageAsync"/>) or stays a request count; the platform's token limits
+/// (§9.7) therefore lag or do not bite, and a limit the upstream enforces itself reaches the caller in the
+/// upstream's own error shape, not as <c>token_limit_exceeded</c>; and <c>stream_options.include_usage</c> is
+/// not added to a streamed chat request.</para>
+/// </summary>
+internal static class Passthrough
+{
+    public static async Task ForwardAsync(HttpContext context, UpstreamConfig upstream, ModelConfig model, DataPlane.Holder holder,
+        byte[] raw, ModelPeek peek, string path, string protocol, bool countOnly, DateTimeOffset now)
+    {
+        var services = context.RequestServices;
+        var native = services.GetRequiredService<NativeKeys>();
+        var store = services.GetRequiredService<PlatformStore>();
+        var log = services.GetRequiredService<ILoggerFactory>().CreateLogger("AIPlatform.Emulator.Passthrough");
+        var reg = holder.Registration;
+        var ct = context.RequestAborted;
+        Task Fail(int status, string message, string type) => DataPlane.Refuse(context, protocol, status, null, message, type).ExecuteAsync(context);
+
+        // Two `model` members: the platform would judge one and the upstream might serve the other.
+        if (peek.Count > 1)
+        {
+            await Fail(400, "The request body names 'model' more than once.", "invalid_request_error");
+            return;
+        }
+
+        // The body as it came, except the bytes of the model value when the upstream calls the model something else.
+        var body = peek.Model == model.Deployment ? raw : ModelPeek.Replace(raw, peek, model.Deployment);
+        var target = protocol == DataPlane.Anthropic ? $"{upstream.AnthropicBaseUrl!.TrimEnd('/')}/{path}" : $"{upstream.BaseUrl.TrimEnd('/')}/{path}";
+        var presented = DataPlane.Presented(context)!.Value;
+
+        HttpRequestMessage Build()
+        {
+            var message = new HttpRequestMessage(HttpMethod.Post, target) { Content = new ByteArrayContent(body) };
+            if (context.Request.ContentType is { Length: > 0 } contentType) message.Content.Headers.TryAddWithoutValidation("Content-Type", contentType);
+            DataPlane.CopyRequestHeaders(context, message, upstream, holder);
+            if (native.KeyFor(upstream, holder.Credential) is { } key)
+            {
+                // The swap: the upstream's key in the headers its API reads (spec §9.2: the caller's never goes upstream).
+                message.Headers.TryAddWithoutValidation("Authorization", "Bearer " + key);
+                if (protocol == DataPlane.Anthropic) message.Headers.TryAddWithoutValidation("x-api-key", key);
+            }
+            else
+            {
+                // native.keys: caller (zero-rewrite). The platform key is the upstream's key, so the one credential
+                // header the platform accepted goes on as it came. Any other credential header stays behind.
+                message.Headers.TryAddWithoutValidation(presented.Header,
+                    presented.Header == "authorization" ? context.Request.Headers.Authorization.ToString() : presented.Value);
+            }
+            return message;
+        }
+
+        var client = services.GetRequiredService<IHttpClientFactory>().CreateClient(UpstreamMirror.ClientName);
+        HttpResponseMessage response;
+        try
+        {
+            using var first = Build();
+            response = await client.SendAsync(first, HttpCompletionOption.ResponseHeadersRead, ct);
+            if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized && native.ProviderOf(upstream).Capabilities.PerCredentialKeys && !upstream.Native!.IsCaller)
+            {
+                // The upstream no longer knows the mirrored native key: put it back and try once more.
+                response.Dispose();
+                await native.EnsureAsync(upstream, holder.Credential, null, ct);
+                using var second = Build();
+                response = await client.SendAsync(second, HttpCompletionOption.ResponseHeadersRead, ct);
+            }
+        }
+        catch (Exception e) when (e is HttpRequestException or InvalidOperationException or JsonException)
+        {
+            log.LogWarning("Upstream {Upstream} unreachable for {Registration}: {Message}", upstream.Id, reg.Key, e.Message);
+            await Fail(502, "The model service is not reachable.", "api_error");
+            return;
+        }
+
+        using (response)
+        {
+            if (response.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
+            {
+                // Known from the status line alone. The platform accepted this caller, so the upstream refusing
+                // the key is the platform's problem, and the upstream's body may name the key.
+                log.LogWarning("Upstream {Upstream} refused the key for {Registration}: {Status}", upstream.Id, reg.Key, (int)response.StatusCode);
+                await Fail(502, "The model service refused the platform's credentials.", "api_error");
+                return;
+            }
+
+            context.Response.StatusCode = (int)response.StatusCode;
+            foreach (var (name, values) in response.Headers.Concat(response.Content.Headers))
+            {
+                if (DataPlane.HopByHop.Contains(name) || DataPlane.UpstreamOnly(name) || native.UpstreamOnly(upstream, name)
+                    || name.StartsWith(DataPlane.ContextPrefix, StringComparison.OrdinalIgnoreCase)) continue;
+                context.Response.Headers[name] = values.ToArray();
+            }
+            context.Response.Headers[DataPlane.GeographyHeader] = string.Join(",", model.Geography);
+            context.Response.Headers[DataPlane.ContextPrefix + "project"] = reg.Project;
+            context.Response.Headers[DataPlane.ContextPrefix + "app"] = reg.App;
+            context.Response.Headers[DataPlane.ContextPrefix + "stage"] = reg.Stage;
+
+            // The answer, as bytes, written as they arrive so a stream stays a stream.
+            context.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
+            await context.Response.StartAsync(ct);
+            await using var upstreamStream = await response.Content.ReadAsStreamAsync(ct);
+            var buffer = ArrayPool<byte>.Shared.Rent(16 * 1024);
+            try
+            {
+                int read;
+                while ((read = await upstreamStream.ReadAsync(buffer, ct)) > 0)
+                {
+                    await context.Response.Body.WriteAsync(buffer.AsMemory(0, read), ct);
+                    await context.Response.Body.FlushAsync(ct);
+                }
+            }
+            finally { ArrayPool<byte>.Shared.Return(buffer); }
+
+            // The request is attributed (spec §14.1) without its tokens, unless the upstream reports usage per
+            // key: then the sync loop writes requests and tokens together, and writing here would count twice.
+            if (response.IsSuccessStatusCode && !countOnly && !native.ProviderOf(upstream).Capabilities.Usage)
+                store.AppendUsage(new UsageRecord
+                {
+                    Ts = now, Project = reg.Project, App = reg.App, Stage = reg.Stage, Developer = holder.Credential.Developer,
+                    CredentialId = holder.Credential.Id, PlatformModel = model.Id, Geography = string.Join(",", model.Geography),
+                    Requests = 1, UsageMissing = true,
+                });
+        }
+    }
+}
+
+/// <summary>
+/// The top-level <c>model</c> of a JSON request body, found with a forward-only reader: no document is built and
+/// the bytes are not re-written. <see cref="Start"/> and <see cref="Length"/> span the value, quotes included.
+/// </summary>
+internal readonly record struct ModelPeek(bool IsObject, string? Model, int Start, int Length, int Count)
+{
+    public static ModelPeek Read(ReadOnlySpan<byte> json)
+    {
+        try
+        {
+            var reader = new Utf8JsonReader(json);
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) return default;
+            string? model = null;
+            int start = 0, length = 0, count = 0;
+            while (reader.Read())
+            {
+                if (reader.TokenType != JsonTokenType.PropertyName || reader.CurrentDepth != 1) continue;
+                var isModel = reader.ValueTextEquals("model"u8);
+                reader.Read();
+                if (isModel)
+                {
+                    count++;
+                    // The last one wins, as it does for a parsed document. A non-string model is no model.
+                    if (reader.TokenType == JsonTokenType.String)
+                    {
+                        model = reader.GetString();
+                        start = (int)reader.TokenStartIndex;
+                        length = (int)(reader.BytesConsumed - reader.TokenStartIndex);
+                    }
+                    else (model, start, length) = (null, 0, 0);
+                }
+                reader.Skip();
+            }
+            return new ModelPeek(true, model, start, length, count);
+        }
+        catch (JsonException) { return default; }
+    }
+
+    /// <summary>The same bytes with the model value replaced.</summary>
+    public static byte[] Replace(byte[] json, ModelPeek peek, string model)
+    {
+        if (peek.Length == 0) return json;
+        var value = JsonSerializer.SerializeToUtf8Bytes(model);
+        var result = new byte[json.Length - peek.Length + value.Length];
+        json.AsSpan(0, peek.Start).CopyTo(result);
+        value.CopyTo(result.AsSpan(peek.Start));
+        json.AsSpan(peek.Start + peek.Length).CopyTo(result.AsSpan(peek.Start + value.Length));
+        return result;
+    }
+}

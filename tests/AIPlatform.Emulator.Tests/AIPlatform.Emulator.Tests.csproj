@@ -17,6 +17,8 @@
     <!-- The real Foundry emulator, hosted in-process on a TestServer as the upstream. Referenced
          through its library (not Foundry.Emulator) so there is only one Program type here. -->
     <ProjectReference Include="../../src/Aspire.Hosting.Foundry/Aspire.Hosting.Foundry.csproj" />
+    <!-- A gateway with keys of its own, hosted in-process as the upstream of the thin-platform tests. -->
+    <ProjectReference Include="../AIPlatform.FakeGateway/AIPlatform.FakeGateway.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />

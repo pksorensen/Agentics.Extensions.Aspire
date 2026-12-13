@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <!--
+    A stand-in for a routing gateway with keys of its own (the kind an organisation already runs): the OpenAI
+    and Anthropic Messages APIs behind per-key model lists, limits, block/unblock and per-key usage, with its
+    own error shapes and headers. No network, no real model. Used in-process by the emulator's tests and as a
+    process by the thin-platform examples and the conformance probe.
+      dotnet run, with ASPNETCORE_URLS=http://localhost:7714
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>AIPlatform.FakeGateway</RootNamespace>
+  </PropertyGroup>
+</Project>

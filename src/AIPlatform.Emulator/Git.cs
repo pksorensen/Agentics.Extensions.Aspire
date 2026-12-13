@@ -167,7 +167,7 @@ internal static class GitEndpoints
     {
         if (presented is null) return new Who(Kind.None);
         var config = context.RequestServices.GetRequiredService<EmulatorConfig>();
-        if (presented.StartsWith("aip_", StringComparison.Ordinal))
+        if (presented.StartsWith(config.KeyPrefix, StringComparison.Ordinal))
         {
             var store = context.RequestServices.GetRequiredService<PlatformStore>();
             var now = DateTimeOffset.UtcNow;

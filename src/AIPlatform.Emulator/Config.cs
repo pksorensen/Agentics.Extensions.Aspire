@@ -30,6 +30,10 @@ public sealed class EmulatorConfig
     public List<SeedProjectConfig> SeedProjects { get; set; } = [];
     public int MirrorIntervalSeconds { get; set; } = 10;
 
+    /// <summary>The prefix of the keys this platform mints (discovery <c>credentials.keyPrefix</c>, spec §9.2).
+    /// Change it only when an upstream with <c>native.keys: caller</c> demands a prefix of its own for key values.</summary>
+    public string KeyPrefix { get; set; } = "aip_";
+
     /// <summary>
     /// Brokered sign-in against an external identity provider (spec §7.2, contracts C§3.5b). When set,
     /// people authenticate at that provider, the platform runs the device flow for it, and L2 accepts
@@ -123,6 +127,7 @@ public sealed class EmulatorConfig
             AllowedOrigins.Add(Origin.Canonical(portal));
         AllowedOrigins = AllowedOrigins.Select(Origin.Canonical).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         if (MirrorIntervalSeconds <= 0) MirrorIntervalSeconds = 10;
+        if (string.IsNullOrWhiteSpace(KeyPrefix)) KeyPrefix = "aip_";
         DataBoundaryMax ??= ["EU", "global"];
         Git.Normalise(configuration, Platform.Name);
         NormaliseToolCatalog(configuration);
@@ -500,6 +505,26 @@ public sealed class UpstreamConfig
     /// <c>{platformModel}</c>, <c>{protocol}</c> and <c>{prompt}</c> (the last user message) are replaced.</summary>
     public string? Reply { get; set; }
 
+    /// <summary>How L3 requests for this upstream's models are served (design note: thin platform).
+    /// <c>full</c> (default): the platform parses the request, rewrites it, reads the answer and meters it.
+    /// <c>passthrough</c> (<c>openai-compatible</c> only): the platform checks the caller's key, registration and
+    /// model, swaps the credential header and, when the route maps it, the model name, and streams everything
+    /// else through as bytes. See <see cref="Native.Passthrough"/> for what that gives up.</summary>
+    public string DataPlane { get; set; } = FullDataPlane;
+
+    /// <summary>The upstream's own keys (<see cref="Native.INativeKeyProvider"/>). Null: <c>none</c>, one shared
+    /// platform key (<see cref="ApiKey"/>).</summary>
+    public NativeConfig? Native { get; set; }
+
+    /// <summary>Prefixes of response headers by which this upstream identifies itself (request ids, key ids,
+    /// provider addresses). They are removed before the caller sees the response (spec §9.8), beside the
+    /// platform's built-in list and the native provider's own.</summary>
+    public List<string> UpstreamOnlyHeaders { get; set; } = [];
+
+    public const string FullDataPlane = "full";
+    public const string PassthroughDataPlane = "passthrough";
+
+    [JsonIgnore] public bool IsPassthrough => DataPlane == PassthroughDataPlane;
     [JsonIgnore] public string? ApiKey { get; private set; }
     [JsonIgnore] public bool IsFoundry => Kind is Foundry or "foundry-emulator";
     [JsonIgnore] public bool IsFake => Kind == Fake;
@@ -519,12 +544,61 @@ public sealed class UpstreamConfig
             if (string.IsNullOrWhiteSpace(BaseUrl)) throw new InvalidOperationException($"Upstream '{Id}' (openai-compatible) needs a baseUrl.");
             if (ApiKeyVariable is { Length: > 0 } name) ApiKey = configuration[name] is { Length: > 0 } v ? v : null;
         }
+        DataPlane = string.IsNullOrWhiteSpace(DataPlane) ? FullDataPlane : DataPlane.Trim().ToLowerInvariant();
+        if (DataPlane is not (FullDataPlane or PassthroughDataPlane))
+            throw new InvalidOperationException($"Upstream '{Id}' has dataPlane '{DataPlane}'. Use full or passthrough.");
+        if (IsPassthrough && !IsOpenAICompatible)
+            throw new InvalidOperationException($"Upstream '{Id}' ({Kind}) cannot be passthrough: only an openai-compatible upstream is reached over HTTP with a key the platform can swap.");
+        if (Native is not null)
+        {
+            if (!IsOpenAICompatible) throw new InvalidOperationException($"Upstream '{Id}' ({Kind}) cannot have native keys: only openai-compatible upstreams do.");
+            Native.Normalise(Id, configuration);
+        }
     }
 
     /// <summary>Where the upstream reaches this platform (port contract P§4.5): the base of the
     /// <c>pipelineUrl</c> in the key mirror. Hosting sets it for a Foundry container
     /// (<c>host.docker.internal</c>); null means <see cref="EmulatorConfig.PublicUrl"/>.</summary>
     public string? PlatformUrl { get; set; }
+}
+
+/// <summary><c>native</c> on an upstream: which <see cref="Native.INativeKeyProvider"/> keeps the upstream's own keys
+/// in step with the platform's credentials, and how the two relate.</summary>
+public sealed class NativeConfig
+{
+    public const string Mirrored = "mirrored";
+    public const string Caller = "caller";
+
+    /// <summary>The provider, e.g. <c>none</c>. Unknown kinds stop the platform at start.</summary>
+    public string Kind { get; set; } = "none";
+
+    /// <summary><c>mirrored</c> (default): each platform credential has a separate native key, which the platform
+    /// puts in place of the caller's. <c>caller</c> (zero-rewrite): the platform key itself is registered as the
+    /// native key, and the caller's credential header is forwarded untouched.</summary>
+    public string Keys { get; set; } = Mirrored;
+
+    /// <summary>Where the provider's key-management API is, when not derivable from the upstream's base URL.</summary>
+    public string? AdminUrl { get; set; }
+
+    /// <summary>The environment variable that holds the key for that API. Never the key itself.</summary>
+    public string? AdminKeyVariable { get; set; }
+
+    /// <summary>Provider-specific settings, as strings. Each provider documents its own.</summary>
+    public Dictionary<string, string> Settings { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    [JsonIgnore] public string? AdminKey { get; private set; }
+    [JsonIgnore] public bool IsCaller => Keys == Caller;
+
+    internal void Normalise(string upstream, IConfiguration configuration)
+    {
+        Kind = string.IsNullOrWhiteSpace(Kind) ? "none" : Kind.Trim().ToLowerInvariant();
+        Keys = string.IsNullOrWhiteSpace(Keys) ? Mirrored : Keys.Trim().ToLowerInvariant();
+        if (Keys is not (Mirrored or Caller))
+            throw new InvalidOperationException($"Upstream '{upstream}' has native.keys '{Keys}'. Use mirrored or caller.");
+        AdminUrl = string.IsNullOrWhiteSpace(AdminUrl) ? null : AdminUrl.Trim().TrimEnd('/');
+        if (AdminKeyVariable is { Length: > 0 } name) AdminKey = configuration[name] is { Length: > 0 } v ? v : null;
+        Settings = new Dictionary<string, string>(Settings ?? [], StringComparer.OrdinalIgnoreCase);
+    }
 }
 
 /// <summary><c>mcp</c> in the config (P§8.2).</summary>

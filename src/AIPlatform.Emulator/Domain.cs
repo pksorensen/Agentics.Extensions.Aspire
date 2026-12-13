@@ -236,6 +236,7 @@ internal static partial class Domain
                     lock (store.Gate) { c.UpstreamRemoved = true; store.Save(); }
             }
             catch (HttpRequestException) { /* the mirror loop retries */ }
+            await context.RequestServices.GetRequiredService<Native.NativeKeys>().RevokedAsync(c, context.RequestAborted);
         }
         return Results.NoContent();
     }

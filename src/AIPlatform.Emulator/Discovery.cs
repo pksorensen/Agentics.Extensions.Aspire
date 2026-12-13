@@ -87,7 +87,7 @@ internal static class Discovery
             },
             ["credentials"] = new JsonObject
             {
-                ["keyPrefix"] = "aip_",
+                ["keyPrefix"] = c.KeyPrefix,
                 ["keyHeaders"] = new JsonArray("authorization", "x-api-key", "api-key"),
                 ["workload"] = null,
                 ["vaultWriter"] = null,

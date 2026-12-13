@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using AIPlatform.Emulator;
+using AIPlatform.Emulator.Native;
 
 // The ai-platform/1 emulator (contracts C§3): discovery, a built-in identity source, the /api/v1
 // control plane and the /openai/v1 data plane in front of the Foundry emulator. Configuration comes
@@ -22,6 +23,10 @@ builder.Services.AddSingleton<SignInState>();
 builder.Services.AddSingleton<LimitWindows>();
 builder.Services.AddSingleton<UpstreamMirror>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<UpstreamMirror>());
+// Native keys at the upstreams that keep their own (Native/): one provider per kind, `none` by default.
+builder.Services.AddNativeProviders();
+builder.Services.AddSingleton<NativeKeys>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<NativeKeys>());
 builder.Services.AddHttpClient(UpstreamMirror.ClientName, c => c.Timeout = Timeout.InfiniteTimeSpan)
     .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
     {
@@ -86,6 +91,8 @@ app.MapGet("/healthz", async (UpstreamMirror mirror, IHttpClientFactory http, Pl
             ["id"] = u.Id, ["kind"] = u.Kind,
             ["models"] = new JsonArray(config.Models.Where(m => config.FindUpstream(m.Upstream) == u).Select(m => (JsonNode)m.Id).ToArray()),
             ["keyConfigured"] = u.IsOpenAICompatible ? u.ApiKey is not null : null,
+            ["dataPlane"] = u.DataPlane,
+            ["native"] = u.Native is { } n ? new JsonObject { ["kind"] = n.Kind, ["keys"] = n.Keys } : null,
         }).ToArray()),
         ["lastMirrorUtc"] = Time.Iso(mirror.LastMirrorUtc),
     };

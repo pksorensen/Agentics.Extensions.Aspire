@@ -157,7 +157,7 @@ internal static class ToolCatalogProxy
             await Refuse(context, 401, "invalid_credential", "A key or a person token is required.", challenge: !anyCredentialHeader);
             return;
         }
-        if (presented.StartsWith("aip_", StringComparison.Ordinal))
+        if (presented.StartsWith(context.RequestServices.GetRequiredService<EmulatorConfig>().KeyPrefix, StringComparison.Ordinal))
         {
             holder = DataPlane.Authenticate(context);
             if (holder is null) { await Refuse(context, 401, "invalid_credential", "Missing, unknown, expired or revoked key."); return; }

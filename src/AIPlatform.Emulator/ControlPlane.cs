@@ -53,7 +53,7 @@ internal static class ControlPlane
         if (!header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
             return (null, Problem.Unauthorized(context, "No bearer token."));
         var token = header[7..].Trim();
-        if (token.StartsWith("aip_", StringComparison.Ordinal))
+        if (token.StartsWith(context.RequestServices.GetRequiredService<EmulatorConfig>().KeyPrefix, StringComparison.Ordinal))
             return (null, Problem.Unauthorized(context, "Keys are for the data plane. Sign in to use the control plane."));
         var tokens = context.RequestServices.GetRequiredService<TokenService>();
         var (caller, error) = tokens.Validate(token, DateTimeOffset.UtcNow);
@@ -319,6 +319,7 @@ internal static class ControlPlane
         var (config, store) = Services(context);
         var body = await ReadBody(context);
         if (body is null) return Problem.Invalid(context, "The body must be a JSON object.");
+        JsonObject grant;
         lock (store.Gate)
         {
             if (Scope(context, caller, store, p, out var project, a, s, forWrite: true) is { } fail) return fail;
@@ -335,8 +336,11 @@ internal static class ControlPlane
             }
             Grants.Compute(config, project!, reg, body);
             store.Save();
-            return Json(Grants.Render(config, reg));
+            grant = Grants.Render(config, reg);
         }
+        // The grant's models and limits go to the native keys of the registration's live credentials.
+        await context.RequestServices.GetRequiredService<Native.NativeKeys>().GrantChangedAsync($"{p}/{a}/{s}", context.RequestAborted);
+        return Json(grant);
     }
 
     private static IResult GetStage(HttpContext context, string p, string a, string s)
@@ -392,7 +396,7 @@ internal static class ControlPlane
             if (Grants.Str(body["holder"]) is { } holder && holder != "developer")
                 return Problem.Of(context, 422, "holder_mismatch", $"A develop token at stage {s} receives a developer key, not '{holder}'.");
             var now = DateTimeOffset.UtcNow;
-            key = "aip_" + Ids.Random(32);
+            key = context.RequestServices.GetRequiredService<EmulatorConfig>().KeyPrefix + Ids.Random(32);
             credential = new CredentialRecord
             {
                 Id = "cred_" + Ids.Ulid(), Project = p, App = a, Stage = s,
@@ -406,6 +410,8 @@ internal static class ControlPlane
         // Register the upstream key before answering, so the very next L3 call works.
         try { await mirror.PushAsync(credential, context.RequestAborted); }
         catch (HttpRequestException) { /* the mirror loop retries */ }
+        // The credential's native key at every upstream that keeps keys of its own; `key` is known only here.
+        await context.RequestServices.GetRequiredService<Native.NativeKeys>().MintedAsync(credential, key, context.RequestAborted);
         context.Response.Headers.Location = $"/api/v1/projects/{p}/apps/{a}/stages/{s}/credentials/{credential.Id}";
         return Json(new JsonObject
         {
@@ -474,6 +480,7 @@ internal static class ControlPlane
                 lock (store.Gate) { c.UpstreamRemoved = true; store.Save(); }
         }
         catch (HttpRequestException) { /* the mirror loop retries */ }
+        await context.RequestServices.GetRequiredService<Native.NativeKeys>().RevokedAsync(c, context.RequestAborted);
         return Results.NoContent();
     }
 
@@ -495,6 +502,7 @@ internal static class ControlPlane
         var (config, store) = Services(context);
         var body = await ReadBody(context) ?? [];
         var logger = context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("AIPlatform.Emulator.Admin");
+        JsonObject grant;
         lock (store.Gate)
         {
             if (Scope(context, caller, store, p, out _, a, s) is { } fail) return fail;
@@ -516,8 +524,11 @@ internal static class ControlPlane
             reg.UpdatedAt = DateTimeOffset.UtcNow;
             store.Save();
             logger.LogInformation("{Verb} {Registration} by {Admin}: {Reason}", verb, reg.Key, caller.Username, reason);
-            return Json(Grants.Render(config, reg));
+            grant = Grants.Render(config, reg);
         }
+        // The platform already refuses the registration on every request (§8.10); the native keys follow.
+        await context.RequestServices.GetRequiredService<Native.NativeKeys>().SuspensionChangedAsync($"{p}/{a}/{s}", context.RequestAborted);
+        return Json(grant);
     }
 
     // ---- §8.11 deployers ----

@@ -163,10 +163,28 @@ public sealed class CredentialRecord
     public DateTimeOffset? LastUsedAt { get; set; }
     /// <summary>Set once the upstream key has been deleted for a revoked or expired credential.</summary>
     public bool UpstreamRemoved { get; set; }
+    /// <summary>The credential's native keys, by upstream id (<see cref="Native.NativeKeys"/>). Null when no
+    /// upstream keeps keys of its own.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, NativeKeyState>? Native { get; set; }
 
     public string RegistrationKey => $"{Project}/{App}/{Stage}";
     public string Masked => $"{Prefix}…{Last4}";
     public bool IsLive(DateTimeOffset now) => RevokedAt is null && ExpiresAt > now;
+}
+
+/// <summary>One native key of a credential at one upstream.</summary>
+public sealed class NativeKeyState
+{
+    /// <summary>The upstream's id for the key.</summary>
+    public string KeyId { get; set; } = "";
+    /// <summary>The key value, only when the upstream chose it. A derived value and a caller's own key are not stored.</summary>
+    public string? Secret { get; set; }
+    public bool Blocked { get; set; }
+    /// <summary>The native key was deleted after the credential was revoked or expired.</summary>
+    public bool Removed { get; set; }
+    /// <summary>Usage already copied into the ledger, per upstream model: requests, input, output, cached input.</summary>
+    public Dictionary<string, long[]>? UsageSeen { get; set; }
 }
 
 public sealed class RefreshTokenRecord
