@@ -96,7 +96,7 @@ internal static class Passthrough
             {
                 if (DataPlane.HopByHop.Contains(name) || DataPlane.UpstreamOnly(name) || native.UpstreamOnly(upstream, name)
                     || name.StartsWith(DataPlane.ContextPrefix, StringComparison.OrdinalIgnoreCase)) continue;
-                if (UpstreamExchange.CarriesKey(values, outcome.Key)) continue;
+                if (UpstreamExchange.Leaks(native.ProviderOf(upstream), upstream, values, outcome.Key)) continue;
                 context.Response.Headers[name] = values.ToArray();
             }
             context.Response.Headers[DataPlane.GeographyHeader] = string.Join(",", model.Geography);

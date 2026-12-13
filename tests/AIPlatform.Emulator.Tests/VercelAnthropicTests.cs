@@ -223,7 +223,7 @@ public sealed class VercelAnthropicTests : IAsyncLifetime
     [Theory]
     [InlineData("full")]
     [InlineData("passthrough")]
-    public async Task The_provider_gets_the_platform_key_in_x_api_key_only_and_its_account_ids_stay_behind(string mode)
+    public async Task The_provider_gets_the_platform_key_in_x_api_key_only_and_its_identifiers_and_the_organisations_limits_stay_behind(string mode)
     {
         var c = Platform(Seed(mode));
         var (_, key) = await RegisterAsync(c);
@@ -241,9 +241,13 @@ public sealed class VercelAnthropicTests : IAsyncLifetime
         Assert.Null(Header(message.Response, "anthropic-organization-id"));                      // §9.8
         Assert.Null(Header(message.Response, "anthropic-workspace-id"));
         Assert.Equal("global", Header(message.Response, "ai-platform-geography"));               // §9.6
-        // Measurement: the request id and the ORGANISATION's rate-limit headers reach every caller, in both modes.
-        Assert.StartsWith("req_", Header(message.Response, "request-id"));
-        Assert.Equal("500000", Header(message.Response, "anthropic-ratelimit-input-tokens-limit"));
+        // Decision (was a measurement before the provider classified answers): the request id is an upstream identifier
+        // and the anthropic-ratelimit-* numbers are the whole ORGANISATION's, not the caller's, so neither reaches a
+        // caller in either mode (§9.8). The platform's own limits are the caller's to see.
+        Assert.Null(Header(message.Response, "request-id"));
+        Assert.DoesNotContain(message.Response.Headers, h => h.Key.StartsWith("anthropic-ratelimit-", StringComparison.OrdinalIgnoreCase));
+        // Attribution is on by default: the registration's user profile rides along, made by the platform.
+        Assert.StartsWith("uprof_", seen.Headers["anthropic-user-profile-id"]);
         Assert.Equal(mode == "full" ? "claude" : "claude-fake-large", message.Json!["model"]!.GetValue<string>());   // §9.4 SHOULD
 
         var count = await Call(c, key, Messages + "/count_tokens", Body("claude"));
@@ -285,36 +289,38 @@ public sealed class VercelAnthropicTests : IAsyncLifetime
     [Theory]
     [InlineData("full")]
     [InlineData("passthrough")]
-    public async Task The_providers_own_errors_reach_the_caller_with_its_request_id_and_without_a_protocol_code(string mode)
+    public async Task The_providers_own_errors_are_the_protocols_where_it_has_one_and_are_relayed_without_its_identifiers(string mode)
     {
-        // Measurement, the same in both modes: neither data plane reads an upstream error.
+        // Decision (these were measurements before the provider classified answers), the same in both modes.
         var c = Platform(Seed(mode));
         var (_, key) = await RegisterAsync(c);
 
-        // The organisation's rate limit: 429 in the Messages shape, but not `token_limit_exceeded:` (§9.7, §9.8),
-        // no {prefix}limit, the provider's retry-after and the organisation's rate-limit headers.
+        // The organisation's rate limit: 429 in the Messages shape with the provider's Retry-After, and none of the
+        // organisation's rate-limit numbers.
         var limited = await Call(c, key, Messages, Body("claude", "[[fake:429]]"));
         Assert.Equal((HttpStatusCode)429, limited.Status);
-        Assert.Equal("rate_limit_error", limited.Json!["error"]!["type"]!.GetValue<string>());
-        Assert.StartsWith("This request would exceed your organization's rate limit", limited.Json["error"]!["message"]!.GetValue<string>());
-        Assert.StartsWith("req_", limited.Json["request_id"]!.GetValue<string>());   // §9.8: an upstream identifier in the body
+        Assert.Equal(("error", "rate_limit_error"), (limited.Json!["type"]!.GetValue<string>(), limited.Json["error"]!["type"]!.GetValue<string>()));
         Assert.Equal("17", Header(limited.Response, "Retry-After"));
-        Assert.Equal("0", Header(limited.Response, "anthropic-ratelimit-input-tokens-remaining"));
-        Assert.Null(Header(limited.Response, "ai-platform-limit"));
+        Assert.Null(Header(limited.Response, "anthropic-ratelimit-input-tokens-remaining"));
+        Assert.Null(limited.Json["request_id"]);
+        Assert.DoesNotContain("req_", limited.Text);
 
-        // The tier's monthly cap: also 429, with no Retry-After at all (§9.7 wants one on every 429 the caller sees).
-        var capped = await Call(c, key, Messages, Body("claude", "[[fake:spend-cap]]"));
-        Assert.Equal((HttpStatusCode)429, capped.Status);
-        Assert.Null(Header(capped.Response, "Retry-After"));
-        Assert.Equal("enforced_spend_limit_reached", capped.Json!["error"]!["details"]!["error_code"]!.GetValue<string>());
+        // The tier's monthly cap (429 without Retry-After) and a spend limit the organisation set itself (a 400 at this
+        // provider) are both the protocol's monthly limit (§9.7): 429 token_limit_exceeded, with a Retry-After that
+        // runs to the access date the provider names.
+        foreach (var trigger in new[] { "spend-cap", "spend-limit" })
+        {
+            var capped = await Call(c, key, Messages, Body("claude", $"[[fake:{trigger}]]"));
+            Assert.Equal((HttpStatusCode)429, capped.Status);
+            Assert.StartsWith("token_limit_exceeded:", capped.Json!["error"]!["message"]!.GetValue<string>());
+            var wait = int.Parse(Header(capped.Response, "Retry-After")!);
+            Assert.InRange(wait, 1, (int)(new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero) - DateTimeOffset.UtcNow).TotalSeconds + 1);
+        }
 
-        // A spend limit the organisation set itself is a 400 at this provider: the caller sees its own request called invalid.
-        var spent = await Call(c, key, Messages, Body("claude", "[[fake:spend-limit]]"));
-        Assert.Equal(HttpStatusCode.BadRequest, spent.Status);
-        Assert.StartsWith("You have reached your specified API usage limits", spent.Json!["error"]!["message"]!.GetValue<string>());
-
-        // The platform's billing problem and the provider's overload pass as they are.
-        Assert.Equal(HttpStatusCode.PaymentRequired, (await Call(c, key, Messages, Body("claude", "[[fake:402]]"))).Status);
+        // The platform's billing problem and the provider's overload pass in the provider's shape, without its request id.
+        var broke = await Call(c, key, Messages, Body("claude", "[[fake:402]]"));
+        Assert.Equal(HttpStatusCode.PaymentRequired, broke.Status);
+        Assert.Null(broke.Json!["request_id"]);
         var overloaded = await Call(c, key, Messages, Body("claude", "[[fake:529]]"));
         Assert.Equal(((HttpStatusCode)529, "overloaded_error"), (overloaded.Status, overloaded.Json!["error"]!["type"]!.GetValue<string>()));
         // A 403 from the provider is taken for a refusal of the platform's key and becomes 502.

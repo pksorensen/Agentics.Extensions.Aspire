@@ -225,6 +225,21 @@ public sealed class StateDocument
     /// The values are upstream secrets: this file is the platform's own state and never served.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, List<PooledKeyRecord>>? NativePools { get; set; }
+
+    /// <summary>upstream id → registration key (project/app/stage) → the id the upstream attributes that
+    /// registration's requests to (e.g. an Anthropic user profile). Not a secret; never served to a caller.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, Dictionary<string, AttributionRecord>>? NativeAttribution { get; set; }
+}
+
+/// <summary>One registration's attribution id at one upstream (<see cref="StateDocument.NativeAttribution"/>).</summary>
+public sealed class AttributionRecord
+{
+    /// <summary>The upstream's id, e.g. <c>uprof_…</c>.</summary>
+    public string Id { get; set; } = "";
+    /// <summary>The opaque reference the platform gave the upstream for the registration (no name, no email).</summary>
+    public string Reference { get; set; } = "";
+    public DateTimeOffset CreatedAt { get; set; }
 }
 
 /// <summary>One key of a provider-owned pool (<see cref="StateDocument.NativePools"/>).</summary>
