@@ -1,0 +1,8 @@
+name: million
+description: One million input and 50,000 output tokens, for price tests.
+trigger:
+  promptRegex: '(?i)^million'
+onExhausted: last
+steps:
+  - text: "En million tokens."
+    usage: { inputTokens: 1000000, outputTokens: 50000, cachedTokens: 0 }

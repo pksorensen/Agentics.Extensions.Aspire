@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>Agentics.Extensions.Aspire.Hetzner</PackageId>
+    <!-- Named after the package, like the Foundry one: the assembly name is what Foundry's
+         InternalsVisibleTo grants the playback engine to. -->
+    <AssemblyName>Agentics.Extensions.Aspire.Hetzner</AssemblyName>
+    <RootNamespace>Aspire.Hosting.Hetzner</RootNamespace>
+    <Description>Aspire hosting and emulator for Hetzner's Inference API: AddHetzner(...) is the real service (inference.hetzner.com + api.hetzner.com) as parameters, and RunAsEmulator() runs a local stand-in under aspire start — the OpenAI- and Anthropic-shaped inference surface with scripted playback, and the inference-token management API with Hetzner's limits, prices and errors.</Description>
+    <PackageTags>$(PackageTags);hetzner;inference;openai;anthropic;emulator</PackageTags>
+    <EnableAspireIntegrationAnalyzers>true</EnableAspireIntegrationAnalyzers>
+    <NoWarn>$(NoWarn);ASPIREEXPORT008</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Aspire.Hosting" Version="17.0.1" />
+    <PackageReference Include="Aspire.Hosting.Dotnet" Version="17.0.1" />
+    <ProjectReference Include="../Aspire.Hosting.Foundry/Aspire.Hosting.Foundry.csproj" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Hetzner.Emulator.Tests" />
+  </ItemGroup>
+</Project>
