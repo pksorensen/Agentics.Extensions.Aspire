@@ -377,9 +377,8 @@ internal static class DataPlane
             {
                 // The platform's own key for this upstream, or the credential's native key there (spec §9.2: the
                 // caller's credential never goes upstream). Only `native.keys: caller` sends the caller's own value.
-                var key = native.KeyFor(upstream, holder.Credential) ?? Presented(context)?.Value;
-                message.Headers.TryAddWithoutValidation("Authorization", "Bearer " + key);
-                if (protocol == Anthropic) message.Headers.TryAddWithoutValidation("x-api-key", key);
+                var key = native.KeyFor(upstream, holder.Credential) ?? Presented(context)!.Value.Value;
+                native.AddKey(message, upstream, key, protocol == Anthropic);
             }
             return message;
         }
@@ -493,9 +492,10 @@ internal static class DataPlane
     internal static void CopyRequestHeaders(HttpContext context, HttpRequestMessage message, UpstreamConfig upstream, Holder holder)
     {
         var reg = holder.Registration;
+        var native = context.RequestServices.GetRequiredService<Native.NativeKeys>();
         foreach (var (name, values) in context.Request.Headers)
         {
-            if (HopByHop.Contains(name) || CredentialHeaders.Contains(name) || UpstreamOnly(name)) continue;
+            if (HopByHop.Contains(name) || CredentialHeaders.Contains(name) || UpstreamOnly(name) || native.UpstreamOnly(upstream, name)) continue;
             if (name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)) continue;
             if (name.StartsWith(ContextPrefix, StringComparison.OrdinalIgnoreCase))
             {

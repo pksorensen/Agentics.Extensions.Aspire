@@ -52,8 +52,11 @@ public interface INativeKeyProvider
 /// <param name="Suspend">A key can be blocked and unblocked without deleting it.</param>
 /// <param name="Usage">Usage can be read per key.</param>
 /// <param name="DerivedKeyPrefix">The prefix the upstream demands of a caller-chosen key value.</param>
-/// <param name="UpstreamOnlyHeaderPrefixes">Response-header prefixes that identify the upstream and are removed
-/// before the caller sees the response (spec §9.8), beside the platform's built-in list.</param>
+/// <param name="UpstreamOnlyHeaderPrefixes">Header prefixes that belong to the upstream: removed from the response
+/// before the caller sees it (spec §9.8), beside the platform's built-in list, and from the caller's request
+/// before the upstream sees it, so a caller cannot steer the gateway with its control headers.</param>
+/// <param name="KeyHeader">The one request header the upstream reads its key from, value as is (e.g.
+/// <c>api-key</c>). Null: <c>Authorization: Bearer</c>, plus <c>x-api-key</c> on the Messages path.</param>
 public sealed record NativeCapabilities(
     bool PerCredentialKeys = false,
     bool CallerChosenKey = false,
@@ -62,7 +65,8 @@ public sealed record NativeCapabilities(
     bool Suspend = false,
     bool Usage = false,
     string DerivedKeyPrefix = "aipu_",
-    IReadOnlyList<string>? UpstreamOnlyHeaderPrefixes = null);
+    IReadOnlyList<string>? UpstreamOnlyHeaderPrefixes = null,
+    string? KeyHeader = null);
 
 /// <summary>Everything a provider may use to mint or re-scope one native key.</summary>
 /// <param name="Upstream">The upstream: its base URL, and under <see cref="UpstreamConfig.Native"/> the admin URL,

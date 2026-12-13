@@ -129,7 +129,7 @@ sealed class Probe(Options o)
     private static readonly string[] UpstreamHeaderPrefixes =
     [
         "x-litellm-", "llm_provider-", "openai-organization", "openai-project", "anthropic-organization-id", "x-fakegw-",
-        "apim-request-id", "x-ms-region", "x-ms-deployment-name", "azureml-model-session", "x-openrouter-", "x-vercel-", "cf-aig-",
+        "apim-request-id", "x-ms-region", "x-ms-deployment-name", "azureml-model-session",
     ];
 
     private void Row(string id, bool? ok, string detail)

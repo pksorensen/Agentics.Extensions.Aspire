@@ -43,6 +43,20 @@ public sealed class NativeKeys : BackgroundService
 
     public DateTimeOffset? LastSyncUtc { get; private set; }
 
+    /// <summary>Puts the upstream's key on a request, in the header the upstream's API reads: the provider's
+    /// <see cref="NativeCapabilities.KeyHeader"/>, else <c>Authorization: Bearer</c> (and <c>x-api-key</c> on the
+    /// Messages path, which is what Anthropic SDK-shaped services read).</summary>
+    public void AddKey(HttpRequestMessage message, UpstreamConfig upstream, string key, bool anthropic)
+    {
+        if (ProviderOf(upstream).Capabilities.KeyHeader is { Length: > 0 } header)
+        {
+            message.Headers.TryAddWithoutValidation(header, key);
+            return;
+        }
+        message.Headers.TryAddWithoutValidation("Authorization", "Bearer " + key);
+        if (anthropic) message.Headers.TryAddWithoutValidation("x-api-key", key);
+    }
+
     /// <summary>A response header that names the upstream and must not reach the caller (spec §9.8).</summary>
     public bool UpstreamOnly(UpstreamConfig upstream, string header) =>
         upstream.UpstreamOnlyHeaders.Any(p => header.StartsWith(p, StringComparison.OrdinalIgnoreCase))
@@ -257,7 +271,9 @@ public sealed class NativeKeys : BackgroundService
     private async Task Guard(UpstreamConfig upstream, string what, Func<Task> act)
     {
         try { await act(); }
-        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or InvalidOperationException or System.Text.Json.JsonException)
+        // Everything but the host stopping: an adapter that trips over an admin answer it did not expect must not
+        // turn a mint into a 500 after the key was saved (it is shown once, spec §8.8.1). The loop tries again.
+        catch (Exception e) when (e is not OperationCanceledException || e is TaskCanceledException)
         {
             _log.LogWarning("Native keys at {Upstream}: {What} failed: {Message}", upstream.Id, what, e.Message);
         }

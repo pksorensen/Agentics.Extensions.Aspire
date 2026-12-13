@@ -180,13 +180,41 @@ public sealed class ThinPlatformTests : IAsyncLifetime
         Assert.True(store.Doc.Credentials.Single(x => x.Id == id).Native!["gw"].Removed);
     }
 
-    [Fact]
-    public async Task A_failing_provider_never_fails_the_platform()
+    [Theory]
+    [InlineData("http")]      // the gateway is away
+    [InlineData("null")]      // an adapter that trips over an admin answer it did not expect
+    [InlineData("format")]
+    public async Task A_failing_provider_never_fails_the_platform(string failure)
     {
-        _recorder.Fail = true;
+        _recorder.Fail = failure;
         var (_, c) = Platform(Seed(native: RecordingNative));
-        var (token, _, id) = await RegisterAllAsync(c);
+        // RegisterAllAsync asserts 201 on the mint: the key is shown once (spec §8.8.1), so it must not become a 500.
+        var (token, key, id) = await RegisterAllAsync(c);
+        Assert.StartsWith("aip_", key);
+        var admin = await TokenAsync(c, Anders, "ai.develop ai.admin");
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(c, HttpMethod.Post, "/api/v1/projects/thin/apps/app/stages/dev/suspend", admin, new { reason = "test" })).Status);
         Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(c, HttpMethod.Delete, $"/api/v1/projects/thin/apps/app/stages/dev/credentials/{id}", token)).Status);
+    }
+
+    [Fact]
+    public async Task A_provider_names_the_header_its_gateway_reads_and_its_control_headers_stay_out()
+    {
+        _recorder.Capabilities = _recorder.Capabilities with { KeyHeader = "api-key", UpstreamOnlyHeaderPrefixes = ["x-fakegw-"] };
+        foreach (var plane in new[] { "full", "passthrough" })
+        {
+            var (_, c) = Platform(Seed(plane, RecordingNative));
+            var (_, key, _) = await RegisterAllAsync(c, "hdr-" + plane);
+            var r = await SendAsync(c, HttpMethod.Post, "/openai/v1/chat/completions", key,
+                new { model = "gw-chat", messages = new[] { new { role = "user", content = "Hej" } } },
+                m => { m.Headers.TryAddWithoutValidation("x-fakegw-route-to", "somewhere-else"); m.Headers.TryAddWithoutValidation("x-app-trace", "t-1"); });
+            Assert.Equal(HttpStatusCode.OK, r.Status);
+            var seen = _gw.Last!.Headers;
+            Assert.Equal(Shared, seen["api-key"]);
+            Assert.False(seen.ContainsKey("authorization"));
+            // A caller cannot steer the gateway with the gateway's own headers; its other headers go on.
+            Assert.False(seen.ContainsKey("x-fakegw-route-to"));
+            Assert.Equal("t-1", seen["x-app-trace"]);
+        }
     }
 
     [Fact]
@@ -426,6 +454,10 @@ public sealed class ThinPlatformTests : IAsyncLifetime
         _gw.Restart();
         // The platform stores only the hash (spec §8.8.1), so it cannot register the value again: 502 until a new key is minted.
         Assert.Equal(HttpStatusCode.BadGateway, (await ChatAsync(c, key, "gw-chat")).Status);
+        // A grant change must not create a key with a value nobody holds.
+        var token = await TokenAsync(c, Mikkel);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(c, HttpMethod.Put, "/api/v1/projects/thin/apps/app/stages/dev", token, new { roles = new object[] { new { name = "gw-chat" } } })).Status);
+        Assert.Empty(_gw.Keys);
     }
 
     [Fact]
@@ -465,13 +497,18 @@ public sealed class ThinPlatformTests : IAsyncLifetime
     private sealed class Recorder : INativeKeyProvider
     {
         public ConcurrentQueue<(string Verb, object Argument)> Calls { get; } = new();
-        public bool Fail { get; set; }
+        public string? Fail { get; set; }
         public string Kind => "recording";
-        public NativeCapabilities Capabilities { get; } = new(PerCredentialKeys: true, ModelScope: true, Limits: true, Suspend: true, DerivedKeyPrefix: "rec_");
+        public NativeCapabilities Capabilities { get; set; } = new(PerCredentialKeys: true, ModelScope: true, Limits: true, Suspend: true, DerivedKeyPrefix: "rec_");
 
         private Task Note(string verb, object argument)
         {
-            if (Fail) throw new HttpRequestException("the gateway is away");
+            switch (Fail)
+            {
+                case "http": throw new HttpRequestException("the gateway is away");
+                case "null": throw new NullReferenceException();
+                case "format": throw new FormatException("not a number");
+            }
             Calls.Enqueue((verb, argument));
             return Task.CompletedTask;
         }

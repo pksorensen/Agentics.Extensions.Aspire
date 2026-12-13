@@ -35,6 +35,14 @@ public sealed class FakeGatewayProvider(IHttpClientFactory http) : INativeKeyPro
 
     public async Task<NativeKey> EnsureAsync(NativeKeyRequest request, CancellationToken ct)
     {
+        // Without the value (keys: caller, after the mint: the platform has only the key's hash) this may only
+        // update. A create would give the credential a value nobody holds, so a key the gateway lost stays lost.
+        if (request.Key.Length == 0)
+        {
+            using var existing = await SendAsync(request.Upstream, HttpMethod.Get, $"/keys/{Uri.EscapeDataString(request.KeyId ?? request.CredentialId)}", null, ct);
+            if (existing.StatusCode == System.Net.HttpStatusCode.NotFound)
+                throw new InvalidOperationException($"The gateway no longer has the key of {request.CredentialId}, and its value is not known to the platform. Mint a new key.");
+        }
         // The credential id is the native id, so a second call updates and a lost key is made again.
         using var response = await SendAsync(request.Upstream, HttpMethod.Post, "/keys", new
         {

@@ -52,8 +52,7 @@ internal static class Passthrough
             if (native.KeyFor(upstream, holder.Credential) is { } key)
             {
                 // The swap: the upstream's key in the headers its API reads (spec §9.2: the caller's never goes upstream).
-                message.Headers.TryAddWithoutValidation("Authorization", "Bearer " + key);
-                if (protocol == DataPlane.Anthropic) message.Headers.TryAddWithoutValidation("x-api-key", key);
+                native.AddKey(message, upstream, key, protocol == DataPlane.Anthropic);
             }
             else
             {
