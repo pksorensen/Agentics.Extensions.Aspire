@@ -1,0 +1,40 @@
+# ai-platform/1 in front of Hetzner
+
+The platform emulator with Hetzner's Inference API as its only model source: three models in Hetzner's own
+EU data centres, served on both surfaces (`/openai/v1` and `/anthropic/v1`), and Hetzner inference tokens as
+the platform's upstream keys.
+
+```bash
+dotnet user-secrets set Parameters:hetzner-key '<inference token>'
+dotnet user-secrets set Parameters:hetzner-api-token '<Hetzner API token, read/write>'   # pool / registration
+aspire start                                   # platform on http://localhost:7774
+```
+
+## The key toggle
+
+`Hetzner:UpstreamKeys` in `appsettings.json` (or `--Hetzner:UpstreamKeys=pool`):
+
+| Mode | What the platform does at Hetzner |
+| --- | --- |
+| `shared` | Uses the inference token you gave it for every request. Needs no API token and mints nothing. |
+| `pool` | Mints `PoolSize` tokens labelled `aip-platform`, `aip-upstream`, `aip-mode=pool`, spreads requests over them, skips a token that hit its cap or a rate limit, and rotates on demand (`POST /api/v1/admin/upstreams/hetzner/rotate`) or on a schedule, new token first. |
+| `registration` | One token per registration (1:1). Its monthly cost cap is the registration's `tokensPerMonth` × `EurPerMillionTokens`, clamped to Hetzner's 1.00–20000.00. Suspend deletes it (Hetzner cannot pause a token), resume mints a new one, revoking the last credential deletes it. |
+
+Hetzner allows 20 inference tokens per account. When the account is full a registration still gets its
+platform key, and a request answers `502` saying no key could be issued, until there is room.
+
+The platform only ever lists, changes or deletes tokens that carry its own labels; your own tokens in the
+same project are never touched. `GET /api/v1/admin/upstreams/hetzner/native-usage` (admin) shows each of the
+platform's tokens with its month-to-date usage per model, by token id, never by key.
+
+## What a consumer sees
+
+An `aip_` key and nothing else. A Hetzner key is not in a credential, in discovery, in an error body, in a log
+line or in a response header; error bodies that would quote one are scrubbed. Whether a platform should ever
+hand out the upstream key is open for spec Draft 3 and is not implemented.
+
+| Hetzner says | The caller gets |
+| --- | --- |
+| 401 for a model it does not serve | `403 model_not_allowed` from the platform's own gate, before Hetzner is asked; a 401 that still arrives is a `502`, never `invalid_credential` |
+| 429 "token limit exceeded" (cost cap) | `429 token_limit_exceeded`, `ai-platform-limit: tokensPerMonth`, `Retry-After` to the end of the month |
+| 429 rate limit | a native `429` with Hetzner's `Retry-After` |
