@@ -8,6 +8,7 @@ public static class NativeProviders
         .AddNativeProvider<FakeGatewayProvider>()
         .AddNativeProvider<LiteLlmProvider>()
         .AddNativeProvider<OpenAIProvider>()
+        .AddNativeProvider<AzureApimProvider>()
         ;
 
     public static IServiceCollection AddNativeProvider<T>(this IServiceCollection services) where T : class, INativeKeyProvider =>
