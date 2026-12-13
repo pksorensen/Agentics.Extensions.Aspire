@@ -255,10 +255,11 @@ public static class FakeOpenAIApp
             }
             return Results.Json(json, Web);
         }));
-        org.MapGet("/projects/{p}/service_accounts", (HttpContext http, string p) => Project(http, p, false, out var project) is { } no ? no
+        // Measured 2026-12-13: listing the service accounts of an archived project is 400 project_archived; reading one is taken to be the same.
+        org.MapGet("/projects/{p}/service_accounts", (HttpContext http, string p) => Project(http, p, true, out var project) is { } no ? no
             : Page(http, project!.ServiceAccounts.Values.OrderBy(a => a.CreatedAt).ThenBy(a => a.Id, StringComparer.Ordinal).ToList(), a => a.Id, AccountJson, 20));
         org.MapGet("/projects/{p}/service_accounts/{sa}", (HttpContext http, string p, string sa) =>
-            Project(http, p, false, out var project) is { } no ? no
+            Project(http, p, true, out var project) is { } no ? no
             : project!.ServiceAccounts.TryGetValue(sa, out var account) ? Results.Json(AccountJson(account), Web) : Error(http, state, 404, "not_found", $"Service account '{sa}' not found."));
         org.MapDelete("/projects/{p}/service_accounts/{sa}", (HttpContext http, string p, string sa) =>
         {

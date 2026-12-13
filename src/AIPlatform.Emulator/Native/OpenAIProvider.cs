@@ -35,6 +35,11 @@ namespace AIPlatform.Emulator.Native;
 /// project behind when its last credential is revoked.</item>
 /// </list>
 /// <para>
+/// <b>Flipping the toggle</b> strands nothing: every mode runs a maintenance pass (<see cref="ReconcileAsync"/>) that
+/// deletes what another mode left in the platform project and revokes or clears credentials holding another mode's key,
+/// and a revoke goes by the shape of the key's id, not by the current mode.
+/// </para>
+/// <para>
 /// <b>HARD RULE: an OpenAI key never reaches a consumer.</b> Not in a mint, discovery, an error body, a log line or a
 /// header. Consumers only ever hold the platform's <c>aip_</c> keys. Whether a platform may hand out upstream keys is
 /// an open question for spec Draft 3 and is deliberately NOT implemented. Logs name ids and names only; error bodies
@@ -84,7 +89,8 @@ public sealed partial class OpenAIProvider : INativeKeyProvider, INativeKeyAdmin
     private static readonly NativeCapabilities PoolCaps = SharedCaps with { ProviderPicksKey = true, Maintained = true };
     private static readonly NativeCapabilities RegistrationCaps = SharedCaps with { PerCredentialKeys = true, Limits = true, Maintained = true };
     // No Suspend: the platform then calls EnsureAsync with Blocked, which is where the key is deleted and re-minted.
-    private static readonly NativeCapabilities ProjectCaps = SharedCaps with { PerCredentialKeys = true, ModelScope = true, Limits = true, Usage = true };
+    // Maintained in project mode too: that pass deletes what an earlier mode left in the platform project.
+    private static readonly NativeCapabilities ProjectCaps = SharedCaps with { PerCredentialKeys = true, ModelScope = true, Limits = true, Usage = true, Maintained = true };
 
     private readonly IHttpClientFactory _http;
     private readonly EmulatorConfig _config;
@@ -205,12 +211,12 @@ public sealed partial class OpenAIProvider : INativeKeyProvider, INativeKeyAdmin
     public Task SuspendAsync(NativeKeyRef key, CancellationToken ct) => throw new NotSupportedException("OpenAI cannot disable a key; the platform re-scopes with Blocked instead.");
     public Task ResumeAsync(NativeKeyRef key, CancellationToken ct) => throw new NotSupportedException("OpenAI cannot enable a key; the platform re-scopes instead.");
 
-    public Task RevokeAsync(NativeKeyRef key, CancellationToken ct) => ModeOf(key.Upstream) switch
-    {
-        KeyMode.Registration => RevokeRegistrationAsync(key, ct),
-        KeyMode.Project => RevokeProjectAsync(key, ct),
-        _ => Task.CompletedTask,
-    };
+    /// <summary>By the shape of the key's id, not by the current mode: a credential minted before the toggle was
+    /// flipped still holds the other mode's key, and that key must still go.</summary>
+    public Task RevokeAsync(NativeKeyRef key, CancellationToken ct) =>
+        NativeId.Parse(key.KeyId) is not null ? RevokeProjectAsync(key, ct)
+        : RefOf(key.KeyId) is not null ? RevokeRegistrationAsync(key, ct)
+        : Task.CompletedTask;
 
     /// <summary>Only in project mode, where a key belongs to one credential; a registration key is shared by its
     /// credentials and would be counted once per credential. See <see cref="ReportAsync"/>.</summary>
@@ -424,7 +430,7 @@ public sealed partial class OpenAIProvider : INativeKeyProvider, INativeKeyAdmin
     {
         var mode = ModeOf(upstream);
         var s = S(upstream);
-        if (mode == KeyMode.Project || (mode == KeyMode.Shared && !s.HasAdmin)) return;
+        if (mode == KeyMode.Shared && !s.HasAdmin) return;
         var gate = _locks.GetOrAdd(upstream.Id + "\n#maintain", _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(ct);
         try
@@ -553,82 +559,148 @@ public sealed partial class OpenAIProvider : INativeKeyProvider, INativeKeyAdmin
 
     /// <summary>
     /// The service accounts this instance made in the platform project, against what the current mode uses: pool
-    /// members whose key the platform holds (pool), registration accounts a credential refers to (registration).
-    /// The rest of its own goes, including everything from another mode, so flipping the toggle strands nothing.
-    /// An account counts as its own when it is recorded in the platform's state, or, in a project the platform
-    /// created, when it carries this instance's prefix (a crash between create and save). Younger than two minutes:
-    /// left for the next pass. Also sets the model allowlist of a project the platform owns to the catalogue.
+    /// members whose key the platform holds (pool), registration accounts a credential refers to (registration),
+    /// none (shared, project). The rest of its own goes, including everything from another mode, so flipping the
+    /// toggle strands nothing. An account counts as its own when it is recorded in the platform's state, or, in a
+    /// project the platform created, when it carries this instance's prefix (a crash between create and save). An
+    /// account recorded for another mode goes at once; any other account younger than two minutes may be a mint in
+    /// flight and is left for a pass that runs as soon as it is two minutes old. Then every credential holding a key
+    /// of another mode: a project-mode key is revoked (key, account, and the project when it was the last), and the
+    /// credential's state is cleared so the current mode mints afresh. Also sets the model allowlist of a project the
+    /// platform owns to the catalogue (pool and registration).
     /// </summary>
     private async Task ReconcileAsync(UpstreamConfig upstream, KeyMode mode, CancellationToken ct)
     {
-        var project = await PlatformProjectAsync(upstream, mode != KeyMode.Shared, ct);
-        if (project is null) { _reconciled[upstream.Id] = DateTimeOffset.UtcNow; return; }
         var s = S(upstream);
-        var ownProject = s.ProjectId is null;
-        if (ownProject && mode != KeyMode.Shared) await AllowCatalogueAsync(upstream, project, ct);
-
-        var referenced = new HashSet<string>(StringComparer.Ordinal);
-        lock (_store.Gate)
-        {
-            if (mode == KeyMode.Pool) referenced.UnionWith(Pool(upstream).Select(k => k.Account ?? ""));
-            if (mode == KeyMode.Registration)
-            {
-                referenced.UnionWith(_store.Doc.Credentials.Select(c => c.Native?.GetValueOrDefault(upstream.Id))
-                    .Where(st => st is { Removed: false }).Select(st => RefOf(st!.KeyId)?.Account ?? ""));
-                foreach (var (_, value) in _registrations) referenced.Add(RefOf(value.Id)?.Account ?? "");
-            }
-        }
-        var prefix = s.Prefix(upstream);
+        var minting = mode is KeyMode.Pool or KeyMode.Registration;
+        // Shared and project mode never create the platform project: they only clean up one an earlier mode made.
+        var project = await PlatformProjectAsync(upstream, minting, ct);
         var now = DateTimeOffset.UtcNow;
+        DateTimeOffset? retryAt = null;
         var atUpstream = new HashSet<string>(StringComparer.Ordinal);
-        var keys = await ListAsync(upstream, $"/projects/{project}/api_keys", ct, "&owner_project_access=any");
-        foreach (var account in await ListAsync(upstream, $"/projects/{project}/service_accounts", ct))
+        List<JsonObject> keys = [];
+        if (project is not null)
         {
-            var id = (string?)account["id"] ?? "";
-            var name = (string?)account["name"] ?? "";
-            var record = Owned(upstream, "service_account", id);
-            if (!name.StartsWith(prefix, StringComparison.Ordinal)) continue;            // never anyone else's
-            if (record is null && !ownProject)
+            var ownProject = s.ProjectId is null;
+            if (ownProject && minting) await AllowCatalogueAsync(upstream, project, ct);
+
+            var referenced = new HashSet<string>(StringComparer.Ordinal);
+            lock (_store.Gate)
             {
-                _log.LogWarning("OpenAI {Upstream}: service account {Account} carries this platform's name but is not recorded, in the operator's project; left alone", upstream.Id, id);
-                continue;
+                if (mode == KeyMode.Pool) referenced.UnionWith(Pool(upstream).Select(k => k.Account ?? ""));
+                if (mode == KeyMode.Registration)
+                {
+                    referenced.UnionWith(_store.Doc.Credentials.Select(c => c.Native?.GetValueOrDefault(upstream.Id))
+                        .Where(st => st is { Removed: false }).Select(st => RefOf(st!.KeyId)?.Account ?? ""));
+                    foreach (var (_, value) in _registrations) referenced.Add(RefOf(value.Id)?.Account ?? "");
+                }
             }
-            atUpstream.Add(id);
-            if (referenced.Contains(id) && (record?.Mode ?? ModeName(mode)) == ModeName(mode)) continue;
-            var created = DateTimeOffset.FromUnixTimeSeconds(N(account["created_at"]));
-            if (now - created < TimeSpan.FromMinutes(2)) continue;
-            var keyIds = keys.Where(k => (string?)k["owner"]?["service_account"]?["id"] == id).Select(k => (string)k["id"]!).ToList();
-            foreach (var k in keyIds) await DeleteAsync(upstream, $"/projects/{project}/api_keys/{k}", ct);
-            await DeleteAsync(upstream, $"/projects/{project}/service_accounts/{id}", ct);
-            Forget(upstream, id);
-            _log.LogInformation("OpenAI {Upstream}: deleted service account {Account} ({Mode}), which the current mode {Current} does not use",
-                upstream.Id, id, record?.Mode ?? "unrecorded", ModeName(mode));
+            var prefix = s.Prefix(upstream);
+            keys = await ListAsync(upstream, $"/projects/{project}/api_keys", ct, "&owner_project_access=any");
+            foreach (var account in await ListAsync(upstream, $"/projects/{project}/service_accounts", ct))
+            {
+                var id = (string?)account["id"] ?? "";
+                var name = (string?)account["name"] ?? "";
+                var record = Owned(upstream, "service_account", id);
+                if (!name.StartsWith(prefix, StringComparison.Ordinal)) continue;            // never anyone else's
+                if (record is null && !ownProject)
+                {
+                    _log.LogWarning("OpenAI {Upstream}: service account {Account} carries this platform's name but is not recorded, in the operator's project; left alone", upstream.Id, id);
+                    continue;
+                }
+                atUpstream.Add(id);
+                var thisMode = (record?.Mode ?? ModeName(mode)) == ModeName(mode);
+                if (referenced.Contains(id) && thisMode) continue;
+                var created = DateTimeOffset.FromUnixTimeSeconds(N(account["created_at"]));
+                if (thisMode && now - created < Young)
+                {
+                    var ripe = created + Young;
+                    if (retryAt is null || ripe < retryAt) retryAt = ripe;
+                    continue;
+                }
+                var keyIds = keys.Where(k => (string?)k["owner"]?["service_account"]?["id"] == id).Select(k => (string)k["id"]!).ToList();
+                foreach (var k in keyIds) await DeleteAsync(upstream, $"/projects/{project}/api_keys/{k}", ct);
+                await DeleteAsync(upstream, $"/projects/{project}/service_accounts/{id}", ct);
+                atUpstream.Remove(id);
+                Forget(upstream, id);
+                _log.LogInformation("OpenAI {Upstream}: deleted service account {Account} ({Mode}), which the current mode {Current} does not use",
+                    upstream.Id, id, record?.Mode ?? "unrecorded", ModeName(mode));
+            }
         }
+
+        await ClearOtherModesAsync(upstream, mode, ct);
+
+        var respend = new List<string>();
         lock (_store.Gate)
         {
             if (mode == KeyMode.Pool)
             {
-                var lost = Pool(upstream).RemoveAll(k => k.Account is not { } a || !atUpstream.Contains(a));
+                // Missing from the list: deleted outside the platform, unless it is so new the list has not caught up.
+                var lost = Pool(upstream).RemoveAll(k => (k.Account is not { } a || !atUpstream.Contains(a)) && now - k.CreatedAt >= Young);
                 if (lost > 0) _log.LogInformation("OpenAI {Upstream}: {Count} pool key(s) were deleted outside the platform", upstream.Id, lost);
                 foreach (var k in Pool(upstream))
-                    if (k.CappedUntil is { } until && until > now && keys.FirstOrDefault(x => (string?)x["id"] == k.Id) is { } key && !Enforcing(key))
+                {
+                    var key = keys.FirstOrDefault(x => (string?)x["id"] == k.Id);
+                    if (k.CappedUntil is { } until && until > now && key is not null && !Enforcing(key))
                     {
                         k.CappedUntil = null;
                         _log.LogInformation("OpenAI {Upstream}: pool key {Key} is under its spend limit again and is used again", upstream.Id, k.Id);
                     }
+                    // A changed spendLimitUsd reaches the keys already minted, not only the next ones.
+                    if (k.RetireAt is null && s.PoolSpendCents is { } cents && key is not null && SpendOf(key) != cents) respend.Add(k.Id);
+                }
             }
             else if (_store.Doc.NativePools?.Remove(upstream.Id) == true)
                 _log.LogInformation("OpenAI {Upstream}: forgot the pool of an earlier key mode", upstream.Id);
-            if (mode != KeyMode.Registration)
-                foreach (var c in _store.Doc.Credentials)
-                    if (c.Native?.GetValueOrDefault(upstream.Id) is { } st && (st.Secret is not null || !st.Removed))
-                    {
-                        st.Secret = null;
-                        st.Removed = true;
-                    }
             _store.Save();
         }
-        _reconciled[upstream.Id] = DateTimeOffset.UtcNow;
+        foreach (var k in respend) await UpdateSpendAsync(upstream, k, s.PoolSpendCents!.Value, ct);
+        // Not reconciled while an account was too young to judge: the next pass runs as soon as it is old enough.
+        _reconciled[upstream.Id] = retryAt is { } r ? r - s.Reconcile : DateTimeOffset.UtcNow;
+    }
+
+    /// <summary>Two minutes: an account or pool key younger than this may be a mint whose save has not landed, or one
+    /// OpenAI's lists do not show yet (measured: several seconds).</summary>
+    private static readonly TimeSpan Young = TimeSpan.FromMinutes(2);
+
+    /// <summary>Does a credential's key id belong to the current mode? Pool and shared hold no per-credential key.</summary>
+    private static bool Fits(KeyMode mode, NativeKeyState state) => mode switch
+    {
+        KeyMode.Project => state.KeyId.Length == 0 || NativeId.Parse(state.KeyId) is not null,
+        KeyMode.Registration => state.KeyId.Length == 0 || RefOf(state.KeyId) is not null,
+        _ => state.Removed && state.Secret is null,
+    };
+
+    /// <summary>Credentials still holding a key of another mode. A project-mode key (its own project, account and
+    /// key) is revoked first and kept when that fails, so the next pass can try again; a registration-mode key's
+    /// account was deleted with the platform project's other leftovers above. The state is then cleared: in
+    /// registration and project mode removed, so the next sync mints in the current mode at once.</summary>
+    private async Task ClearOtherModesAsync(UpstreamConfig upstream, KeyMode mode, CancellationToken ct)
+    {
+        List<(CredentialRecord Credential, NativeKeyState State)> stale;
+        lock (_store.Gate)
+            stale = _store.Doc.Credentials
+                .Select(c => (Credential: c, State: c.Native?.GetValueOrDefault(upstream.Id)))
+                .Where(x => x.State is not null && !Fits(mode, x.State))
+                .Select(x => (x.Credential, x.State!)).ToList();
+        foreach (var (credential, state) in stale)
+        {
+            if (!state.Removed && NativeId.Parse(state.KeyId) is not null)
+                try { await RevokeProjectAsync(new NativeKeyRef(upstream, credential.Id, state.KeyId, ""), ct); }
+                catch (Exception e) when (e is HttpRequestException or InvalidOperationException)
+                {
+                    _log.LogWarning("OpenAI {Upstream}: the project-mode key of credential {Credential} could not be revoked yet: {Message}",
+                        upstream.Id, credential.Id, RedactText(e.Message));
+                    continue;
+                }
+            lock (_store.Gate)
+            {
+                if (mode is KeyMode.Project or KeyMode.Registration) credential.Native!.Remove(upstream.Id);
+                else { state.Secret = null; state.Removed = true; }
+                _store.Save();
+            }
+            _log.LogInformation("OpenAI {Upstream}: credential {Credential} held a key of another mode; cleared for {Mode}", upstream.Id, credential.Id, ModeName(mode));
+        }
     }
 
     private static string ModeName(KeyMode mode) => mode switch
@@ -680,7 +752,7 @@ public sealed partial class OpenAIProvider : INativeKeyProvider, INativeKeyAdmin
                     throw new HttpRequestException($"OpenAI: project {record.Id} was renamed outside the platform; it is not used until its name is {record.Name} again.");
                 return record.Id;
             }
-            lock (_store.Gate) { record.Gone = true; _store.Save(); }
+            ProjectGone(upstream, record.Id);
             _log.LogWarning("OpenAI {Upstream}: platform project {Project} is gone or archived; a new one is made", upstream.Id, record.Id);
         }
         if (!create) return null;
@@ -727,6 +799,18 @@ public sealed partial class OpenAIProvider : INativeKeyProvider, INativeKeyAdmin
         lock (_store.Gate) { Objects(upstream).Add(record); _store.Save(); }
     }
 
+    /// <summary>A project archived or deleted outside the platform: it and every account recorded in it are gone, so
+    /// nothing later tries to delete an account inside it (OpenAI answers 400 <c>project_archived</c> there).</summary>
+    private void ProjectGone(UpstreamConfig upstream, string project)
+    {
+        lock (_store.Gate)
+        {
+            foreach (var o in Objects(upstream).Where(o => o.Id == project || o.Parent == project)) o.Gone = true;
+            Objects(upstream).RemoveAll(o => o.Gone && o.Kind != "project");
+            _store.Save();
+        }
+    }
+
     private void Forget(UpstreamConfig upstream, string id)
     {
         lock (_store.Gate)
@@ -770,6 +854,12 @@ public sealed partial class OpenAIProvider : INativeKeyProvider, INativeKeyAdmin
         using (var read = await SendAsync(upstream, HttpMethod.Get, $"/projects/{project}/service_accounts/{account}", null, ct))
         {
             if (read.StatusCode == HttpStatusCode.NotFound) { Forget(upstream, account); return; }
+            if (await ArchivedAsync(read, ct))
+            {
+                // The project was archived outside the platform: the account went with it.
+                ProjectGone(upstream, project);
+                return;
+            }
             if (!read.IsSuccessStatusCode) await ThrowAsync(read, "read a service account", ct);
             if ((string?)(await ReadAsync(read, ct))["name"] != record.Name)
             {
@@ -838,7 +928,8 @@ public sealed partial class OpenAIProvider : INativeKeyProvider, INativeKeyAdmin
     /// <summary>For log and error text the platform writes itself.</summary>
     internal static string RedactText(string text) => UpstreamIds().Replace(KeyShaped().Replace(text, "[redacted]"), "[redacted]");
 
-    [GeneratedRegex(@"sk-[A-Za-z0-9_\-]*[A-Za-z0-9_\-\*\.]{4,}")]
+    // Not inside a word: "task-summary", "disk-full" and "risk-…" are not keys.
+    [GeneratedRegex(@"(?<![A-Za-z0-9])sk-[A-Za-z0-9_\-]*[A-Za-z0-9_\-\*\.]{4,}")]
     private static partial Regex KeyShaped();
 
     [GeneratedRegex(@"\b(?:proj_[A-Za-z0-9]{8,}|org-[A-Za-z0-9]{8,})\b")]
@@ -994,10 +1085,23 @@ public sealed partial class OpenAIProvider : INativeKeyProvider, INativeKeyAdmin
         return found;
     }
 
+    /// <summary>A delete that finds nothing to delete is done: 404, or 400 <c>project_archived</c> (an archived
+    /// project's keys and accounts cannot be used again).</summary>
     private async Task DeleteAsync(UpstreamConfig upstream, string path, CancellationToken ct)
     {
         using var response = await SendAsync(upstream, HttpMethod.Delete, path, null, ct);
-        if (!response.IsSuccessStatusCode && response.StatusCode != HttpStatusCode.NotFound) await ThrowAsync(response, "delete " + path, ct);
+        if (!response.IsSuccessStatusCode && response.StatusCode != HttpStatusCode.NotFound && !await ArchivedAsync(response, ct))
+            await ThrowAsync(response, "delete " + path, ct);
+    }
+
+    /// <summary>OpenAI's answer for anything inside an archived project: 400 <c>project_archived</c> (measured on the
+    /// service-account list). The body stays readable for <see cref="ThrowAsync"/>.</summary>
+    private static async Task<bool> ArchivedAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        if (response.StatusCode != HttpStatusCode.BadRequest) return false;
+        await response.Content.LoadIntoBufferAsync(ct);
+        try { return (string?)(await response.Content.ReadFromJsonAsync<JsonObject>(ct))?["error"]?["code"] == "project_archived"; }
+        catch (Exception e) when (e is System.Text.Json.JsonException or NotSupportedException or InvalidOperationException) { return false; }
     }
 
     private async Task<HttpResponseMessage> SendAsync(UpstreamConfig upstream, HttpMethod method, string path, JsonNode? body, CancellationToken ct)

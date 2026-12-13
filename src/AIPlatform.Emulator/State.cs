@@ -251,6 +251,10 @@ public sealed class NativeObjectRecord
     public DateTimeOffset CreatedAt { get; set; }
     /// <summary>Gone at the upstream (deleted, or archived where that is all the upstream allows).</summary>
     public bool Gone { get; set; }
+    /// <summary>Taken over from state written before the platform recorded what it created: proof enough to manage the
+    /// keys the platform's own state refers to, never enough for an irreversible change such as archiving.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Adopted { get; set; }
 }
 
 /// <summary>One key of a provider-owned pool (<see cref="StateDocument.NativePools"/>).</summary>

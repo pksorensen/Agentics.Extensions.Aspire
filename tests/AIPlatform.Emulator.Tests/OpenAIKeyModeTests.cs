@@ -537,6 +537,148 @@ public sealed class OpenAIKeyModeTests : IAsyncLifetime
         AssertNoKeyLeaked();
     }
 
+    private const string RegistrationProjectName = "aipp-aip-test-openai:oa/app/dev";
+
+    [Fact]
+    public async Task Switching_from_registration_to_project_deletes_the_registration_account_at_once_and_mints_project_keys()
+    {
+        var dir = NewDataDir();
+        var (registration, c) = Platform(Seed("registration"), dir);
+        var (_, key, _) = await RegisterAllAsync(c);
+        Assert.Equal(HttpStatusCode.OK, (await Post(c, key, "/openai/v1/chat/completions", Chat())).Status);
+        var platform = PlatformProject!;
+        var old = Assert.Single(platform.Keys.Values).Value;
+        registration.Dispose();
+
+        var (project, c2) = Platform(Seed("project"), dir);
+        await project.Services.GetRequiredService<NativeKeys>().SyncAsync(Ct);
+        // Seconds old, but recorded for another mode: an earlier run's, deleted without waiting two minutes.
+        Assert.Empty(Ours(platform));
+        Assert.Empty(platform.Keys);
+        Assert.Equal(HttpStatusCode.OK, (await Post(c2, key, "/openai/v1/chat/completions", Chat())).Status);
+        var mine = _oa.Projects.Values.Single(p => p.Name == RegistrationProjectName);
+        Assert.Contains(mine.Keys.Values, k => k.Value == Presented);
+        Assert.NotEqual(old, Presented);
+        AssertNoKeyLeaked([old]);
+    }
+
+    [Fact]
+    public async Task Switching_from_project_to_pool_revokes_each_credentials_key_and_archives_its_project()
+    {
+        var dir = NewDataDir();
+        var (project, c) = Platform(Seed("project"), dir);
+        var (token, key, id) = await RegisterAllAsync(c);
+        Assert.Equal(HttpStatusCode.OK, (await Post(c, key, "/openai/v1/chat/completions", Chat())).Status);
+        var mine = _oa.Projects.Values.Single(p => p.Name == RegistrationProjectName);
+        var account = Assert.Single(mine.ServiceAccounts.Values);
+        var old = Assert.Single(mine.Keys.Values);
+        project.Dispose();
+
+        var (pool, c2) = Platform(Seed("pool"), dir);
+        Assert.Equal(HttpStatusCode.OK, (await Post(c2, key, "/openai/v1/chat/completions", Chat())).Status);
+        await pool.Services.GetRequiredService<NativeKeys>().SyncAsync(Ct);
+        Assert.Contains(_oa.AdminCalls, call => call == $"DELETE /v1/organization/projects/{mine.Id}/api_keys/{old.Id}");
+        Assert.Contains(_oa.AdminCalls, call => call == $"DELETE /v1/organization/projects/{mine.Id}/service_accounts/{account.Id}");
+        Assert.NotNull(mine.ArchivedAt);
+        Assert.Contains(PlatformProject!.Keys.Values, k => k.Value == Presented);
+
+        // Revoking the credential afterwards has nothing left to do, and fails nothing.
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(c2, HttpMethod.Delete, $"/api/v1/projects/oa/apps/app/stages/dev/credentials/{id}", token)).Status);
+        AssertNoKeyLeaked([old.Value]);
+    }
+
+    [Fact]
+    public async Task A_platform_project_archived_outside_the_platform_is_replaced_and_its_accounts_are_not_touched_again()
+    {
+        var (_, c) = Platform(Seed("registration"));
+        var (_, key, _) = await RegisterAllAsync(c);
+        var first = PlatformProject!;
+        var before = _oa.AdminCalls.Count;
+        first.ArchivedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();   // archived in OpenAI's dashboard
+        first.ServiceAccounts.Clear();
+        first.Keys.Clear();
+
+        Assert.Equal(HttpStatusCode.OK, (await Post(c, key, "/openai/v1/chat/completions", Chat())).Status);
+        var second = _oa.Projects.Values.Single(p => p.Name == first.Name && p.ArchivedAt is null);
+        Assert.Contains(second.Keys.Values, k => k.Value == Presented);
+        // Nothing asked the archived project for an account (OpenAI answers those with 400 project_archived).
+        Assert.DoesNotContain(_oa.AdminCalls.Skip(before), call => call.Contains($"/projects/{first.Id}/service_accounts", StringComparison.Ordinal));
+        Assert.Equal(HttpStatusCode.OK, (await Post(c, key, "/openai/v1/chat/completions", Chat())).Status);
+        AssertNoKeyLeaked();
+    }
+
+    [Fact]
+    public async Task A_credential_from_before_the_platform_recorded_its_projects_is_revoked_and_its_adopted_project_is_not_archived()
+    {
+        var dir = NewDataDir();
+        var (project, c) = Platform(Seed("project"), dir);
+        var (token, key, id) = await RegisterAllAsync(c);
+        Assert.Equal(HttpStatusCode.OK, (await Post(c, key, "/openai/v1/chat/completions", Chat())).Status);
+        var mine = _oa.Projects.Values.Single(p => p.Name == RegistrationProjectName);
+        Assert.Single(mine.ServiceAccounts);
+        project.Dispose();
+        // State written by the code before the record existed: no nativeObjects.
+        var path = Path.Combine(dir, "state.json");
+        var doc = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        foreach (var name in doc.Select(p => p.Key).Where(k => k.Equals("nativeObjects", StringComparison.OrdinalIgnoreCase)).ToList()) doc.Remove(name);
+        File.WriteAllText(path, doc.ToJsonString());
+
+        var (_, c2) = Platform(Seed("project"), dir);
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(c2, HttpMethod.Delete, $"/api/v1/projects/oa/apps/app/stages/dev/credentials/{id}", token)).Status);
+        Assert.Empty(mine.Keys);
+        Assert.Empty(mine.ServiceAccounts);
+        // Found through a reference the old code may have got by name: possibly another platform's too, so never archived.
+        Assert.Null(mine.ArchivedAt);
+        AssertNoKeyLeaked();
+    }
+
+    [Fact]
+    public async Task Project_mode_sets_a_spend_limit_only_from_a_price_with_monthly_tokens_or_an_explicit_limit()
+    {
+        var noMonth = Seed("project", ", \"usdPerMillionTokens\": \"2.00\"").Replace(", \"tokensPerMonth\": 5000000", "");
+        var (_, c) = Platform(noMonth);
+        await RegisterAllAsync(c);
+        Assert.Null(Assert.Single(_oa.Projects.Values.Single(p => p.Name == RegistrationProjectName).Keys.Values).SpendLimitCents);
+
+        var (_, c2) = Platform(Seed("project", ", \"usdPerMillionTokens\": \"2.00\""));
+        await RegisterAllAsync(c2, project: "priced");
+        Assert.Equal(1000, Assert.Single(_oa.Projects.Values.Single(p => p.Name == "aipp-aip-test-openai:priced/app/dev").Keys.Values).SpendLimitCents);
+
+        var (_, c3) = Platform(Seed("project", ", \"spendLimitUsd\": \"3.00\""));
+        await RegisterAllAsync(c3, project: "capped");
+        Assert.Equal(300, Assert.Single(_oa.Projects.Values.Single(p => p.Name == "aipp-aip-test-openai:capped/app/dev").Keys.Values).SpendLimitCents);
+    }
+
+    [Fact]
+    public async Task A_lowered_pool_spend_limit_reaches_the_keys_already_minted()
+    {
+        var dir = NewDataDir();
+        var (first, c) = Platform(Seed("pool", ", \"spendLimitUsd\": \"5.00\""), dir);
+        var (_, key, _) = await RegisterAllAsync(c);
+        Assert.Equal(HttpStatusCode.OK, (await Post(c, key, "/openai/v1/chat/completions", Chat())).Status);
+        var project = PlatformProject!;
+        Assert.All(project.Keys.Values, k => Assert.Equal(500, k.SpendLimitCents));
+        var ids = project.Keys.Keys.ToHashSet();
+        first.Dispose();
+
+        var (second, _) = Platform(Seed("pool", ", \"spendLimitUsd\": \"1.00\""), dir);
+        await second.Services.GetRequiredService<NativeKeys>().SyncAsync(Ct);
+        Assert.Equal(ids, project.Keys.Keys.ToHashSet());   // the same keys, not new ones
+        Assert.All(project.Keys.Values, k => Assert.Equal(100, k.SpendLimitCents));
+    }
+
+    [Fact]
+    public void Redaction_catches_keys_after_any_delimiter_and_leaves_words_ending_in_sk_alone()
+    {
+        Assert.Equal("task-summary-v2, disk-full, risk-high, mask-1234", OpenAIProvider.RedactText("task-summary-v2, disk-full, risk-high, mask-1234"));
+        foreach (var text in new[]
+        {
+            "\"sk-proj-abcdef123456\"", "Bearer sk-svcacct-abcd1234", "key=sk-admin-zzzz9999", "Incorrect API key provided: sk-svcac*******abcd.",
+            "(sk-abcd1234)", "_sk-abcd1234", "sk-abcd1234",
+        })
+            Assert.DoesNotContain("sk-", OpenAIProvider.RedactText(text), StringComparison.Ordinal);
+    }
+
     // =========================================================================================
     // report
     // =========================================================================================

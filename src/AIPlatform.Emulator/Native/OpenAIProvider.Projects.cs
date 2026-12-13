@@ -67,7 +67,9 @@ public sealed partial class OpenAIProvider
                 if (request.TokensPerMinute > 0) await LimitAsync(upstream, id.Project, request.UpstreamModels, request.TokensPerMinute, ct);
             }
             var s = S(upstream);
-            long? cents = s.UsdPerMillionTokens is not null || s.PoolSpendCents is not null ? SpendFor(upstream, request) : null;
+            // A limit only when one follows from what was given: price × the registration's monthly tokens, else an
+            // explicit spendLimitUsd. No fallback cap of its own (registration mode's 10.00 default is not this mode's).
+            long? cents = s.UsdPerMillionTokens is { } rate && request.TokensPerMonth > 0 ? Cents(request.TokensPerMonth / 1_000_000m * rate) : s.PoolSpendCents;
 
             // The key in force, when OpenAI still has it active: nothing to mint, and its value is the one the platform holds.
             if (id.Key.Length > 0)
@@ -126,7 +128,9 @@ public sealed partial class OpenAIProvider
 
     /// <summary>A project a credential refers to is the registration's when it is active, carries the expected name,
     /// and is recorded as the platform's. State from before the record existed: the credential's own reference is the
-    /// proof, and the project is recorded now.</summary>
+    /// proof, and the project is recorded now as <see cref="NativeObjectRecord.Adopted"/>. The code before the record
+    /// found such projects by name, so another platform may use one too: an adopted project gets its keys, account,
+    /// allowlist and rate limits managed as before, and is never archived.</summary>
     private async Task<bool> RegistrationProjectIsOursAsync(UpstreamConfig upstream, string project, string name, string registration, CancellationToken ct)
     {
         var found = await GetProjectAsync(upstream, project, ct);
@@ -137,7 +141,7 @@ public sealed partial class OpenAIProvider
             return false;
         }
         if (Owned(upstream, "project", project) is null)
-            Record(upstream, new NativeObjectRecord { Kind = "project", Id = project, Name = name, Mode = "project", Registration = registration, CreatedAt = DateTimeOffset.UtcNow });
+            Record(upstream, new NativeObjectRecord { Kind = "project", Id = project, Name = name, Mode = "project", Registration = registration, CreatedAt = DateTimeOffset.UtcNow, Adopted = true });
         return true;
     }
 
@@ -154,24 +158,31 @@ public sealed partial class OpenAIProvider
         return await CreateProjectAsync(upstream, name, registration, "project", ct);
     }
 
+    /// <summary>
+    /// The credential's key and service account go by the credential's own reference: the platform minted both, also
+    /// in a project it adopted from older state or never recorded. An archived or deleted project took them with it.
+    /// The project is archived when this was its last live credential, only when the platform created it (recorded
+    /// and not adopted) and it still carries the platform's name.
+    /// </summary>
     private async Task RevokeProjectAsync(NativeKeyRef key, CancellationToken ct)
     {
         if (NativeId.Parse(key.KeyId) is not { } id) return;
         var upstream = key.Upstream;
-        if (Owned(upstream, "project", id.Project) is not { } project)
-        {
-            _log.LogWarning("OpenAI {Upstream}: project {Project} is not recorded as this platform's; nothing in it is deleted", upstream.Id, id.Project);
-            return;
-        }
         if (id.Key.Length > 0) await DeleteAsync(upstream, $"/projects/{id.Project}/api_keys/{id.Key}", ct);
         if (id.ServiceAccount.Length > 0)
         {
             using var response = await SendAsync(upstream, HttpMethod.Delete, $"/projects/{id.Project}/service_accounts/{id.ServiceAccount}", null, ct);
             // "…or an error if the project is archived": then it is gone with it.
-            if (!response.IsSuccessStatusCode && response.StatusCode != HttpStatusCode.NotFound && await GetProjectAsync(upstream, id.Project, ct) is { } p
-                && (string?)p["status"] != "archived")
+            if (!response.IsSuccessStatusCode && response.StatusCode != HttpStatusCode.NotFound && !await ArchivedAsync(response, ct)
+                && await GetProjectAsync(upstream, id.Project, ct) is { } p && (string?)p["status"] != "archived")
                 await ThrowAsync(response, "delete the service account", ct);
             Forget(upstream, id.ServiceAccount);
+        }
+        if (Owned(upstream, "project", id.Project) is not { } project)
+        {
+            _log.LogInformation("OpenAI {Upstream}: deleted the key of credential {Credential}; project {Project} is not recorded as this platform's and is not archived",
+                upstream.Id, key.CredentialId, id.Project);
+            return;
         }
         // The last live credential of the registration: the project is archived (projects cannot be deleted), so it
         // stops counting against the organisation and cannot be used again.
@@ -181,9 +192,15 @@ public sealed partial class OpenAIProvider
             others = _store.Doc.Credentials.Any(c => c.Id != key.CredentialId && c.IsLive(now)
                 && c.Native?.GetValueOrDefault(upstream.Id) is { Removed: false } st && NativeId.Parse(st.KeyId)?.Project == id.Project);
         if (others) return;
+        if (project.Adopted)
+        {
+            _log.LogInformation("OpenAI {Upstream}: project {Project} has no live credential left but was adopted from older state, so it is not archived", upstream.Id, id.Project);
+            return;
+        }
         await AssertOwnedProjectAsync(upstream, id.Project, ct);
         using (var archived = await SendAsync(upstream, HttpMethod.Post, $"/projects/{id.Project}/archive", null, ct))
-            if (!archived.IsSuccessStatusCode && archived.StatusCode != HttpStatusCode.NotFound) await ThrowAsync(archived, "archive the project", ct);
+            if (!archived.IsSuccessStatusCode && archived.StatusCode != HttpStatusCode.NotFound && !await ArchivedAsync(archived, ct))
+                await ThrowAsync(archived, "archive the project", ct);
         lock (_store.Gate) { project.Gone = true; _store.Save(); }
         _log.LogInformation("OpenAI {Upstream}: archived project {Project}; its registration has no live credential left", upstream.Id, id.Project);
     }
