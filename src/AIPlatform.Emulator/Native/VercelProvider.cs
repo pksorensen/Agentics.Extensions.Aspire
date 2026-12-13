@@ -299,6 +299,9 @@ public sealed class VercelProvider : INativeKeyProvider, INativeKeyAdmin, IHoste
                 foreach (var p in providers.Where(p => p.Length > 1))
                     cleaned = Regex.Replace(cleaned, $@"\b(on|via|from|provider)\s+{Regex.Escape(p)}\b", "$1 the model service", RegexOptions.IgnoreCase);
                 cleaned = Regex.Replace(cleaned, @"Providers considered: [^.]*\.", "");
+                // Any other mention of a provider the routing block named (not a model id: "openai/…" stays for Scrub).
+                foreach (var p in providers.Where(p => p.Length > 1))
+                    cleaned = Regex.Replace(cleaned, $@"\b{Regex.Escape(p)}\b(?!/)", "the model service", RegexOptions.IgnoreCase);
                 cleaned = KeyShape.Replace(cleaned, "[redacted]");
                 if (cleaned != message) { error["message"] = cleaned; changed = true; }
             }
