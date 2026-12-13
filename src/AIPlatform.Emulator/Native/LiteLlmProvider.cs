@@ -57,7 +57,9 @@ public sealed class LiteLlmProvider(IHttpClientFactory http) : INativeKeyProvide
         {
             // Never an empty list: to this proxy that means every model.
             ["models"] = new JsonArray((request.UpstreamModels.Count == 0 ? [NoModels] : request.UpstreamModels).Select(m => (JsonNode)m).ToArray()),
-            ["tpm_limit"] = request.TokensPerMinute > 0 ? request.TokensPerMinute : null,
+            // One enforcer: with the full data plane the platform counts and refuses in the shape of spec §9.7, and a
+            // limit here would only answer first, in the proxy's shape. In passthrough the proxy is the only one counting.
+            ["tpm_limit"] = request.Upstream.IsPassthrough && request.TokensPerMinute > 0 ? request.TokensPerMinute : null,
             ["blocked"] = request.Blocked,
             ["key_alias"] = $"aip/{request.Project}/{request.App}/{request.Stage}/{request.CredentialId}",
             ["duration"] = lifetime > TimeSpan.Zero && lifetime < TimeSpan.FromDays(3650) ? $"{(long)lifetime.TotalSeconds}s" : null,

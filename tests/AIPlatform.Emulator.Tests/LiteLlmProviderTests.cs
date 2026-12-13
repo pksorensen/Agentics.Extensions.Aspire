@@ -104,7 +104,8 @@ public sealed class LiteLlmProviderTests : IAsyncLifetime
 
         var (keyId, native) = Assert.Single(_stub.Keys);
         Assert.Equal(["group-b", "lite-chat"], native.Models.Order(StringComparer.Ordinal));
-        Assert.Equal(200_000, native.TokensPerMinute);
+        // The limit is enforced once: by the proxy when it serves the bytes, by the platform otherwise.
+        Assert.Equal(dataPlane == "passthrough" ? 200_000 : null, native.TokensPerMinute);
         Assert.False(native.Blocked);
         Assert.Equal($"aip/thin/app/dev/{id}", native.Alias);
         Assert.Equal(id, native.Metadata!["aip_credential"]!.GetValue<string>());

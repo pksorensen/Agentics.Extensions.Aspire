@@ -151,7 +151,8 @@ public sealed class LiteLlmHostingTests
               { "model_name": "plain", "litellm_params": { "model": "azure/gpt-large" }, "model_info": { "id": "c", "mode": "chat" } },
               { "model_name": "claude", "litellm_params": { "model": "anthropic/claude-large" }, "model_info": { "id": "d", "aip_geography": "US" } },
               { "model_name": "embed", "litellm_params": { "model": "openai/embed" }, "model_info": { "id": "e", "mode": "embedding" } },
-              { "model_name": "openai/*", "litellm_params": { "model": "openai/*" }, "model_info": { "id": "f" } },
+              { "model_name": "gpt-large", "litellm_params": { "model": "openai/gpt-large" }, "model_info": { "id": "f", "mode": "chat", "aip_geography": ["US"] } },
+              { "model_name": "gpt-small", "litellm_params": { "model": "openai/gpt-small" }, "model_info": { "id": "f", "mode": "chat", "aip_geography": ["US"] } },
               { "model_name": "Team/GPT", "litellm_params": { "model": "openai/gpt" }, "model_info": { "id": "g" } }
             ] }
             """)!;
@@ -160,8 +161,10 @@ public sealed class LiteLlmHostingTests
         Assert.Equal(["chat-de", "claude"], strict.Models.Select(m => m.ModelName));
         Assert.Equal("DE,FR|vendor|openai.chat", Flat(strict.Models[0]));
         Assert.Equal("US|claude-large|openai.chat,anthropic.messages", Flat(strict.Models[1]));
-        Assert.Equal(["plain", "embed", "openai/*", "Team/GPT"], strict.Skipped.Select(s => s.ModelName));
-        Assert.Contains("geography", strict.Skipped[0].Reason);
+        // "f" is one deployment under two names: how v1.113.4 lists a wildcard entry, even one with valid-looking names.
+        Assert.Equal(["gpt-*", "plain", "embed", "Team/GPT"], strict.Skipped.Select(s => s.ModelName));
+        Assert.Contains("wildcard deployment (2 names", strict.Skipped[0].Reason);
+        Assert.Contains("geography", strict.Skipped[1].Reason);
 
         var lenient = AILiteLlmCatalog.Read(info, new AILiteLlmImportOptions { Geography = ["EU"], TranslatedMessages = true, Include = n => n != "claude" });
         Assert.Equal(["chat-de", "plain"], lenient.Models.Select(m => m.ModelName));

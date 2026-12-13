@@ -108,14 +108,26 @@ public static class AILiteLlmCatalog
     /// Maps the answer of <c>GET /model/info</c>. A <c>model_name</c> becomes a platform model of the same name, routed
     /// to that name. Several deployments under one name are one model. Geography and family come from
     /// <c>model_info.aip_geography</c> / <c>aip_family</c> when the organisation wrote them there; the proxy returns
-    /// keys it does not know unchanged. Not imported: wildcard entries, names that are not a platform model id
+    /// keys it does not know unchanged. Not imported: wildcard deployments, names that are not a platform model id
     /// (spec §5.4), modes other than chat, and models without a geography.
     /// </summary>
     public static AILiteLlmImport Read(JsonNode modelInfo, AILiteLlmImportOptions options)
     {
         var models = new List<AILiteLlmModel>();
         var skipped = new List<(string, string)>();
-        foreach (var group in (modelInfo["data"] as JsonArray ?? []).OfType<JsonObject>().GroupBy(e => (string?)e["model_name"] ?? ""))
+        var entries = (modelInfo["data"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+        // A wildcard entry ("provider/*") is not listed as such: the proxy answers with one entry for every model of
+        // its own price list that matches, all with the id of the one deployment. That is a pattern, not a catalogue.
+        var wildcards = entries.Where(e => (string?)e["model_info"]?["id"] is not null)
+            .GroupBy(e => (string)e["model_info"]!["id"]!).Where(g => g.Select(e => (string?)e["model_name"]).Distinct().Count() > 1).ToList();
+        foreach (var wildcard in wildcards)
+        {
+            var names = wildcard.Select(e => (string?)e["model_name"] ?? "").ToList();
+            var prefix = names.Aggregate((a, b) => a[..a.Zip(b).TakeWhile(p => p.First == p.Second).Count()]);
+            skipped.Add((prefix + "*", $"a wildcard deployment ({names.Distinct().Count()} names from the proxy's own price list), not a model"));
+            foreach (var entry in wildcard) entries.Remove(entry);
+        }
+        foreach (var group in entries.GroupBy(e => (string?)e["model_name"] ?? ""))
         {
             var name = group.Key;
             if (options.Include is { } include && !include(name)) continue;
