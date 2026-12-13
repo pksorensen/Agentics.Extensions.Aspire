@@ -79,6 +79,56 @@ only. Exposing upstream keys is an open question for spec Draft 3 and is not imp
 `samples/ai-platform/hetzner` is a runnable demo. The older `WithHetzner(key, m => m.Model(...))` overload stays:
 a chat-only upstream with no key management.
 
+## Vercel AI Gateway as the model source: `WithVercelAIGateway`
+
+Vercel AI Gateway (`https://ai-gateway.vercel.sh`) puts hundreds of models from many creators behind one key, as
+`creator/model` ids, on both surfaces: `/openai/v1` (Chat Completions, Responses, Embeddings) and
+`/anthropic/v1/messages`. How the platform holds keys there is a toggle:
+
+```csharp
+var vercelKey = builder.AddParameter("vercel-key", secret: true);      // an AI Gateway key (vck_…)
+var vercelKey2 = builder.AddParameter("vercel-key-2", secret: true);   // only for a pool
+
+ai.WithVercelAIGateway(vercelKey, v =>
+{
+    v.UpstreamKeys = VercelUpstreamKeys.Pool(vercelKey2);   // or .Shared (default)
+    v.Attribution = true;                                   // ai-reporting-user = the registration id
+    v.Models(m => m.Add("chat-fast", "openai/gpt-5-mini")
+                   .Embeddings("embed", "openai/text-embedding-3-small"));
+});
+```
+
+| `UpstreamKeys` | What the platform does |
+| --- | --- |
+| `Shared` (default) | Every request uses `vercelKey`. |
+| `Pool(extraKeys…)` | Spreads requests over `vercelKey` and the extra keys (operator-made, e.g. one per budget); a key the gateway refuses (401) or whose budget is spent (402) is skipped for a while and the request goes to the next. Rotating is the operator's: new key at Vercel, change the parameter, restart. |
+
+There is no key per registration: creating AI Gateway keys takes a Vercel account access token
+(`api.vercel.com/v1/api-keys`), not an AI Gateway key, so the platform never mints Vercel keys.
+
+The data plane is always full, because the gateway takes routing instructions from the request body: a caller's
+`providerOptions.gateway` (fallback models, provider order, request-scoped keys), `user`, `ai-reporting-*` and
+`x-session-id` are removed before forwarding, so a grant names the only model a caller can reach. Answers lose the
+gateway's routing metadata (`provider_metadata`, `providerMetadata`, `generationId`), the serving provider's name in
+error messages and anything shaped like a `vck_` key; usage, cost included, is relayed as reported.
+
+`v.InferenceRegion` (`eu`, `us`, `au`, `jp`), `v.DisallowPromptTraining` and `v.ZeroDataRetention` go on every
+request, and the region is the models' published geography (unpinned: `global`). At start the platform checks each
+model against the gateway's catalogue (`v.AdoptCatalog`, default on): an unknown id (`v.UnknownModels = Warn` to
+only warn), a chat id that is not a language model, or a region or retention the model's providers do not offer
+stops the platform. Context window, limits, price per token and availability on the account go to
+`GET /api/v1/admin/upstreams/{id}/native-usage` with each key's credit balance (`/v1/credits`); prices stay out of
+discovery (spec §14.1). Vercel's spend report is asked only with `v.SpendReport` (Pro plan, billed per query).
+
+A model the account's plan does not cover (free tier: `403 no_providers_available`), an unknown id and a region no
+provider serves are a `502` that the model is not served, never `invalid_credential`. A refused key is a `502` once
+in shared mode. A spent budget or credit (402) is `429 token_limit_exceeded` with `Retry-After` (5 minutes; set
+`budgetRetrySeconds` in the provider settings), and a rate limit keeps the gateway's `Retry-After`.
+
+**A Vercel key never reaches a consumer**: apps get `aip_` keys only. The older
+`WithVercelAIGateway(key, m => m.Model(...))` overload stays: a chat-only OpenAI-compatible upstream with no
+provider behind it.
+
 ## Sign-in at an Entra tenant: `WithSignIn`
 
 `WithUser` gives the platform a built-in sign-in page (`/idp`) where picking a name is the

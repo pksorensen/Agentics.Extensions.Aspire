@@ -96,6 +96,13 @@ public sealed record AIUpstreamNativeKeys(
 {
     /// <summary>The secret parameter named by <see cref="AdminKeyParameter"/>. Not serialised.</summary>
     [JsonIgnore] public ParameterResource? AdminKey { get; init; }
+
+    /// <summary>The names of further secret parameters, each an upstream key of the same account, that the provider
+    /// spreads requests over besides the upstream's own key (a key pool the operator keeps). Null: none.</summary>
+    public IReadOnlyList<string>? PoolKeyParameters { get; init; }
+
+    /// <summary>The secret parameters named by <see cref="PoolKeyParameters"/>, in order. Not serialised.</summary>
+    [JsonIgnore] public IReadOnlyList<ParameterResource>? PoolKeys { get; init; }
 }
 
 /// <summary>
