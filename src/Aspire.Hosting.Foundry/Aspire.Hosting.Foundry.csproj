@@ -16,5 +16,8 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Foundry.Emulator.Tests" />
+    <!-- The Hetzner emulator plays the same scenarios through this engine (FoundryPlayback, the request
+         readers, TokenMeter) instead of keeping a copy of it. -->
+    <InternalsVisibleTo Include="Agentics.Extensions.Aspire.Hetzner" />
   </ItemGroup>
 </Project>

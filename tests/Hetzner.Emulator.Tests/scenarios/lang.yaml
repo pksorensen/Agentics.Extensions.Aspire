@@ -1,0 +1,7 @@
+name: lang
+description: A long answer that runs into max_tokens.
+trigger:
+  promptRegex: '(?i)^lang tekst'
+onExhausted: last
+steps:
+  - text: "Tangkraft laver vindmøllevinger. Denne tekst er lang nok til at blive skåret af, når max_tokens er lille, og den fortsætter et stykke tid endnu, så der er noget at skære i."

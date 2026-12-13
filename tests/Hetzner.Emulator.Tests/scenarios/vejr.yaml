@@ -1,0 +1,12 @@
+name: vejr
+description: Thinks, calls a weather tool, then answers with the tool's result.
+trigger:
+  promptRegex: '(?i)hvordan er vejret'
+steps:
+  - reasoning: "Brugeren spørger om vejret i Aarhus. Jeg slår det op."
+    text: "Jeg slår vejret op."
+    calls:
+      - function: get_weather
+        arguments: { city: "Aarhus" }
+  - reasoning: "Værktøjet svarede 12 grader."
+    text: "Det er 12 grader og overskyet i Aarhus."

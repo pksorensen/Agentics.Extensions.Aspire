@@ -1,0 +1,7 @@
+name: fejl
+description: A scripted upstream failure, then an answer.
+trigger:
+  promptRegex: '(?i)^fejl'
+steps:
+  - error: { status: 503, code: "unavailable", message: "upstream busy" }
+  - text: "Nu virker det."
