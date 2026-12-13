@@ -315,7 +315,7 @@ public static class AIGatewayOpenAIExtensions
             if (keys.RotateEvery is { } rotate) settings["rotateMinutes"] = Whole((long)rotate.TotalMinutes);
         }
         if (keys.SpendLimitUsd is { } limit) settings["spendLimitUsd"] = Money(limit);
-        if (keys.UsdPerMillionTokens is { } price) settings["usdPerMillionTokens"] = price.ToString("0.######", CultureInfo.InvariantCulture);
+        if (keys.UsdPerMillionTokens is { } price) settings["usdPerMillionTokens"] = price.ToString("0.############################", CultureInfo.InvariantCulture);   // every digit: a tiny price must not print as 0
         if (!string.IsNullOrWhiteSpace(options.ProjectId)) settings["projectId"] = options.ProjectId.Trim();
         if (!string.IsNullOrWhiteSpace(options.ProjectName)) settings["projectName"] = options.ProjectName.Trim();
         if (!string.IsNullOrWhiteSpace(options.Instance)) settings["instance"] = options.Instance.Trim();

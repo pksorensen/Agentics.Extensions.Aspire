@@ -118,6 +118,16 @@ public sealed class OpenAIHostingTests
         Assert.Equal(("registration", "2.25", "10.00", "proj_tangkraft0000001"),
             (s["upstreamKeys"]!.GetValue<string>(), s["usdPerMillionTokens"]!.GetValue<string>(), s["spendLimitUsd"]!.GetValue<string>(), s["projectId"]!.GetValue<string>()));
 
+        // A price below a millionth of a dollar is still positive in the settings the emulator reads (it refuses 0).
+        var (tiny, _, tinyAdmin, _) = Sample();
+        tiny.WithOpenAI(null, (OpenAIOptions o) =>
+        {
+            o.AdminKey = tinyAdmin;
+            o.UpstreamKeys = OpenAIUpstreamKeys.PerRegistration(usdPerMillionTokens: 0.0000001m);
+            o.Models(Models);
+        });
+        Assert.Equal("0.0000001", Upstream((await ConfigAsync(tiny)).Config)["native"]!["settings"]!["usdPerMillionTokens"]!.GetValue<string>());
+
         var (other, _, otherAdmin, _) = Sample();
         other.WithOpenAI(null, o => o.WithAdminKey(otherAdmin).ProjectPerRegistration().Models(Models));
         var p = Upstream((await ConfigAsync(other)).Config)["native"]!["settings"]!;
