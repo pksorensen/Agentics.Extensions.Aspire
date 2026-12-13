@@ -46,7 +46,7 @@ namespace AIPlatform.Emulator.Native;
 /// <b>Wire facts</b> (measured 2026-12-13): the Messages API reads <c>Authorization: Bearer</c> only, never
 /// <c>x-api-key</c>; an unknown model answers 401 (the platform's model gate answers <c>403 model_not_allowed</c>
 /// before the upstream is asked, and a 401 that still arrives is a 502, never <c>invalid_credential</c>); a used-up
-/// cost cap answers 429 "token limit exceeded" (→ <c>429 token_limit_exceeded</c>, <c>tokensPerMonth</c>), a rate
+/// cost cap is expected to answer 429 "token limit exceeded" (wording not yet captured live) (→ <c>429 token_limit_exceeded</c>, <c>tokensPerMonth</c>), a rate
 /// limit 429 (→ a native 429). Usage per token is month-to-date per model (<c>GET /inference_tokens/{id}/models</c>):
 /// it is read for reconciliation reports only; in the full data plane the platform's own metering is authoritative.
 /// </para>
@@ -505,7 +505,9 @@ public sealed class HetznerProvider : INativeKeyProvider, INativeKeyAdmin
     {
         if (status != 429) return null;
         var text = body.ToLowerInvariant();
-        // A used-up cost cap reads "token limit exceeded" (measured); a rate limit is anything else.
+        // A used-up cost cap is taken to read "token limit exceeded" or to name the cost cap. NOT yet captured live (a
+        // cap of 1.00 EUR was never spent in a test); if Hetzner words it otherwise it lands as a rate limit, which
+        // still answers 429 and skips the token for its Retry-After. A rate limit is anything else.
         if (text.Contains("token limit") || text.Contains("cost cap") || text.Contains("cost_cap"))
             return new UpstreamRefusal(UpstreamRefusalKind.CostCap);
         return new UpstreamRefusal(UpstreamRefusalKind.RateLimit);

@@ -20,6 +20,7 @@ namespace AIPlatform.Emulator.Tests;
 /// <c>FakeHetznerApp</c> in-process. The fake is hostile: it puts the key's prefix in a header of every answer and
 /// the key itself in every error body, so the leak checks below would catch a platform that relays them.
 /// </summary>
+[Collection(nameof(HetznerCollection))]
 public sealed class HetznerProviderTests : IAsyncLifetime
 {
     private const string Shared = "hit_shared000operator0token0not0real000000000000000";
@@ -31,6 +32,8 @@ public sealed class HetznerProviderTests : IAsyncLifetime
     private readonly List<(string What, string Text)> _seen = [];
     private FakeHetznerToken _operatorToken = null!;
     private FakeHetznerToken _foreign = null!;
+    private readonly TimeSpan _backoff = NativeKeys.UnavailableBackoff;
+    private readonly List<string> _logs = [];
 
     private static string Seed(string mode, string settings = "", string tiers = "") => $$"""
         {
@@ -78,6 +81,7 @@ public sealed class HetznerProviderTests : IAsyncLifetime
 
     public async ValueTask DisposeAsync()
     {
+        NativeKeys.UnavailableBackoff = _backoff;
         foreach (var p in _platforms) p.Dispose();
         if (_hetzner is not null) await _hetzner.DisposeAsync();
     }
@@ -105,11 +109,34 @@ public sealed class HetznerProviderTests : IAsyncLifetime
             if (sharedKey is not null) b.UseSetting("HETZNER_KEY", sharedKey);
             b.UseSetting("HETZNER_API_TOKEN", FakeHetznerState.AdminToken);
             b.ConfigureTestServices(s => s.AddHttpClient("upstream").ConfigurePrimaryHttpMessageHandler(() => _hetzner!.GetTestServer().CreateHandler()));
-            b.ConfigureLogging(l => { l.ClearProviders(); if (Environment.GetEnvironmentVariable("AIP_TEST_LOG") is not null) l.AddConsole(); });
+            b.ConfigureLogging(l =>
+            {
+                // Every line any part of the platform logs, the HTTP clients included, for the leak scan.
+                l.ClearProviders();
+                l.SetMinimumLevel(LogLevel.Trace);
+                l.AddProvider(new LogCapture(_logs));
+                if (Environment.GetEnvironmentVariable("AIP_TEST_LOG") is not null) l.AddConsole();
+            });
         });
         _platforms.Add(factory);
         var client = factory.CreateDefaultClient(new Recorder(_seen));
         return (factory, client);
+    }
+
+    private sealed class LogCapture(List<string> lines) : ILoggerProvider
+    {
+        public ILogger CreateLogger(string category) => new Logger(lines, category);
+        public void Dispose() { }
+        private sealed class Logger(List<string> lines, string category) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+            public bool IsEnabled(LogLevel level) => true;
+            public void Log<TState>(LogLevel level, EventId id, TState state, Exception? e, Func<TState, Exception?, string> format)
+            {
+                var structured = state is IEnumerable<KeyValuePair<string, object?>> pairs ? string.Join(" ", pairs.Select(p => $"{p.Key}={p.Value}")) : "";
+                lock (lines) lines.Add($"{category}: {format(state, e)} {structured} {e}");
+            }
+        }
     }
 
     private static readonly object AllRoles = new
@@ -153,6 +180,13 @@ public sealed class HetznerProviderTests : IAsyncLifetime
             foreach (var secret in secrets)
                 Assert.False(text.Contains(secret, StringComparison.Ordinal), $"{what} carries a Hetzner key or key prefix.");
         Assert.DoesNotContain(_seen, s => s.Text.Contains("hit_", StringComparison.Ordinal));
+        // Logs too (the hard rule names them): ids and names only, never a key or its prefix.
+        List<string> logs;
+        lock (_logs) logs = [.. _logs];
+        Assert.Contains(logs, l => l.Contains("System.Net.Http.HttpClient.upstream", StringComparison.Ordinal));
+        foreach (var line in logs)
+            foreach (var secret in secrets)
+                Assert.False(line.Contains(secret, StringComparison.Ordinal), $"A log line carries a Hetzner key or key prefix: {line[..Math.Min(80, line.Length)]}");
     }
 
     private readonly List<string> _retiredKeys = [];
@@ -195,6 +229,18 @@ public sealed class HetznerProviderTests : IAsyncLifetime
 
         Assert.Empty(_hz.AdminCalls);   // no API token needed, nothing minted
         AssertNoKeyLeaked();
+    }
+
+    [Fact]
+    public async Task An_embeddings_call_is_metered()
+    {
+        var (_, c) = Platform(Seed("shared"));
+        var (token, key, _) = await RegisterAllAsync(c);
+        var embeddings = await Post(c, key, "/openai/v1/embeddings", new { model = "embed-eu", input = "one two three four" });
+        Assert.Equal(HttpStatusCode.OK, embeddings.Status);
+        var usage = await SendAsync(c, HttpMethod.Get, "/api/v1/usage?project=hz", token);
+        Assert.Equal(HttpStatusCode.OK, usage.Status);
+        Assert.True(usage.Body!["rows"]!.AsArray().Sum(r => r!["inputTokens"]?.GetValue<long>() ?? 0) > 0, usage.Body.ToJsonString());
     }
 
     [Fact]
@@ -640,3 +686,6 @@ public sealed class HetznerProviderTests : IAsyncLifetime
         Assert.Contains("needs a Hetzner API token", e.ToString());
     }
 }
+
+[CollectionDefinition(nameof(HetznerCollection), DisableParallelization = true)]
+public sealed class HetznerCollection;
