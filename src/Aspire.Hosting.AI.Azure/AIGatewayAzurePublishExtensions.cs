@@ -132,6 +132,8 @@ public static class AIGatewayAzurePublishExtensions
 
         var emulator = gateway.Resource.Options
             ?? throw new InvalidOperationException($"Call RunAsEmulator on '{gateway.Resource.Name}' before PublishAsAzureApiManagement: the published platform is the same emulator.");
+        if (gateway.Resource.SignIn is not null)
+            throw new InvalidOperationException("PublishAsAzureApiManagement does not deploy brokered sign-in (WithSignIn): its tenant emulator runs locally only. Remove WithSignIn for publish.");
         var options = new AIAzurePublishOptions();
         configure(options);
         if (string.IsNullOrWhiteSpace(options.PublisherEmail))
@@ -268,7 +270,7 @@ public static class AIGatewayAzurePublishExtensions
 
     /// <summary>The emulator config, with the service's address and coordinates as deployment outputs. The demo
     /// sign-in stays on (the conformance probe signs in with it) but only for the configured users, by default the
-    /// two fictional test users; no client other than the CLI is registered.</summary>
+    /// one non-admin fictional test user; no client other than the CLI is registered.</summary>
     internal static ReferenceExpression ConfigExpression(AIGatewayResource gateway, AIGatewayEmulatorOptions emulator,
         AIModelCatalogBuilder catalog, AzureApiManagementResource apim)
     {
@@ -288,7 +290,10 @@ public static class AIGatewayAzurePublishExtensions
             SelfServiceProjects = emulator.SelfServiceProjects,
             DefaultTier = emulator.DefaultTier,
             DemoApproval = emulator.DemoApproval,
-            Users = gateway.Users.Count > 0 ? gateway.Users.ToList() : AIGatewayHostingExtensions.DefaultUsers,
+            // Users the AppHost declared (WithUser), else only the non-admin test user of the examples: the demo
+            // device page lets anyone holding the URL act as a listed user, so a public deployment lists no admin
+            // unless asked to.
+            Users = gateway.Users.Count > 0 ? gateway.Users.ToList() : AIGatewayHostingExtensions.DefaultUsers.Where(u => !u.Admin).ToList(),
             Clients = [new AIPlatformClient("aip-cli", ["device_code", "refresh_token"])],
             Tiers = new Dictionary<string, AIPlatformTier>(gateway.Tiers),
             Upstreams =
@@ -456,44 +461,55 @@ public static class AIGatewayAzurePublishExtensions
                     InferenceApiName, url);
                 return;
             }
-            var token = await provider.TokenCredential.GetTokenAsync(new TokenRequestContext(["https://management.azure.com/.default"]), ct).ConfigureAwait(false);
-            using var http = new HttpClient();
-            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token.Token);
+            try
+            {
+                var token = await provider.TokenCredential.GetTokenAsync(new TokenRequestContext(["https://management.azure.com/.default"]), ct).ConfigureAwait(false);
+                using var http = new HttpClient();
+                http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token.Token);
 
-            async Task<JsonObject?> ReadNames()
-            {
-                using var response = await http.GetAsync(url, ct).ConfigureAwait(false);
-                var text = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                if (!response.IsSuccessStatusCode) throw new InvalidOperationException($"GET {InferenceApiName} answered {(int)response.StatusCode}: {text}");
-                return JsonNode.Parse(text)?["properties"]?["subscriptionKeyParameterNames"] as JsonObject;
-            }
+                async Task<JsonObject?> ReadNames()
+                {
+                    using var response = await http.GetAsync(url, ct).ConfigureAwait(false);
+                    var text = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                    if (!response.IsSuccessStatusCode) throw new InvalidOperationException($"GET {InferenceApiName} answered {(int)response.StatusCode}: {text}");
+                    return JsonNode.Parse(text)?["properties"]?["subscriptionKeyParameterNames"] as JsonObject;
+                }
 
-            var names = await ReadNames().ConfigureAwait(false);
-            if ((string?)names?["bearer"] == "enabled")
-            {
-                log.LogInformation("Bearer subscription keys are enabled on {Api}.", InferenceApiName);
-                return;
+                var names = await ReadNames().ConfigureAwait(false);
+                if ((string?)names?["bearer"] == "enabled")
+                {
+                    log.LogInformation("Bearer subscription keys are enabled on {Api}.", InferenceApiName);
+                    return;
+                }
+                var patched = new JsonObject
+                {
+                    ["header"] = (string?)names?["header"] ?? "Ocp-Apim-Subscription-Key",
+                    ["query"] = (string?)names?["query"] ?? "subscription-key",
+                    ["bearer"] = "enabled",
+                };
+                using var request = new HttpRequestMessage(HttpMethod.Patch, url)
+                {
+                    Content = new StringContent(new JsonObject { ["properties"] = new JsonObject { ["subscriptionKeyParameterNames"] = patched } }.ToJsonString(),
+                        Encoding.UTF8, "application/json"),
+                };
+                request.Headers.TryAddWithoutValidation("If-Match", "*");
+                using (var response = await http.SendAsync(request, ct).ConfigureAwait(false))
+                {
+                    if (!response.IsSuccessStatusCode)
+                        throw new InvalidOperationException($"PATCH {InferenceApiName} answered {(int)response.StatusCode}: {await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false)}");
+                }
+                names = await ReadNames().ConfigureAwait(false);
+                if ((string?)names?["bearer"] == "enabled") log.LogInformation("Enabled bearer subscription keys on {Api}.", InferenceApiName);
+                else log.LogWarning("Set bearer subscription keys on {Api}, but it reads back as '{Value}'. OpenAI SDK clients will get 401.", InferenceApiName, (string?)names?["bearer"]);
             }
-            var patched = new JsonObject
+            catch (Exception e) when (e is not OperationCanceledException)
             {
-                ["header"] = (string?)names?["header"] ?? "Ocp-Apim-Subscription-Key",
-                ["query"] = (string?)names?["query"] ?? "subscription-key",
-                ["bearer"] = "enabled",
-            };
-            using var request = new HttpRequestMessage(HttpMethod.Patch, url)
-            {
-                Content = new StringContent(new JsonObject { ["properties"] = new JsonObject { ["subscriptionKeyParameterNames"] = patched } }.ToJsonString(),
-                    Encoding.UTF8, "application/json"),
-            };
-            request.Headers.TryAddWithoutValidation("If-Match", "*");
-            using (var response = await http.SendAsync(request, ct).ConfigureAwait(false))
-            {
-                if (!response.IsSuccessStatusCode)
-                    throw new InvalidOperationException($"PATCH {InferenceApiName} answered {(int)response.StatusCode}: {await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false)}");
+                // Everything else is deployed by now; a missing bearer setting costs OpenAI SDK clients a 401, not
+                // the deployment. Say how to set it by hand.
+                log.LogWarning(e, "Could not set bearer subscription keys on {Api}. OpenAI SDK clients will get 401 until it is set: " +
+                    "az rest -m patch -u '{Url}' --headers If-Match='*' -b '{{\"properties\":{{\"subscriptionKeyParameterNames\":{{\"header\":\"Ocp-Apim-Subscription-Key\",\"query\":\"subscription-key\",\"bearer\":\"enabled\"}}}}}}'",
+                    InferenceApiName, url);
             }
-            names = await ReadNames().ConfigureAwait(false);
-            if ((string?)names?["bearer"] == "enabled") log.LogInformation("Enabled bearer subscription keys on {Api}.", InferenceApiName);
-            else log.LogWarning("Set bearer subscription keys on {Api}, but it reads back as '{Value}'. OpenAI SDK clients will get 401.", InferenceApiName, (string?)names?["bearer"]);
         }, dependsOn: $"provision-{apim.Name}", requiredBy: WellKnownPipelineSteps.Deploy);
     }
 

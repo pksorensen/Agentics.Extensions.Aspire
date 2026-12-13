@@ -71,6 +71,8 @@ public class PublishAsAzureApiManagementTests
         Assert.Equal("azure-apim", upstream.GetProperty("native").GetProperty("kind").GetString());
         Assert.Equal("managed-identity", upstream.GetProperty("native").GetProperty("settings").GetProperty("auth").GetString());
         Assert.True(document.RootElement.GetProperty("tiers").EnumerateObject().Any());
+        var user = Assert.Single(document.RootElement.GetProperty("users").EnumerateArray());
+        Assert.False(user.GetProperty("admin").GetBoolean());
         // Gateway URL twice (publicUrl, the upstream baseUrl), service name, subscription, resource group.
         Assert.Equal(5, expression.ValueProviders.Count);
     }
