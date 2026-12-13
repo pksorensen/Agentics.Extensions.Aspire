@@ -258,17 +258,26 @@ public static class AIGatewayHostingExtensions
         string name, string baseUrl, IResourceBuilder<ParameterResource> apiKey, Action<AIModelCatalogBuilder> models,
         string? anthropicBaseUrl, string[] defaultProtocols)
     {
+        ArgumentNullException.ThrowIfNull(apiKey);
+        return AddOpenAICompatible(gateway, name, baseUrl, apiKey, models, anthropicBaseUrl, defaultProtocols);
+    }
+
+    /// <summary>An <c>openai-compatible</c> upstream whose shared key may be absent: for a provider that mints every
+    /// key it presents (e.g. OpenAI with pool or per-registration keys), so no operator key has to exist.</summary>
+    internal static IResourceBuilder<AIGatewayResource> AddOpenAICompatible(IResourceBuilder<AIGatewayResource> gateway,
+        string name, string baseUrl, IResourceBuilder<ParameterResource>? apiKey, Action<AIModelCatalogBuilder> models,
+        string? anthropicBaseUrl, string[] defaultProtocols)
+    {
         ArgumentNullException.ThrowIfNull(gateway);
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        ArgumentNullException.ThrowIfNull(apiKey);
         if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http"))
             throw new ArgumentException($"'{baseUrl}' is not an absolute http(s) URL.", nameof(baseUrl));
         if (anthropicBaseUrl is not null && !Uri.TryCreate(anthropicBaseUrl, UriKind.Absolute, out _))
             throw new ArgumentException($"'{anthropicBaseUrl}' is not an absolute URL.", nameof(anthropicBaseUrl));
-        if (!apiKey.Resource.Secret)
+        if (apiKey is { Resource.Secret: false })
             throw new DistributedApplicationException($"The key for upstream '{name}' must be a secret parameter: AddParameter(\"{apiKey.Resource.Name}\", secret: true).");
         AddCatalog(gateway, new AIUpstreamDefinition(name, AIUpstreamKinds.OpenAICompatible, baseUrl.TrimEnd('/'),
-            anthropicBaseUrl?.TrimEnd('/'), apiKey.Resource.Name) { ApiKey = apiKey.Resource }, defaultProtocols, models);
+            anthropicBaseUrl?.TrimEnd('/'), apiKey?.Resource.Name) { ApiKey = apiKey?.Resource }, defaultProtocols, models);
         return gateway;
     }
 
@@ -557,9 +566,11 @@ public static class AIGatewayHostingExtensions
                     return new AIPlatformUpstream(u.Id, u.Kind, "", "", "", Reply: u.Reply);
                 case AIUpstreamKinds.OpenAICompatible:
                     // The key travels in its own variable, bound to the secret parameter, never in the JSON (spec §9.2).
-                    var variable = UpstreamKeyVariable(i);
-                    ctx.EnvironmentVariables[variable] = u.ApiKey
-                        ?? throw new DistributedApplicationException($"Upstream '{u.Id}' names key parameter '{u.ApiKeyParameter}' but carries none.");
+                    // No key at all only for an upstream whose provider mints every key it presents (see AddOpenAICompatible).
+                    string? variable = null;
+                    if (u.ApiKey is not null) ctx.EnvironmentVariables[variable = UpstreamKeyVariable(i)] = u.ApiKey;
+                    else if (u.ApiKeyParameter is not null || u.Native is null)
+                        throw new DistributedApplicationException($"Upstream '{u.Id}' names key parameter '{u.ApiKeyParameter}' but carries none.");
                     // The same for the admin key of the upstream's own key API. Which provider `Native.Kind`
                     // names is the emulator's to know: nothing here changes when a provider is added.
                     var adminVariable = u.Native?.AdminKey is { } adminKey ? UpstreamAdminKeyVariable(i) : null;

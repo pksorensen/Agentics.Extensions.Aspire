@@ -23,7 +23,9 @@ public sealed class AIOpenAIProjectsOptions
 }
 
 /// <summary>
-/// OpenAI with keys of its own (mode B): the platform keeps one OpenAI project per registration and one service
+/// OpenAI with keys of its own (mode B), one project per registration: the <c>project</c> setting of OpenAI's
+/// upstream-key toggle. New AppHosts use <c>WithOpenAI(apiKey, o =&gt; o.UpstreamKeys = OpenAIUpstreamKeys.ProjectPerRegistration())</c>,
+/// which offers the other modes too (<see cref="OpenAIUpstreamKeys"/>). the platform keeps one OpenAI project per registration and one service
 /// account with one key per credential, through OpenAI's organisation Admin API.
 /// <code>
 /// ai.WithOpenAI(openAiKey, m => m.Model("chat-global", "gpt-5-mini", "gpt-5-mini", ["global"]))
@@ -50,10 +52,15 @@ public static class AIGatewayOpenAIProjectsExtensions
         configure?.Invoke(options);
         if (options.UsageIntervalSeconds is < 0)
             throw new ArgumentOutOfRangeException(nameof(configure), "UsageIntervalSeconds cannot be negative.");
-        var settings = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (!string.IsNullOrWhiteSpace(options.ProjectPrefix)) settings["projectPrefix"] = options.ProjectPrefix.Trim();
+        // The project-per-registration mode of the OpenAI provider (see WithOpenAI(apiKey, o => …) for the others).
+        // The prefix stays "aip" by default, so a platform that ran before the toggle existed keeps its projects.
+        var settings = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["upstreamKeys"] = "project",
+            ["projectPrefix"] = string.IsNullOrWhiteSpace(options.ProjectPrefix) ? "aip" : options.ProjectPrefix.Trim(),
+        };
         if (!string.IsNullOrWhiteSpace(options.Residency)) settings["residency"] = options.Residency.Trim();
         if (options.UsageIntervalSeconds is { } seconds) settings["usageIntervalSeconds"] = seconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        return gateway.WithNativeKeys(upstream, Kind, adminKey, options.AdminUrl, AINativeKeys.Mirrored, settings.Count == 0 ? null : settings);
+        return gateway.WithNativeKeys(upstream, Kind, adminKey, options.AdminUrl, AINativeKeys.Mirrored, settings);
     }
 }
