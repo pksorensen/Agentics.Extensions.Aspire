@@ -153,6 +153,12 @@ public sealed class AnthropicOptions
     [AspireExportIgnore(Reason = "Set with withInstance(...).")]
     public string? Instance { get; set; }
 
+    /// <summary>The start of each user profile's <c>external_user_details.reference_id</c> (the rest is an opaque
+    /// hash of the registration). Default <c>aipreg_</c>. Letters, digits, <c>-</c> and <c>_</c>, at most 32: set it
+    /// when an organisation's own naming rule says what a profile made by a twin or a test must be called.</summary>
+    [AspireExportIgnore(Reason = "Set with withReferencePrefix(...).")]
+    public string? ReferencePrefix { get; set; }
+
     /// <summary>The API's origin, when not <c>https://api.anthropic.com</c>.</summary>
     [AspireExportIgnore(Reason = "C# only: for a private endpoint or a stand-in.")]
     public string? Origin { get; set; }
@@ -192,6 +198,8 @@ public sealed class AnthropicOptions
     public AnthropicOptions AllowBeta(string beta) { ArgumentException.ThrowIfNullOrWhiteSpace(beta); AllowedBetas.Add(beta.Trim()); return this; }
     /// <summary>See <see cref="Instance"/>.</summary>
     public AnthropicOptions WithInstance(string instance) { Instance = instance; return this; }
+    /// <summary>See <see cref="ReferencePrefix"/>.</summary>
+    public AnthropicOptions WithReferencePrefix(string prefix) { ReferencePrefix = prefix; return this; }
 }
 
 /// <summary>
@@ -261,6 +269,9 @@ public static class AIGatewayAnthropicExtensions
         foreach (var beta in options.AllowedBetas)
             if (beta.Contains(',') || beta.Any(char.IsWhiteSpace))
                 throw new DistributedApplicationException($"Upstream '{name}': beta '{beta}' must be one value, without ',' or spaces.");
+        if (options.ReferencePrefix is { } prefix
+            && (prefix.Length is 0 or > 32 || !prefix.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')))
+            throw new DistributedApplicationException($"Upstream '{name}': ReferencePrefix '{prefix}' must be 1-32 letters, digits, '-' or '_'.");
         var duplicate = options.ModelBuilder.Models.GroupBy(m => m.PlatformModel).FirstOrDefault(g => g.Count() > 1);
         if (duplicate is not null) throw new DistributedApplicationException($"Upstream '{name}': platform model '{duplicate.Key}' is declared twice.");
 
@@ -291,6 +302,7 @@ public static class AIGatewayAnthropicExtensions
         if (options.Reconcile is { } reconcile)
             settings["reconcileSeconds"] = ((long)Math.Max(0, reconcile.TotalSeconds)).ToString(CultureInfo.InvariantCulture);
         if (!string.IsNullOrWhiteSpace(options.Instance)) settings["instance"] = options.Instance.Trim();
+        if (options.ReferencePrefix is { } referencePrefix) settings["referencePrefix"] = referencePrefix;
 
         gateway.WithNativeKeys(name, ProviderKind, options.AdminKey, options.AdminUrl ?? origin + "/v1/organizations", AINativeKeys.Mirrored, settings);
         if (keys.Mode == AnthropicKeyMode.Pool) gateway.WithNativePoolKeys(name, [.. keys.Keys]);

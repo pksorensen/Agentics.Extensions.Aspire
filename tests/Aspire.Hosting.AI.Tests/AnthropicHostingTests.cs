@@ -120,10 +120,11 @@ public sealed class AnthropicHostingTests
     {
         var (ai, k) = Sample();
         ai.WithAnthropic(k.Key, a => a.WithAdminKey(k.Admin).AddPoolKey(k.Second).AddPoolKey(k.Third).RequireAttributionForEveryRequest()
-            .AllowBeta("one").WithInstance("aip-twin").Models(m => m.Add("chat-fast", "claude-haiku-5-5")));
+            .AllowBeta("one").WithInstance("aip-twin").WithReferencePrefix("aipp-test-").Models(m => m.Add("chat-fast", "claude-haiku-5-5")));
         var anthropic = Upstream((await ConfigAsync(ai)).Config);
-        Assert.Equal(("pool", "required", "one", "aip-twin"),
-            (Setting(anthropic, "upstreamKeys"), Setting(anthropic, "attribution"), Setting(anthropic, "betas"), Setting(anthropic, "instance")));
+        Assert.Equal(("pool", "required", "one", "aip-twin", "aipp-test-"),
+            (Setting(anthropic, "upstreamKeys"), Setting(anthropic, "attribution"), Setting(anthropic, "betas"), Setting(anthropic, "instance"),
+             Setting(anthropic, "referencePrefix")));
         Assert.Equal(2, anthropic["native"]!["poolKeyVariables"]!.AsArray().Count);
     }
 
@@ -138,6 +139,8 @@ public sealed class AnthropicHostingTests
         }
 
         Fails("offers no models", _ => { });
+        Fails("ReferencePrefix 'a b'", a => { a.ReferencePrefix = "a b"; a.Models(m => m.Add("chat-fast", "claude-haiku-5-5")); });
+        Fails("ReferencePrefix ''", a => { a.ReferencePrefix = ""; a.Models(m => m.Add("chat-fast", "claude-haiku-5-5")); });
         Fails("secret parameter", a => a.Models(m => m.Add("x", "claude-haiku-5-5")), plainKey: true);
         var (_, keys) = Sample();
         Fails("secret parameter", a => { a.AdminKey = keys.Plain; a.Models(m => m.Add("x", "claude-haiku-5-5")); });
