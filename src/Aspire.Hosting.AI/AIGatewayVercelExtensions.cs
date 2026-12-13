@@ -138,6 +138,16 @@ public sealed class VercelOptions
     [AspireExportIgnore(Reason = "Set with withSpendReport().")]
     public bool SpendReport { get; set; }
 
+    /// <summary>How long, in seconds, the platform waits after the gateway answers 402 (no credit left, or a key's
+    /// budget spent) before it tries again: the <c>Retry-After</c> of its 503, and how long a pool skips that key.
+    /// Default 300.</summary>
+    [AspireExportIgnore(Reason = "Set with budgetRetry(...).")]
+    public int? BudgetRetrySeconds { get; set; }
+
+    /// <summary>How long, in seconds, a pool skips a key the gateway refused (401). Default 600.</summary>
+    [AspireExportIgnore(Reason = "Set with keyRejectedRetry(...).")]
+    public int? KeyRejectedSeconds { get; set; }
+
     /// <summary>The gateway's root (the part before <c>/v1</c>), when not <c>https://ai-gateway.vercel.sh</c>.</summary>
     [AspireExportIgnore(Reason = "C# only: for pointing a twin at a fake gateway.")]
     public string? BaseUrl { get; set; }
@@ -170,6 +180,10 @@ public sealed class VercelOptions
     public VercelOptions RequireZeroDataRetention() { ZeroDataRetention = true; return this; }
     /// <summary>See <see cref="SpendReport"/>.</summary>
     public VercelOptions WithSpendReport() { SpendReport = true; return this; }
+    /// <summary>See <see cref="BudgetRetrySeconds"/>.</summary>
+    public VercelOptions BudgetRetry(int seconds) { BudgetRetrySeconds = seconds; return this; }
+    /// <summary>See <see cref="KeyRejectedSeconds"/>.</summary>
+    public VercelOptions KeyRejectedRetry(int seconds) { KeyRejectedSeconds = seconds; return this; }
 }
 
 /// <summary>
@@ -187,8 +201,10 @@ public sealed class VercelOptions
 /// </code>
 /// <para>The data plane is always full: the gateway takes routing instructions from the request body
 /// (<c>providerOptions.gateway</c>: fallback models, provider order, request-scoped keys), and only a platform that
-/// reads the body can remove a caller's. Answers lose the gateway's routing metadata and anything shaped like a
-/// <c>vck_</c> key; usage, cost included, is relayed as the gateway reports it.</para>
+/// reads the body can remove a caller's. Only <c>anthropic-version</c>, <c>anthropic-beta</c> and <c>accept</c> of
+/// the caller's headers go to the gateway (it takes the model from an <c>ai-model-id</c> header). Answers lose the
+/// gateway's routing metadata, its response headers, its billing members of <c>usage</c> (cost, gateway cost, BYOK
+/// flag), its generation ids and anything shaped like a <c>vck_</c> key; token counts are relayed.</para>
 /// <para>The Vercel keys are the platform's and are never returned to a consumer. Handing upstream keys out is an
 /// open question for spec Draft 3 and is not implemented.</para>
 /// </summary>
@@ -241,6 +257,8 @@ public static class AIGatewayVercelExtensions
         var region = options.InferenceRegion?.Trim().ToLowerInvariant();
         if (region is not null && !Regions.Contains(region))
             throw new DistributedApplicationException($"Upstream '{name}' pins inference region '{options.InferenceRegion}'. Vercel AI Gateway takes {string.Join(", ", Regions)}.");
+        if (options.BudgetRetrySeconds is < 1 || options.KeyRejectedSeconds is < 1)
+            throw new DistributedApplicationException($"Upstream '{name}': BudgetRetrySeconds and KeyRejectedSeconds are whole seconds, at least 1.");
         var root = (options.BaseUrl ?? GatewayUrl).TrimEnd('/');
         if (!Uri.TryCreate(root, UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http"))
             throw new DistributedApplicationException($"'{options.BaseUrl}' is not an absolute http(s) URL.");
@@ -270,6 +288,8 @@ public static class AIGatewayVercelExtensions
             ["spendReport"] = Flag(options.SpendReport),
         };
         if (region is not null) settings["inferenceRegion"] = region;
+        if (options.BudgetRetrySeconds is { } budget) settings["budgetRetrySeconds"] = budget.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (options.KeyRejectedSeconds is { } rejected) settings["keyRejectedSeconds"] = rejected.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
         gateway.WithNativeKeys(name, Kind, adminKey: null, adminUrl: null, AINativeKeys.Mirrored, settings);
         if (keys.Mode == VercelKeyMode.Pool)

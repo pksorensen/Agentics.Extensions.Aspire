@@ -143,8 +143,11 @@ public sealed class VercelHostingTests
     {
         var (ai, key, key2, _) = Sample();
         ai.WithVercelAIGateway(key, v => v.PoolKey(key2).WithAttribution().PinRegion("us").NoPromptTraining().RequireZeroDataRetention()
-            .WithoutCatalogCheck().WarnOnUnknownModels().WithSpendReport().Models(m => m.Add("chat-us", "openai/gpt-5-mini")));
+            .WithoutCatalogCheck().WarnOnUnknownModels().WithSpendReport().BudgetRetry(900).KeyRejectedRetry(60).Models(m => m.Add("chat-us", "openai/gpt-5-mini")));
         var vercel = Upstream((await ConfigAsync(ai)).Config);
+        // The retry settings are options, not a second WithNativeKeys (which would replace the pool's keys).
+        Assert.Equal(("900", "60"), (Setting(vercel, "budgetRetrySeconds"), Setting(vercel, "keyRejectedSeconds")));
+        Assert.NotNull(ai.Resource.Catalog.Upstreams.Single(u => u.Id == "vercel").Native!.PoolKeyParameters);
         Assert.Equal(("pool", "true", "us", "false", "warn"),
             (Setting(vercel, "upstreamKeys"), Setting(vercel, "attribution"), Setting(vercel, "inferenceRegion"), Setting(vercel, "adoptCatalog"), Setting(vercel, "unknownModels")));
         Assert.Equal(["US"], ai.Resource.Catalog.Models.Single(m => m.Upstream == "vercel").Geography);
@@ -168,6 +171,8 @@ public sealed class VercelHostingTests
             ai.WithVercelAIGateway(key, v => { v.UpstreamKeys = VercelUpstreamKeys.Pool(key2, key); v.Models(m => m.Add("chat", "openai/gpt-5-mini")); })).Message);
         Assert.Contains("eu, us, au, jp", Assert.Throws<DistributedApplicationException>(() =>
             ai.WithVercelAIGateway(key, v => { v.InferenceRegion = "mars"; v.Models(m => m.Add("chat", "openai/gpt-5-mini")); })).Message);
+        Assert.Contains("at least 1", Assert.Throws<DistributedApplicationException>(() =>
+            ai.WithVercelAIGateway(key, v => v.BudgetRetry(0).Models(m => m.Add("chat", "openai/gpt-5-mini")))).Message);
         Assert.Throws<ArgumentException>(() => VercelUpstreamKeys.Pool());
         Assert.Empty(ai.Resource.Catalog.Upstreams.Where(u => u.Id == "vercel"));
     }

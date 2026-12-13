@@ -106,11 +106,18 @@ ai.WithVercelAIGateway(vercelKey, v =>
 There is no key per registration: creating AI Gateway keys takes a Vercel account access token
 (`api.vercel.com/v1/api-keys`), not an AI Gateway key, so the platform never mints Vercel keys.
 
-The data plane is always full, because the gateway takes routing instructions from the request body: a caller's
-`providerOptions.gateway` (fallback models, provider order, request-scoped keys), `user`, `ai-reporting-*` and
-`x-session-id` are removed before forwarding, so a grant names the only model a caller can reach. Answers lose the
-gateway's routing metadata (`provider_metadata`, `providerMetadata`, `generationId`), the serving provider's name in
-error messages and anything shaped like a `vck_` key; usage, cost included, is relayed as reported.
+The data plane is always full, because the gateway takes routing instructions from the request body and its
+headers: a caller's `providerOptions.gateway` (fallback models, provider order, request-scoped keys), the top-level
+`models` fallback list, `provider`, `user` and `safety_identifier` are removed, and of the caller's headers only
+`anthropic-version`, `anthropic-beta` and `accept` are forwarded (the gateway takes the model from an
+`ai-model-id` header over the body's `model`, and lists some thirty more control headers). A grant names the only
+model a caller can reach; a non-streamed answer whose routing block names another model is refused with `502`.
+Answers lose the gateway's routing metadata (`provider_metadata`, `providerMetadata`, `generationId`), the
+billing members of `usage` (`cost`, `market_cost`, `gateway_cost`, `surcharge_cost`, `reporting_tag_write_cost`,
+`is_byok`, `cost_details`; token counts stay), the gateway's `gen_…` id (replaced by a platform id of the surface's
+shape), every response header but `Content-Type`, `Retry-After` and `Cache-Control` (so no `Server: Vercel`,
+`X-Matched-Path`, `X-Generation-Id` or the gateway's CORS), the serving provider's name in error messages and
+anything shaped like a `vck_` key.
 
 `v.InferenceRegion` (`eu`, `us`, `au`, `jp`), `v.DisallowPromptTraining` and `v.ZeroDataRetention` go on every
 request, and the region is the models' published geography (unpinned: `global`). The emulator's default project
@@ -126,8 +133,10 @@ discovery (spec §14.1). Vercel's spend report is asked only with `v.SpendReport
 
 A model the account's plan does not cover (free tier: `403 no_providers_available`), an unknown id and a region no
 provider serves are a `502` that the model is not served, never `invalid_credential`. A refused key is a `502` once
-in shared mode. A spent budget or credit (402) is `429 token_limit_exceeded` with `Retry-After` (5 minutes; set
-`budgetRetrySeconds` in the provider settings), and a rate limit keeps the gateway's `Retry-After`.
+in shared mode. No credit left or a spent key budget (402) is the account's, not a registration's limit: a pool
+moves to another key, and otherwise the answer is `503` with `Retry-After` (5 minutes; `v.BudgetRetrySeconds`) and
+no `token_limit_exceeded` or `ai-platform-limit` (spec §9.7 limits are per registration). A rate limit keeps the
+gateway's `Retry-After`.
 
 **A Vercel key never reaches a consumer**: apps get `aip_` keys only. The older
 `WithVercelAIGateway(key, m => m.Model(...))` overload stays: a chat-only OpenAI-compatible upstream with no
