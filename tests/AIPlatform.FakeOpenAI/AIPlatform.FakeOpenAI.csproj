@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <!--
+    A stand-in for a model provider with an organisation Admin API: projects (create and archive, never delete),
+    a model allowlist and per-model rate limits per project, service accounts and their keys (the value is shown
+    once), usage per key in time buckets, and a data plane that accepts only a live service-account key and
+    answers in the provider's own error shapes and headers. No network, no real model, no real key.
+    Request and response shapes follow the provider's public Admin API reference; see FakeOpenAI.cs for the URLs.
+    Used in-process by the emulator's tests and as a process by the conformance probe.
+      dotnet run, with ASPNETCORE_URLS=http://localhost:7734 FAKEOPENAI_ADMIN_KEY=…
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>AIPlatform.FakeOpenAI</RootNamespace>
+  </PropertyGroup>
+</Project>

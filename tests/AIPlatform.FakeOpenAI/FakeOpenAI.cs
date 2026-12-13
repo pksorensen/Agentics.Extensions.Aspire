@@ -1,0 +1,560 @@
+using System.Collections.Concurrent;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace AIPlatform.FakeOpenAI;
+
+/// <summary>A model the organisation can reach: the dated snapshot an alias answers with, and the organisation's
+/// own limits, which a project limit cannot exceed.</summary>
+public sealed record FakeOpenAIModel(string Snapshot, long TokensPerMinute = 2_000_000, long RequestsPerMinute = 5_000, bool Embedding = false);
+
+public sealed class FakeOpenAIServiceAccount
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Role { get; set; } = "member";
+    public long CreatedAt { get; set; }
+}
+
+public sealed class FakeOpenAIKey
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Value { get; set; } = "";
+    public string ServiceAccountId { get; set; } = "";
+    public long CreatedAt { get; set; }
+    public long? ExpiresAt { get; set; }
+    public List<string>? Scopes { get; set; }
+}
+
+public sealed class FakeOpenAIProject
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public long CreatedAt { get; set; }
+    public long? ArchivedAt { get; set; }
+    /// <summary><c>allow_list</c>, <c>deny_list</c> or null (no policy: every model of the organisation).</summary>
+    public string? PermissionsMode { get; set; }
+    public List<string> PermissionModels { get; set; } = [];
+    /// <summary>model → tokens per minute, requests per minute.</summary>
+    public ConcurrentDictionary<string, long[]> RateLimits { get; } = new(StringComparer.Ordinal);
+    public ConcurrentDictionary<string, FakeOpenAIServiceAccount> ServiceAccounts { get; } = new(StringComparer.Ordinal);
+    public ConcurrentDictionary<string, FakeOpenAIKey> Keys { get; } = new(StringComparer.Ordinal);
+    internal List<(DateTimeOffset At, string Model, long Tokens)> Window { get; } = [];
+
+    public bool Allows(string model) => PermissionsMode switch
+    {
+        "allow_list" => PermissionModels.Contains(model),
+        "deny_list" => !PermissionModels.Contains(model),
+        _ => true,
+    };
+}
+
+/// <summary>One metered request, as the usage API later reports it.</summary>
+public sealed record FakeOpenAIUsage(DateTimeOffset At, string Api, string ProjectId, string KeyId, string Model, long Input, long Cached, long Output);
+
+/// <summary>What a data-plane request looked like when it arrived, for tests and the probe.</summary>
+public sealed record FakeOpenAISeen(string Path, Dictionary<string, string> Headers, byte[] Body);
+
+public sealed class FakeOpenAIState
+{
+    public string AdminKey { get; set; } = "sk-admin-fake";
+    /// <summary>A project key outside any service account (mode A). Null: only service-account keys work.</summary>
+    public string? SharedKey { get; set; }
+    public string Organization { get; set; } = "org-fake0tangkraft";
+    /// <summary>How long a request takes to show in the usage API. The real figure is not published.</summary>
+    public TimeSpan UsageLag { get; set; } = TimeSpan.Zero;
+    /// <summary>Cached input tokens reported per request (at most the request's input).</summary>
+    public long CachedTokens { get; set; }
+    public Func<DateTimeOffset> Clock { get; set; } = () => DateTimeOffset.UtcNow;
+
+    public ConcurrentDictionary<string, FakeOpenAIModel> Models { get; } = new(StringComparer.Ordinal)
+    {
+        ["gpt-5-mini"] = new("gpt-5-mini-2025-08-07"),
+        ["gpt-5.1"] = new("gpt-5.1-2025-11-13"),
+        ["text-embedding-3-small"] = new("text-embedding-3-small", Embedding: true),
+    };
+
+    public ConcurrentDictionary<string, FakeOpenAIProject> Projects { get; } = new(StringComparer.Ordinal);
+    public ConcurrentQueue<FakeOpenAIUsage> Usage { get; } = new();
+    public ConcurrentQueue<FakeOpenAISeen> Seen { get; } = new();
+    public ConcurrentQueue<string> AdminCalls { get; } = new();
+    public FakeOpenAISeen? Last => Seen.LastOrDefault();
+
+    public IEnumerable<FakeOpenAIProject> Active => Projects.Values.Where(p => p.ArchivedAt is null);
+    public IEnumerable<(FakeOpenAIProject Project, FakeOpenAIKey Key)> AllKeys => Projects.Values.SelectMany(p => p.Keys.Values.Select(k => (p, k)));
+}
+
+/// <summary>
+/// The provider's HTTP surface, in one app, as the real one sits under one <c>/v1</c> base.
+/// <para>
+/// <b>Admin API</b> (<c>Authorization: Bearer {admin key}</c>), shapes taken on 2026-12-13 from
+/// https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/projects.md
+/// and https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage.md :
+/// <c>POST|GET /v1/organization/projects</c>, <c>GET|POST /projects/{p}</c>, <c>POST /projects/{p}/archive</c>
+/// (there is no delete and no unarchive), <c>GET|POST|DELETE /projects/{p}/model_permissions</c>,
+/// <c>GET /projects/{p}/rate_limits</c>, <c>POST /projects/{p}/rate_limits/{id}</c>,
+/// <c>POST|GET /projects/{p}/service_accounts</c>, <c>GET|DELETE /projects/{p}/service_accounts/{sa}</c>,
+/// <c>POST /projects/{p}/service_accounts/{sa}/api_keys</c>, <c>GET /projects/{p}/api_keys</c>,
+/// <c>GET|DELETE /projects/{p}/api_keys/{k}</c>, <c>GET /v1/organization/usage/completions|embeddings</c>.
+/// </para>
+/// <para>
+/// What the reference does not state is this fake's own choice and is marked "not from the reference" below:
+/// the body of an admin 4xx, that a project limit above the organisation's is refused, that an empty allowlist
+/// allows nothing, that deleting a service account deletes its keys, and how soon usage shows.
+/// </para>
+/// <para>
+/// <b>Data plane</b>: <c>POST /v1/chat/completions</c>, <c>/v1/responses</c>, <c>/v1/embeddings</c>,
+/// <c>GET /v1/models</c>, by a live service-account key in <c>Authorization: Bearer</c> only. There is no
+/// <c>/v1/messages</c>. <c>GET /fake/requests/last</c> (admin key) shows the last data-plane request.
+/// </para>
+/// </summary>
+public static class FakeOpenAIApp
+{
+    private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
+
+    private static string NewId(string prefix, int length = 16) => prefix + Guid.NewGuid().ToString("n")[..length];
+
+    public static void Map(WebApplication app, FakeOpenAIState state)
+    {
+        app.MapGet("/healthz", () => Results.Json(new { status = "ok", projects = state.Projects.Count }));
+
+        async ValueTask<object?> AdminOnly(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
+        {
+            var http = context.HttpContext;
+            if (Bearer(http) != state.AdminKey) return Error(http, state, 401, "invalid_api_key", "Incorrect API key provided. An admin key is required.");
+            state.AdminCalls.Enqueue($"{http.Request.Method} {http.Request.Path}{http.Request.QueryString}");
+            return await next(context);
+        }
+
+        app.MapGet("/fake/requests/last", (HttpContext http) => state.Last is { } last
+            ? Results.Json(new { path = last.Path, headers = last.Headers, body = Encoding.UTF8.GetString(last.Body) }, Web)
+            : Error(http, state, 404, "not_found", "Nothing was received yet.")).AddEndpointFilter(AdminOnly);
+
+        var org = app.MapGroup("/v1/organization").AddEndpointFilter(AdminOnly);
+
+        // ---- projects ----
+        org.MapPost("/projects", (Delegate)(async (HttpContext http) =>
+        {
+            var body = await Body(http);
+            if ((string?)body["name"] is not { Length: > 0 } name) return Error(http, state, 400, "missing_required_parameter", "Missing required parameter: 'name'.", "name");
+            var project = new FakeOpenAIProject { Id = NewId("proj_"), Name = name, CreatedAt = state.Clock().ToUnixTimeSeconds() };
+            // A new project starts at the organisation's limits.
+            foreach (var (id, model) in state.Models) project.RateLimits[id] = [model.TokensPerMinute, model.RequestsPerMinute];
+            state.Projects[project.Id] = project;
+            return Results.Json(ProjectJson(project), Web);
+        }));
+        org.MapGet("/projects", (HttpContext http) =>
+        {
+            var archived = http.Request.Query["include_archived"].ToString() == "true";
+            return Page(http, state.Projects.Values.Where(p => archived || p.ArchivedAt is null).OrderBy(p => p.CreatedAt).ThenBy(p => p.Id, StringComparer.Ordinal).ToList(), p => p.Id, ProjectJson, 20);
+        });
+        org.MapGet("/projects/{p}", (HttpContext http, string p) => Project(http, p, false, out var project) is { } no ? no : Results.Json(ProjectJson(project!), Web));
+        org.MapPost("/projects/{p}", (Delegate)(async (HttpContext http, string p) =>
+        {
+            if (Project(http, p, true, out var project) is { } no) return no;
+            var body = await Body(http);
+            if ((string?)body["name"] is { Length: > 0 } name) project!.Name = name;
+            return Results.Json(ProjectJson(project!), Web);
+        }));
+        org.MapPost("/projects/{p}/archive", (HttpContext http, string p) =>
+        {
+            if (Project(http, p, false, out var project) is { } no) return no;
+            // "Archived projects cannot be used or updated"; "archived projects have no service accounts".
+            project!.ArchivedAt ??= state.Clock().ToUnixTimeSeconds();
+            project.ServiceAccounts.Clear();
+            project.Keys.Clear();
+            return Results.Json(ProjectJson(project), Web);
+        });
+
+        // ---- model permissions ----
+        org.MapGet("/projects/{p}/model_permissions", (HttpContext http, string p) =>
+            Project(http, p, false, out var project) is { } no ? no : Results.Json(Permissions(project!), Web));
+        org.MapPost("/projects/{p}/model_permissions", (Delegate)(async (HttpContext http, string p) =>
+        {
+            if (Project(http, p, true, out var project) is { } no) return no;
+            var body = await Body(http);
+            if ((string?)body["mode"] is not ("allow_list" or "deny_list") || body["model_ids"] is not JsonArray ids)
+                return Error(http, state, 400, "invalid_request_error", "mode must be allow_list or deny_list, and model_ids an array.", "mode");
+            project!.PermissionsMode = (string)body["mode"]!;
+            project.PermissionModels = ids.Select(i => (string)i!).ToList();
+            return Results.Json(Permissions(project), Web);
+        }));
+        org.MapDelete("/projects/{p}/model_permissions", (HttpContext http, string p) =>
+        {
+            if (Project(http, p, true, out var project) is { } no) return no;
+            project!.PermissionsMode = null;
+            project.PermissionModels = [];
+            return Results.Json(new JsonObject { ["object"] = "project.model_permissions.deleted", ["deleted"] = true }, Web);
+        });
+
+        // ---- rate limits ----
+        org.MapGet("/projects/{p}/rate_limits", (HttpContext http, string p) => Project(http, p, false, out var project) is { } no ? no
+            : Page(http, project!.RateLimits.OrderBy(r => r.Key, StringComparer.Ordinal).ToList(), r => "rl-" + r.Key, r => RateLimit(r.Key, r.Value), 100));
+        org.MapPost("/projects/{p}/rate_limits/{id}", (Delegate)(async (HttpContext http, string p, string id) =>
+        {
+            if (Project(http, p, true, out var project) is { } no) return no;
+            var model = id.StartsWith("rl-", StringComparison.Ordinal) ? id[3..] : id;
+            if (!project!.RateLimits.TryGetValue(model, out var limit) || !state.Models.TryGetValue(model, out var known))
+                return Error(http, state, 404, "not_found", $"Rate limit '{id}' not found.");
+            var body = await Body(http);
+            var tpm = body["max_tokens_per_1_minute"] is JsonValue t ? (long)t : limit[0];
+            var rpm = body["max_requests_per_1_minute"] is JsonValue r ? (long)r : limit[1];
+            // Not from the reference: a project cannot have more than its organisation.
+            if (tpm > known.TokensPerMinute || rpm > known.RequestsPerMinute)
+                return Error(http, state, 400, "rate_limit_exceeds_organization", $"The limit for {model} cannot exceed the organization's.");
+            project.RateLimits[model] = [tpm, rpm];
+            return Results.Json(RateLimit(model, project.RateLimits[model]), Web);
+        }));
+
+        // ---- service accounts and keys ----
+        org.MapPost("/projects/{p}/service_accounts", (Delegate)(async (HttpContext http, string p) =>
+        {
+            if (Project(http, p, true, out var project) is { } no) return no;
+            var body = await Body(http);
+            if ((string?)body["name"] is not { Length: > 0 } name) return Error(http, state, 400, "missing_required_parameter", "Missing required parameter: 'name'.", "name");
+            var only = body["create_service_account_only"] is JsonValue o && o.GetValueKind() == JsonValueKind.True;
+            if (only && body["expires_in_seconds"] is JsonValue)
+                return Error(http, state, 400, "invalid_request_error", "expires_in_seconds cannot be used with create_service_account_only.", "expires_in_seconds");
+            if (Expiry(http, body, out var expires) is { } bad) return bad;
+            var now = state.Clock().ToUnixTimeSeconds();
+            var account = new FakeOpenAIServiceAccount { Id = NewId("svc_acct_"), Name = name, Role = only ? "none" : "member", CreatedAt = now };
+            project!.ServiceAccounts[account.Id] = account;
+            var json = AccountJson(account);
+            if (!only) json["api_key"] = KeyCreated(NewKey(project, account, "Secret Key", expires));
+            return Results.Json(json, Web);
+        }));
+        org.MapGet("/projects/{p}/service_accounts", (HttpContext http, string p) => Project(http, p, false, out var project) is { } no ? no
+            : Page(http, project!.ServiceAccounts.Values.OrderBy(a => a.CreatedAt).ThenBy(a => a.Id, StringComparer.Ordinal).ToList(), a => a.Id, AccountJson, 20));
+        org.MapGet("/projects/{p}/service_accounts/{sa}", (HttpContext http, string p, string sa) =>
+            Project(http, p, false, out var project) is { } no ? no
+            : project!.ServiceAccounts.TryGetValue(sa, out var account) ? Results.Json(AccountJson(account), Web) : Error(http, state, 404, "not_found", $"Service account '{sa}' not found."));
+        org.MapDelete("/projects/{p}/service_accounts/{sa}", (HttpContext http, string p, string sa) =>
+        {
+            // "…or an error if the project is archived (archived projects have no service accounts)."
+            if (Project(http, p, true, out var project) is { } no) return no;
+            if (!project!.ServiceAccounts.TryRemove(sa, out _)) return Error(http, state, 404, "not_found", $"Service account '{sa}' not found.");
+            // Not from the reference: its keys go with it.
+            foreach (var key in project.Keys.Values.Where(k => k.ServiceAccountId == sa).ToList()) project.Keys.TryRemove(key.Id, out _);
+            return Results.Json(new JsonObject { ["object"] = "organization.project.service_account.deleted", ["id"] = sa, ["deleted"] = true }, Web);
+        });
+        org.MapPost("/projects/{p}/service_accounts/{sa}/api_keys", (Delegate)(async (HttpContext http, string p, string sa) =>
+        {
+            if (Project(http, p, true, out var project) is { } no) return no;
+            if (!project!.ServiceAccounts.TryGetValue(sa, out var account)) return Error(http, state, 404, "not_found", $"Service account '{sa}' not found.");
+            var body = await Body(http);
+            if (Expiry(http, body, out var expires) is { } bad) return bad;
+            var key = NewKey(project, account, (string?)body["name"] ?? "Secret Key", expires);
+            if (body["scopes"] is JsonArray scopes) key.Scopes = scopes.Select(s => (string)s!).ToList();
+            return Results.Json(KeyCreated(key), Web);
+        }));
+        org.MapGet("/projects/{p}/api_keys", (HttpContext http, string p) => Project(http, p, false, out var project) is { } no ? no
+            : Page(http, project!.Keys.Values.OrderBy(k => k.CreatedAt).ThenBy(k => k.Id, StringComparer.Ordinal).ToList(), k => k.Id, k => KeyJson(project, k), 20));
+        org.MapGet("/projects/{p}/api_keys/{k}", (HttpContext http, string p, string k) =>
+            Project(http, p, false, out var project) is { } no ? no
+            : project!.Keys.TryGetValue(k, out var key) ? Results.Json(KeyJson(project, key), Web) : Error(http, state, 404, "not_found", $"API key '{k}' not found."));
+        org.MapDelete("/projects/{p}/api_keys/{k}", (HttpContext http, string p, string k) =>
+        {
+            if (Project(http, p, false, out var project) is { } no) return no;
+            // "Deleting a service-account key does not delete the service account or its other keys."
+            return project!.Keys.TryRemove(k, out _)
+                ? Results.Json(new JsonObject { ["object"] = "organization.project.api_key.deleted", ["id"] = k, ["deleted"] = true }, Web)
+                : Error(http, state, 404, "not_found", $"API key '{k}' not found.");
+        });
+
+        // ---- usage ----
+        org.MapGet("/usage/completions", (HttpContext http) => UsagePage(http, state, "completions"));
+        org.MapGet("/usage/embeddings", (HttpContext http) => UsagePage(http, state, "embeddings"));
+
+        // ---- data plane ----
+        app.MapGet("/v1/models", (HttpContext http) =>
+        {
+            if (Authenticate(http, state, out var project, out _) is { } refused) return refused;
+            Stamp(http, state, project);
+            return Results.Json(new
+            {
+                @object = "list",
+                data = state.Models.Keys.Where(m => project?.Allows(m) ?? true).Order(StringComparer.Ordinal).Select(m => new { id = m, @object = "model", created = 1_700_000_000, owned_by = "system" }),
+            }, Web);
+        });
+        app.MapPost("/v1/chat/completions", (Delegate)((HttpContext http) => Inference(http, state, "chat")));
+        app.MapPost("/v1/responses", (Delegate)((HttpContext http) => Inference(http, state, "responses")));
+        app.MapPost("/v1/embeddings", (Delegate)((HttpContext http) => Inference(http, state, "embeddings")));
+
+        // ---- local helpers that need the state ----
+        IResult? Project(HttpContext http, string id, bool write, out FakeOpenAIProject? project)
+        {
+            if (!state.Projects.TryGetValue(id, out project)) return Error(http, state, 404, "not_found", $"Project '{id}' not found.");
+            // Not from the reference: the status and code of a write to an archived project.
+            if (write && project.ArchivedAt is not null) return Error(http, state, 400, "project_archived", $"Project '{id}' is archived.");
+            return null;
+        }
+
+        IResult? Expiry(HttpContext http, JsonObject body, out long? expiresAt)
+        {
+            expiresAt = null;
+            if (body["expires_in_seconds"] is not JsonValue value) return null;
+            var seconds = (long)value;
+            if (seconds is < 1 or > 31_536_000) return Error(http, state, 400, "invalid_request_error", "expires_in_seconds must be between 1 and 31536000.", "expires_in_seconds");
+            expiresAt = state.Clock().ToUnixTimeSeconds() + seconds;
+            return null;
+        }
+
+        FakeOpenAIKey NewKey(FakeOpenAIProject project, FakeOpenAIServiceAccount account, string name, long? expiresAt)
+        {
+            var key = new FakeOpenAIKey
+            {
+                Id = NewId("key_"), Name = name, ServiceAccountId = account.Id, CreatedAt = state.Clock().ToUnixTimeSeconds(), ExpiresAt = expiresAt,
+                Value = "sk-svcacct-" + Guid.NewGuid().ToString("n") + Guid.NewGuid().ToString("n"),
+            };
+            project.Keys[key.Id] = key;
+            return key;
+        }
+    }
+
+    // ---- shapes ----
+
+    private static JsonObject ProjectJson(FakeOpenAIProject p) => new()
+    {
+        ["id"] = p.Id, ["object"] = "organization.project", ["name"] = p.Name, ["created_at"] = p.CreatedAt,
+        ["archived_at"] = p.ArchivedAt, ["status"] = p.ArchivedAt is null ? "active" : "archived",
+    };
+
+    private static JsonObject Permissions(FakeOpenAIProject p) => new()
+    {
+        ["object"] = "project.model_permissions", ["mode"] = p.PermissionsMode ?? "deny_list",
+        ["model_ids"] = new JsonArray(p.PermissionModels.Select(m => (JsonNode)m).ToArray()),
+    };
+
+    private static JsonObject RateLimit(string model, long[] limit) => new()
+    {
+        ["object"] = "project.rate_limit", ["id"] = "rl-" + model, ["model"] = model,
+        ["max_requests_per_1_minute"] = limit[1], ["max_tokens_per_1_minute"] = limit[0],
+    };
+
+    private static JsonObject AccountJson(FakeOpenAIServiceAccount a) => new()
+    {
+        ["object"] = "organization.project.service_account", ["id"] = a.Id, ["name"] = a.Name, ["role"] = a.Role, ["created_at"] = a.CreatedAt,
+    };
+
+    /// <summary>The one answer that carries the key value.</summary>
+    private static JsonObject KeyCreated(FakeOpenAIKey k) => new()
+    {
+        ["object"] = "organization.project.service_account.api_key", ["value"] = k.Value, ["name"] = k.Name,
+        ["created_at"] = k.CreatedAt, ["expires_at"] = k.ExpiresAt, ["id"] = k.Id,
+    };
+
+    private static JsonObject KeyJson(FakeOpenAIProject p, FakeOpenAIKey k) => new()
+    {
+        ["object"] = "organization.project.api_key", ["redacted_value"] = k.Value[..11] + "*********" + k.Value[^4..], ["name"] = k.Name,
+        ["created_at"] = k.CreatedAt, ["expires_at"] = k.ExpiresAt, ["id"] = k.Id,
+        ["owner"] = new JsonObject
+        {
+            ["type"] = "service_account",
+            ["service_account"] = p.ServiceAccounts.TryGetValue(k.ServiceAccountId, out var a) ? AccountJson(a) : null,
+        },
+    };
+
+    private static IResult Page<T>(HttpContext http, List<T> all, Func<T, string> id, Func<T, JsonObject> shape, int defaultLimit)
+    {
+        var limit = int.TryParse(http.Request.Query["limit"], out var l) ? Math.Clamp(l, 1, 100) : defaultLimit;
+        var after = http.Request.Query["after"].ToString();
+        var start = after.Length == 0 ? 0 : all.FindIndex(x => id(x) == after) + 1;
+        var page = all.Skip(start).Take(limit).ToList();
+        return Results.Json(new JsonObject
+        {
+            ["object"] = "list",
+            ["data"] = new JsonArray(page.Select(x => (JsonNode)shape(x)).ToArray()),
+            ["first_id"] = page.Count > 0 ? id(page[0]) : null,
+            ["last_id"] = page.Count > 0 ? id(page[^1]) : null,
+            ["has_more"] = start + page.Count < all.Count,
+        }, Web);
+    }
+
+    private static IResult UsagePage(HttpContext http, FakeOpenAIState state, string api)
+    {
+        var q = http.Request.Query;
+        if (!long.TryParse(q["start_time"], out var start)) return Error(http, state, 400, "missing_required_parameter", "Missing required parameter: 'start_time'.", "start_time");
+        var now = state.Clock();
+        var end = long.TryParse(q["end_time"], out var e) ? e : now.ToUnixTimeSeconds() + 1;
+        var (width, defaultLimit, maxLimit) = q["bucket_width"].ToString() switch { "1m" => (60L, 60, 1440), "1h" => (3600L, 24, 168), "" or "1d" => (86400L, 7, 31), _ => (0L, 0, 0) };
+        if (width == 0) return Error(http, state, 400, "invalid_request_error", "bucket_width must be 1m, 1h or 1d.", "bucket_width");
+        var limit = int.TryParse(q["limit"], out var l) ? Math.Clamp(l, 1, maxLimit) : defaultLimit;
+        string[] Many(string name) => q[name].Concat(q[name + "[]"]).SelectMany(v => (v ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries)).ToArray();
+        var (projects, keys, models, groupBy) = (Many("project_ids"), Many("api_key_ids"), Many("models"), Many("group_by"));
+
+        var visible = state.Usage.Where(u => u.Api == api && u.At <= now - state.UsageLag
+            && (projects.Length == 0 || projects.Contains(u.ProjectId)) && (keys.Length == 0 || keys.Contains(u.KeyId)) && (models.Length == 0 || models.Contains(u.Model))).ToList();
+
+        // Buckets on UTC boundaries of the width; the first one begins at start_time.
+        var buckets = new List<(long From, long To)>();
+        for (var from = start; from < end;)
+        {
+            var to = Math.Min(end, (from / width + 1) * width);
+            buckets.Add((from, to));
+            from = to;
+        }
+        var first = q["page"].ToString() is { Length: > 5 } page && int.TryParse(page[5..], out var index) ? index : 0;
+        var data = new JsonArray();
+        foreach (var (from, to) in buckets.Skip(first).Take(limit))
+        {
+            var rows = visible.Where(u => u.At.ToUnixTimeSeconds() >= from && u.At.ToUnixTimeSeconds() < to).ToList();
+            var results = new JsonArray();
+            foreach (var g in rows.GroupBy(u => (Project: groupBy.Contains("project_id") ? u.ProjectId : null, Key: groupBy.Contains("api_key_id") ? u.KeyId : null, Model: groupBy.Contains("model") ? u.Model : null)))
+            {
+                var result = new JsonObject
+                {
+                    ["object"] = $"organization.usage.{api}.result",
+                    ["input_tokens"] = g.Sum(u => u.Input), ["num_model_requests"] = g.Count(),
+                    ["project_id"] = g.Key.Project, ["user_id"] = null, ["api_key_id"] = g.Key.Key, ["model"] = g.Key.Model,
+                };
+                if (api == "completions")
+                {
+                    result["output_tokens"] = g.Sum(u => u.Output);
+                    result["input_cached_tokens"] = g.Sum(u => u.Cached);
+                    result["input_uncached_tokens"] = g.Sum(u => u.Input - u.Cached);
+                    result["batch"] = null;
+                    result["service_tier"] = null;
+                }
+                results.Add(result);
+            }
+            data.Add(new JsonObject { ["object"] = "bucket", ["start_time"] = from, ["end_time"] = to, ["results"] = results });
+        }
+        var more = first + limit < buckets.Count;
+        return Results.Json(new JsonObject { ["object"] = "page", ["data"] = data, ["has_more"] = more, ["next_page"] = more ? $"page_{first + limit}" : null }, Web);
+    }
+
+    private static async Task<JsonObject> Body(HttpContext http)
+    {
+        try { return await JsonNode.ParseAsync(http.Request.Body) as JsonObject ?? []; }
+        catch (JsonException) { return []; }
+    }
+
+    private static string Bearer(HttpContext http)
+    {
+        var auth = http.Request.Headers.Authorization.ToString();
+        return auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ? auth[7..].Trim() : "";
+    }
+
+    /// <summary>Headers the provider adds about itself; none of them is the caller's business (spec §9.8).</summary>
+    private static void Stamp(HttpContext http, FakeOpenAIState state, FakeOpenAIProject? project)
+    {
+        var headers = http.Response.Headers;
+        headers["x-request-id"] = NewId("req_", 24);
+        headers["openai-organization"] = state.Organization;
+        if (project is not null) headers["openai-project"] = project.Id;
+        headers["openai-processing-ms"] = "12";
+        headers["openai-version"] = "2020-10-01";
+    }
+
+    private static IResult Error(HttpContext http, FakeOpenAIState state, int status, string code, string message, string? param = null, string type = "invalid_request_error")
+    {
+        http.Response.Headers["x-request-id"] = NewId("req_", 24);
+        return Results.Json(new JsonObject { ["error"] = new JsonObject { ["message"] = message, ["type"] = type, ["param"] = param, ["code"] = code } }, Web, statusCode: status);
+    }
+
+    private static IResult? Authenticate(HttpContext http, FakeOpenAIState state, out FakeOpenAIProject? project, out FakeOpenAIKey? key)
+    {
+        (project, key) = (null, null);
+        var presented = Bearer(http);
+        if (presented.Length == 0)
+            return Error(http, state, 401, null!, "You didn't provide an API key. You need to provide your API key in an Authorization header using Bearer auth.");
+        if (state.SharedKey is { Length: > 0 } shared && presented == shared) return null;
+        var now = state.Clock().ToUnixTimeSeconds();
+        (project, key) = state.AllKeys.FirstOrDefault(k => k.Key.Value == presented);
+        if (key is null || project!.ArchivedAt is not null || key.ExpiresAt <= now || !project.ServiceAccounts.ContainsKey(key.ServiceAccountId))
+        {
+            (project, key) = (null, null);
+            var masked = presented.Length > 12 ? presented[..8] + "*******" + presented[^4..] : "*******";
+            return Error(http, state, 401, "invalid_api_key", $"Incorrect API key provided: {masked}. You can find your API key at https://platform.openai.com/account/api-keys.");
+        }
+        return null;
+    }
+
+    private static async Task<IResult> Inference(HttpContext http, FakeOpenAIState state, string api)
+    {
+        using var buffer = new MemoryStream();
+        await http.Request.Body.CopyToAsync(buffer);
+        var raw = buffer.ToArray();
+        state.Seen.Enqueue(new FakeOpenAISeen(http.Request.Path, http.Request.Headers.ToDictionary(h => h.Key.ToLowerInvariant(), h => h.Value.ToString()), raw));
+
+        if (Authenticate(http, state, out var project, out var key) is { } refused) return refused;
+        Stamp(http, state, project);
+        JsonObject? body;
+        try { body = JsonNode.Parse(raw) as JsonObject; } catch (JsonException) { body = null; }
+        if (body is null) return Error(http, state, 400, null!, "We could not parse the JSON body of your request.");
+        var model = (string?)body["model"];
+        if (string.IsNullOrEmpty(model)) return Error(http, state, 400, "missing_required_parameter", "Missing required parameter: 'model'.", "model");
+        var required = api switch { "chat" => "messages", _ => "input" };
+        if (body[required] is null) return Error(http, state, 400, "missing_required_parameter", $"Missing required parameter: '{required}'.", required);
+        if (!state.Models.TryGetValue(model, out var known))
+            return Error(http, state, 404, "model_not_found", $"The model `{model}` does not exist or you do not have access to it.");
+        if (project is not null && !project.Allows(model))
+            return Error(http, state, 403, "model_not_found", $"Project `{project.Id}` does not have access to model `{model}`.");
+
+        var now = state.Clock();
+        long input = Math.Max(1, body.ToJsonString().Split(' ', StringSplitOptions.RemoveEmptyEntries).Length);
+        if (project is not null && project.RateLimits.TryGetValue(model, out var limit))
+        {
+            lock (project.Window)
+            {
+                project.Window.RemoveAll(w => w.At <= now.AddSeconds(-60));
+                var used = project.Window.Where(w => w.Model == model).Sum(w => w.Tokens);
+                http.Response.Headers["x-ratelimit-limit-tokens"] = limit[0].ToString();
+                http.Response.Headers["x-ratelimit-remaining-tokens"] = Math.Max(0, limit[0] - used).ToString();
+                if (used >= limit[0])
+                {
+                    // The message names the organisation and the project, as the provider's does.
+                    http.Response.Headers.RetryAfter = "60";
+                    return Error(http, state, 429, "rate_limit_exceeded",
+                        $"Rate limit reached for {model} in project {project.Id} organization {state.Organization} on tokens per min (TPM): Limit {limit[0]}, Used {used}, Requested {input}. Please try again in 60s.",
+                        type: "tokens");
+                }
+            }
+        }
+
+        var text = $"Hello from the fake provider ({known.Snapshot}).";
+        long output = api == "embeddings" ? 0 : text.Split(' ').Length;
+        var cached = Math.Min(input, state.CachedTokens);
+        if (project is not null && key is not null)
+        {
+            state.Usage.Enqueue(new FakeOpenAIUsage(now, api == "embeddings" ? "embeddings" : "completions", project.Id, key.Id, known.Snapshot, input, cached, output));
+            lock (project.Window) project.Window.Add((now, model, input + output));
+        }
+
+        // An alias answers with its dated snapshot, in the body and in every chunk.
+        var answered = JsonSerializer.Serialize(known.Snapshot);
+        if (api == "embeddings")
+            return Results.Json(new { @object = "list", data = new[] { new { @object = "embedding", index = 0, embedding = new[] { 0.1, 0.2, 0.3 } } },
+                model = known.Snapshot, usage = new { prompt_tokens = input, total_tokens = input } }, Web);
+
+        var stream = body["stream"] is JsonValue s && s.GetValueKind() == JsonValueKind.True;
+        if (!stream)
+            return api == "responses"
+                ? Results.Json(new { id = "resp_fake", @object = "response", status = "completed", model = known.Snapshot,
+                    output = new[] { new { type = "message", role = "assistant", content = new[] { new { type = "output_text", text } } } },
+                    usage = new { input_tokens = input, input_tokens_details = new { cached_tokens = cached }, output_tokens = output, total_tokens = input + output } }, Web)
+                : Results.Json(new { id = "chatcmpl-fake", @object = "chat.completion", model = known.Snapshot,
+                    choices = new[] { new { index = 0, message = new { role = "assistant", content = text }, finish_reason = "stop" } },
+                    usage = new { prompt_tokens = input, completion_tokens = output, total_tokens = input + output, prompt_tokens_details = new { cached_tokens = cached } } }, Web);
+
+        // Streams are written by hand, with spacing a JSON writer would not produce, so a byte-for-byte relay shows.
+        var events = new StringBuilder();
+        if (api == "responses")
+        {
+            events.Append($"event: response.output_text.delta\ndata: {{\"type\":\"response.output_text.delta\",  \"delta\":{JsonSerializer.Serialize(text)}}}\n\n");
+            events.Append($"event: response.completed\ndata: {{\"type\":\"response.completed\",\"response\":{{\"id\":\"resp_fake\",\"object\":\"response\",\"status\":\"completed\",\"model\":{answered},\"usage\":{{\"input_tokens\":{input},\"output_tokens\":{output},\"total_tokens\":{input + output}}}}}}}\n\n");
+        }
+        else
+        {
+            var includeUsage = body["stream_options"]?["include_usage"] is JsonValue iu && iu.GetValueKind() == JsonValueKind.True;
+            events.Append($"data: {{\"id\":\"chatcmpl-fake\",  \"object\":\"chat.completion.chunk\",\"model\":{answered},\"choices\":[{{\"index\":0,\"delta\":{{\"role\":\"assistant\",\"content\":{JsonSerializer.Serialize(text)}}},\"finish_reason\":null}}]}}\n\n");
+            events.Append($"data: {{\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":{answered},\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\n");
+            if (includeUsage)
+                events.Append($"data: {{\"id\":\"chatcmpl-fake\",\"object\":\"chat.completion.chunk\",\"model\":{answered},\"choices\":[],\"usage\":{{\"prompt_tokens\":{input},\"completion_tokens\":{output},\"total_tokens\":{input + output}}}}}\n\n");
+            events.Append("data: [DONE]\n\n");
+        }
+        return Results.Text(events.ToString(), "text/event-stream", Encoding.UTF8);
+    }
+}

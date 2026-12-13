@@ -6,6 +6,7 @@ public static class NativeProviders
     public static IServiceCollection AddNativeProviders(this IServiceCollection services) => services
         .AddNativeProvider<NoneProvider>()
         .AddNativeProvider<FakeGatewayProvider>()
+        .AddNativeProvider<OpenAIProvider>()
         ;
 
     public static IServiceCollection AddNativeProvider<T>(this IServiceCollection services) where T : class, INativeKeyProvider =>

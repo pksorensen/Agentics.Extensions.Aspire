@@ -19,6 +19,7 @@
     <ProjectReference Include="../../src/Aspire.Hosting.Foundry/Aspire.Hosting.Foundry.csproj" />
     <!-- A gateway with keys of its own, hosted in-process as the upstream of the thin-platform tests. -->
     <ProjectReference Include="../AIPlatform.FakeGateway/AIPlatform.FakeGateway.csproj" />
+    <ProjectReference Include="../AIPlatform.FakeOpenAI/AIPlatform.FakeOpenAI.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />
