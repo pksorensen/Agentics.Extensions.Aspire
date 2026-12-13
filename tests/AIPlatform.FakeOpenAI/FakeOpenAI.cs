@@ -34,6 +34,8 @@ public sealed class FakeOpenAIProject
     public string Name { get; set; } = "";
     public long CreatedAt { get; set; }
     public long? ArchivedAt { get; set; }
+    /// <summary>Fixed when the project is created.</summary>
+    public string? Residency { get; set; }
     /// <summary><c>allow_list</c>, <c>deny_list</c> or null (no policy: every model of the organisation).</summary>
     public string? PermissionsMode { get; set; }
     public List<string> PermissionModels { get; set; } = [];
@@ -139,7 +141,7 @@ public static class FakeOpenAIApp
         {
             var body = await Body(http);
             if ((string?)body["name"] is not { Length: > 0 } name) return Error(http, state, 400, "missing_required_parameter", "Missing required parameter: 'name'.", "name");
-            var project = new FakeOpenAIProject { Id = NewId("proj_"), Name = name, CreatedAt = state.Clock().ToUnixTimeSeconds() };
+            var project = new FakeOpenAIProject { Id = NewId("proj_"), Name = name, CreatedAt = state.Clock().ToUnixTimeSeconds(), Residency = (string?)body["residency"] };
             // A new project starts at the organisation's limits.
             foreach (var (id, model) in state.Models) project.RateLimits[id] = [model.TokensPerMinute, model.RequestsPerMinute];
             state.Projects[project.Id] = project;
@@ -318,7 +320,7 @@ public static class FakeOpenAIApp
     private static JsonObject ProjectJson(FakeOpenAIProject p) => new()
     {
         ["id"] = p.Id, ["object"] = "organization.project", ["name"] = p.Name, ["created_at"] = p.CreatedAt,
-        ["archived_at"] = p.ArchivedAt, ["status"] = p.ArchivedAt is null ? "active" : "archived",
+        ["archived_at"] = p.ArchivedAt, ["status"] = p.ArchivedAt is null ? "active" : "archived", ["residency"] = p.Residency ?? "GLOBAL",
     };
 
     private static JsonObject Permissions(FakeOpenAIProject p) => new()
