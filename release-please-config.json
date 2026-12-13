@@ -19,6 +19,10 @@
         {
           "type": "generic",
           "path": "/samples/fabric/apphost/apphost.csproj"
+        },
+        {
+          "type": "generic",
+          "path": "/samples/ai-platform/hetzner/apphost.csproj"
         }
       ]
     }

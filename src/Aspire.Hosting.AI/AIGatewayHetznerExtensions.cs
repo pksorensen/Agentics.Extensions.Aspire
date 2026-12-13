@@ -121,7 +121,7 @@ public sealed class HetznerOptions
     /// <summary>A Hetzner (Console) API token with read/write access to the project, a secret parameter. Needed for
     /// <see cref="HetznerKeyMode.Pool"/> and <see cref="HetznerKeyMode.PerRegistration"/>, where the platform mints
     /// inference tokens. The platform only lists, changes and deletes tokens that carry its own labels.</summary>
-    [AspireExportIgnore(Reason = "Polyglot AppHosts use apiToken(...).")]
+    [AspireExportIgnore(Reason = "Polyglot AppHosts use withApiToken(...).")]
     public IResourceBuilder<ParameterResource>? ApiToken { get; set; }
 
     /// <summary>Shared (default), Pool(n) or PerRegistration(...).</summary>
@@ -129,7 +129,7 @@ public sealed class HetznerOptions
     public HetznerUpstreamKeys UpstreamKeys { get; set; } = HetznerUpstreamKeys.Shared;
 
     /// <summary>Where the models run: <c>EU</c> (Hetzner's own data centres in Germany and Finland).</summary>
-    [AspireExportIgnore(Reason = "Set with geography(...).")]
+    [AspireExportIgnore(Reason = "C# only; polyglot AppHosts keep the default, EU.")]
     public string[] Geography { get; set; } = ["EU"];
 
     /// <summary><see cref="AIDataPlane.Full"/> (default) or <see cref="AIDataPlane.Passthrough"/>.</summary>
@@ -142,15 +142,15 @@ public sealed class HetznerOptions
 
     /// <summary>The <c>aip-platform</c> label that marks this platform's tokens. Default: derived from the platform's
     /// own secret, so a twin and production sharing one Hetzner project never touch each other's tokens.</summary>
-    [AspireExportIgnore(Reason = "Set with instance(...).")]
+    [AspireExportIgnore(Reason = "Set with withInstance(...).")]
     public string? Instance { get; set; }
 
     /// <summary>The Hetzner API, when not <c>https://api.hetzner.com/v1</c>.</summary>
-    [AspireExportIgnore(Reason = "Set with endpoints(...).")]
+    [AspireExportIgnore(Reason = "C# only: for pointing a twin at a fake Hetzner.")]
     public string? ApiUrl { get; set; }
 
     /// <summary>The Inference API (the part before <c>/v1/chat/completions</c>), when not <c>https://inference.hetzner.com</c>.</summary>
-    [AspireExportIgnore(Reason = "Set with endpoints(...).")]
+    [AspireExportIgnore(Reason = "C# only: for pointing a twin at a fake Hetzner.")]
     public string? InferenceUrl { get; set; }
 
     /// <summary>The models, e.g. <c>m => m.Add("chat-eu", "zai-org/GLM-5.3-Flash").Embeddings("embed-eu", "BAAI/bge-m3")</c>.</summary>
