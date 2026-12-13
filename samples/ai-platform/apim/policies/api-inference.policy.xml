@@ -1,0 +1,144 @@
+<!--
+  API policy for the two inference APIs:
+    aip-openai     path "openai"     backend https://<resource>.openai.azure.com/openai
+    aip-anthropic  path "anthropic"  backend https://<resource>.services.ai.azure.com/anthropic
+  The same document is applied to both. Scopes run global, then product, then this one, so by the time the
+  statements after <base /> run, the caller's key has been matched to a subscription, the registration's product
+  policy has set "aip-reg", the gate has resolved the model and the token limits have been checked.
+
+  Spec sections: 9.2 (credential headers never reach the model), 9.6 (response headers), 9.8 (upstream
+  identifiers removed), 14.1 (token metrics per registration).
+
+  Format: a well-formed XML document. Deploy it with format "xml" (not "rawxml").
+  NOT RUN: written from Microsoft Learn, never loaded into an API Management instance.
+-->
+<policies>
+    <inbound>
+        <base />
+        <!-- A key that is valid for this API but not scoped to a registration's product (an API-scoped or all-APIs
+             subscription, the built-in all-access key) skips every product policy. It is not a platform key. -->
+        <choose>
+            <when condition="@(!context.Variables.ContainsKey(&quot;aip-reg&quot;))">
+                <set-variable name="aip-surface" value="@(context.Api != null &amp;&amp; context.Api.Path.Trim('/').EndsWith(&quot;anthropic&quot;) ? &quot;anthropic&quot; : &quot;openai&quot;)" />
+                <set-variable name="aip-refuse" value="invalid_credential" />
+                <set-variable name="aip-refuse-status" value="@(401)" />
+                <set-variable name="aip-refuse-message" value="This key is not a key of this platform." />
+                <return-response>
+                    <set-status code="401" reason="Unauthorized" />
+                    <set-header name="Content-Type" exists-action="override">
+                        <value>application/json</value>
+                    </set-header>
+                    <set-body>@{
+    var code = (string)context.Variables["aip-refuse"];
+    var message = (string)context.Variables["aip-refuse-message"];
+    var status = (int)context.Variables["aip-refuse-status"];
+    if ((string)context.Variables["aip-surface"] == "anthropic")
+    {
+        var type = status == 401 ? "authentication_error" : status == 403 ? "permission_error" : status == 404 ? "not_found_error" : status == 429 ? "rate_limit_error" : "api_error";
+        return new JObject(
+            new JProperty("type", "error"),
+            new JProperty("error", new JObject(new JProperty("type", type), new JProperty("message", code + ": " + message)))).ToString(Formatting.None);
+    }
+    return new JObject(new JProperty("error", new JObject(
+        new JProperty("message", message),
+        new JProperty("type", status == 429 ? "rate_limit_error" : status &gt;= 500 ? "api_error" : "invalid_request_error"),
+        new JProperty("param", code == "model_not_allowed" ? (JToken)"model" : JValue.CreateNull()),
+        new JProperty("code", code)))).ToString(Formatting.None);
+}</set-body>
+                </return-response>
+            </when>
+        </choose>
+        <!-- Spec 9.2: strip every credential header. Authorization is replaced below. -->
+        <set-header name="api-key" exists-action="delete" />
+        <set-header name="x-api-key" exists-action="delete" />
+        <set-header name="Ocp-Apim-Subscription-Key" exists-action="delete" />
+        <!-- The gateway's own identity calls the model; no Foundry key exists anywhere. -->
+        <authentication-managed-identity resource="https://cognitiveservices.azure.com" />
+        <!-- Spec 14.1. Five dimensions is the maximum; each keeps at most 100 distinct values. -->
+        <llm-emit-token-metric namespace="ai-platform">
+            <dimension name="Subscription ID" />
+            <dimension name="project" value="@((string)((JObject)context.Variables[&quot;aip-reg&quot;])[&quot;project&quot;])" />
+            <dimension name="app" value="@((string)((JObject)context.Variables[&quot;aip-reg&quot;])[&quot;app&quot;])" />
+            <dimension name="stage" value="@((string)((JObject)context.Variables[&quot;aip-reg&quot;])[&quot;stage&quot;])" />
+            <dimension name="platformModel" value="@(((string)context.Variables[&quot;aip-route&quot;]).Length &gt; 0 ? (string)JObject.Parse((string)context.Variables[&quot;aip-route&quot;])[&quot;p&quot;] : &quot;&quot;)" />
+        </llm-emit-token-metric>
+    </inbound>
+    <backend>
+        <!-- Streams are relayed as they arrive; nothing here reads the response body. -->
+        <forward-request timeout="600" buffer-response="false" />
+    </backend>
+    <outbound>
+        <base />
+        <choose>
+            <!-- The gateway's identity was refused by the model service: the caller did nothing wrong. -->
+            <when condition="@(context.Response.StatusCode == 401)">
+                <set-variable name="aip-refuse" value="upstream_unavailable" />
+                <set-variable name="aip-refuse-status" value="@(502)" />
+                <set-variable name="aip-refuse-message" value="The model service refused the platform." />
+                <return-response>
+                    <set-status code="502" reason="Bad Gateway" />
+                    <set-header name="Content-Type" exists-action="override">
+                        <value>application/json</value>
+                    </set-header>
+                    <set-body>@{
+    var code = (string)context.Variables["aip-refuse"];
+    var message = (string)context.Variables["aip-refuse-message"];
+    var status = (int)context.Variables["aip-refuse-status"];
+    if ((string)context.Variables["aip-surface"] == "anthropic")
+    {
+        var type = status == 401 ? "authentication_error" : status == 403 ? "permission_error" : status == 404 ? "not_found_error" : status == 429 ? "rate_limit_error" : "api_error";
+        return new JObject(
+            new JProperty("type", "error"),
+            new JProperty("error", new JObject(new JProperty("type", type), new JProperty("message", code + ": " + message)))).ToString(Formatting.None);
+    }
+    return new JObject(new JProperty("error", new JObject(
+        new JProperty("message", message),
+        new JProperty("type", status == 429 ? "rate_limit_error" : status &gt;= 500 ? "api_error" : "invalid_request_error"),
+        new JProperty("param", code == "model_not_allowed" ? (JToken)"model" : JValue.CreateNull()),
+        new JProperty("code", code)))).ToString(Formatting.None);
+}</set-body>
+                </return-response>
+            </when>
+        </choose>
+        <!-- Spec 9.6. The geography is the deployment's, as the platform's catalogue states it. -->
+        <set-header name="ai-platform-geography" exists-action="override">
+            <value>@(((string)context.Variables["aip-route"]).Length &gt; 0 ? (string)JObject.Parse((string)context.Variables["aip-route"])["g"] : "")</value>
+        </set-header>
+        <set-header name="ai-platform-project" exists-action="override">
+            <value>@((string)((JObject)context.Variables["aip-reg"])["project"])</value>
+        </set-header>
+        <set-header name="ai-platform-app" exists-action="override">
+            <value>@((string)((JObject)context.Variables["aip-reg"])["app"])</value>
+        </set-header>
+        <set-header name="ai-platform-stage" exists-action="override">
+            <value>@((string)((JObject)context.Variables["aip-reg"])["stage"])</value>
+        </set-header>
+        <!-- Spec 9.4 SHOULD: the body's "model" is the deployment's name and cannot be rewritten in a stream.
+             This header says which platform model served the request (not in the protocol; see the design note). -->
+        <set-header name="ai-platform-model" exists-action="override">
+            <value>@(((string)context.Variables["aip-route"]).Length &gt; 0 ? (string)JObject.Parse((string)context.Variables["aip-route"])["p"] : "")</value>
+        </set-header>
+        <!-- Spec 9.8: headers by which the model service or the gateway identify themselves. set-header takes one
+             exact name, so this is a list, not a prefix. -->
+        <set-header name="apim-request-id" exists-action="delete" />
+        <set-header name="x-ms-region" exists-action="delete" />
+        <set-header name="x-ms-deployment-name" exists-action="delete" />
+        <set-header name="x-ms-client-request-id" exists-action="delete" />
+        <set-header name="x-ms-request-id" exists-action="delete" />
+        <set-header name="x-ms-rai-invoked" exists-action="delete" />
+        <set-header name="x-request-id" exists-action="delete" />
+        <set-header name="azureml-model-session" exists-action="delete" />
+        <set-header name="azureml-model-group" exists-action="delete" />
+        <set-header name="x-envoy-upstream-service-time" exists-action="delete" />
+        <set-header name="request-id" exists-action="delete" />
+        <set-header name="anthropic-organization-id" exists-action="delete" />
+        <set-header name="openai-organization" exists-action="delete" />
+        <set-header name="openai-processing-ms" exists-action="delete" />
+        <set-header name="openai-version" exists-action="delete" />
+        <set-header name="ocp-apim-trace-location" exists-action="delete" />
+        <set-header name="x-aml-cluster" exists-action="delete" />
+    </outbound>
+    <on-error>
+        <base />
+    </on-error>
+</policies>

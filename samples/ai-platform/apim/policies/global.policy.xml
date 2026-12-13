@@ -1,0 +1,99 @@
+<!--
+  Global (all APIs) policy of the API Management instance that is the platform origin. Its one job is spec 9.8:
+  what the gateway itself refuses on the inference paths gets the protocol's code in the surface's own shape.
+
+    missing or unknown key, revoked key        401 invalid_credential
+    llm-token-limit, rate exceeded (429)       429 token_limit_exceeded, limit tokensPerMinute
+    llm-token-limit, quota exceeded (403)      429 token_limit_exceeded, limit tokensPerMonth, Retry-After to the 1st
+    backend unreachable or timed out           502 upstream_unavailable
+    anything else                              500 api_error
+
+  It sits at the global scope because that is the one place documented to see errors of the built-in steps
+  (the subscription-key check runs before any API policy). Paths outside /openai and /anthropic are the control
+  plane's and are left alone.
+
+  UNVERIFIED: that llm-token-limit enters on-error (as rate-limit does) and what it puts in LastError. The
+  conditions below go by the response status and a Source that contains "token-limit".
+
+  Format: a well-formed XML document. Deploy it with format "xml" (not "rawxml").
+  NOT RUN: written from Microsoft Learn, never loaded into an API Management instance.
+-->
+<policies>
+    <inbound />
+    <backend>
+        <forward-request />
+    </backend>
+    <outbound />
+    <on-error>
+        <choose>
+            <when condition="@(context.Api != null &amp;&amp; (context.Api.Path.Trim('/') == &quot;openai&quot; || context.Api.Path.Trim('/') == &quot;anthropic&quot;))">
+                <set-variable name="aip-surface" value="@(context.Api != null &amp;&amp; context.Api.Path.Trim('/').EndsWith(&quot;anthropic&quot;) ? &quot;anthropic&quot; : &quot;openai&quot;)" />
+                <set-variable name="aip-error-kind" value="@{ var error = context.LastError; var reason = error != null &amp;&amp; error.Reason != null ? error.Reason : &quot;&quot;; var source = error != null &amp;&amp; error.Source != null ? error.Source : &quot;&quot;; if (reason == &quot;SubscriptionKeyNotFound&quot; || reason == &quot;SubscriptionKeyInvalid&quot;) { return &quot;key&quot;; } if (source.Contains(&quot;token-limit&quot;)) { return context.Response.StatusCode == 403 ? &quot;quota&quot; : &quot;rate&quot;; } if (context.Response.StatusCode == 429) { return &quot;rate&quot;; } if (reason == &quot;BackendConnectionFailure&quot; || reason == &quot;Timeout&quot;) { return &quot;backend&quot;; } return &quot;other&quot;; }" />
+                <set-variable name="aip-refuse" value="@{ var kind = (string)context.Variables[&quot;aip-error-kind&quot;]; return kind == &quot;key&quot; ? &quot;invalid_credential&quot; : kind == &quot;rate&quot; || kind == &quot;quota&quot; ? &quot;token_limit_exceeded&quot; : kind == &quot;backend&quot; ? &quot;upstream_unavailable&quot; : &quot;api_error&quot;; }" />
+                <set-variable name="aip-refuse-status" value="@{ var kind = (string)context.Variables[&quot;aip-error-kind&quot;]; return kind == &quot;key&quot; ? 401 : kind == &quot;rate&quot; || kind == &quot;quota&quot; ? 429 : kind == &quot;backend&quot; ? 502 : 500; }" />
+                <set-variable name="aip-refuse-message" value="@{ var kind = (string)context.Variables[&quot;aip-error-kind&quot;]; return kind == &quot;key&quot; ? &quot;The key is unknown, expired or revoked.&quot; : kind == &quot;rate&quot; ? &quot;The registration's tokens-per-minute limit is reached.&quot; : kind == &quot;quota&quot; ? &quot;The registration's monthly token quota is used up.&quot; : kind == &quot;backend&quot; ? &quot;The model service could not be reached.&quot; : &quot;The platform could not process the request.&quot;; }" />
+                <!-- Spec 9.7: seconds. For the monthly quota, until the next month starts (UTC), which is when
+                     llm-token-limit resets a Monthly period. -->
+                <set-variable name="aip-retry-after-seconds" value="@{ var kind = (string)context.Variables[&quot;aip-error-kind&quot;]; if (kind == &quot;quota&quot;) { var now = DateTime.UtcNow; var next = new DateTime(now.Year, now.Month, 1, 0, 0, 0, DateTimeKind.Utc).AddMonths(1); return ((long)Math.Ceiling((next - now).TotalSeconds)).ToString(); } if (kind == &quot;rate&quot;) { var given = context.Variables.ContainsKey(&quot;aip-retry-after&quot;) ? context.Variables[&quot;aip-retry-after&quot;].ToString() : &quot;&quot;; return given.Length &gt; 0 &amp;&amp; given != &quot;0&quot; ? given : &quot;60&quot;; } return &quot;&quot;; }" />
+                <choose>
+                    <when condition="@(((string)context.Variables[&quot;aip-retry-after-seconds&quot;]).Length &gt; 0)">
+                        <return-response>
+                            <set-status code="429" reason="Too Many Requests" />
+                            <set-header name="Content-Type" exists-action="override">
+                                <value>application/json</value>
+                            </set-header>
+                            <set-header name="Retry-After" exists-action="override">
+                                <value>@((string)context.Variables["aip-retry-after-seconds"])</value>
+                            </set-header>
+                            <set-header name="ai-platform-limit" exists-action="override">
+                                <value>@((string)context.Variables["aip-error-kind"] == "quota" ? "tokensPerMonth" : "tokensPerMinute")</value>
+                            </set-header>
+                            <set-body>@{
+    var code = (string)context.Variables["aip-refuse"];
+    var message = (string)context.Variables["aip-refuse-message"];
+    var status = (int)context.Variables["aip-refuse-status"];
+    if ((string)context.Variables["aip-surface"] == "anthropic")
+    {
+        var type = status == 401 ? "authentication_error" : status == 403 ? "permission_error" : status == 404 ? "not_found_error" : status == 429 ? "rate_limit_error" : "api_error";
+        return new JObject(
+            new JProperty("type", "error"),
+            new JProperty("error", new JObject(new JProperty("type", type), new JProperty("message", code + ": " + message)))).ToString(Formatting.None);
+    }
+    return new JObject(new JProperty("error", new JObject(
+        new JProperty("message", message),
+        new JProperty("type", status == 429 ? "rate_limit_error" : status &gt;= 500 ? "api_error" : "invalid_request_error"),
+        new JProperty("param", code == "model_not_allowed" ? (JToken)"model" : JValue.CreateNull()),
+        new JProperty("code", code)))).ToString(Formatting.None);
+}</set-body>
+                        </return-response>
+                    </when>
+                    <otherwise>
+                        <return-response>
+                            <set-status code="@((int)context.Variables[&quot;aip-refuse-status&quot;])" reason="@((string)context.Variables[&quot;aip-refuse&quot;])" />
+                            <set-header name="Content-Type" exists-action="override">
+                                <value>application/json</value>
+                            </set-header>
+                            <set-body>@{
+    var code = (string)context.Variables["aip-refuse"];
+    var message = (string)context.Variables["aip-refuse-message"];
+    var status = (int)context.Variables["aip-refuse-status"];
+    if ((string)context.Variables["aip-surface"] == "anthropic")
+    {
+        var type = status == 401 ? "authentication_error" : status == 403 ? "permission_error" : status == 404 ? "not_found_error" : status == 429 ? "rate_limit_error" : "api_error";
+        return new JObject(
+            new JProperty("type", "error"),
+            new JProperty("error", new JObject(new JProperty("type", type), new JProperty("message", code + ": " + message)))).ToString(Formatting.None);
+    }
+    return new JObject(new JProperty("error", new JObject(
+        new JProperty("message", message),
+        new JProperty("type", status == 429 ? "rate_limit_error" : status &gt;= 500 ? "api_error" : "invalid_request_error"),
+        new JProperty("param", code == "model_not_allowed" ? (JToken)"model" : JValue.CreateNull()),
+        new JProperty("code", code)))).ToString(Formatting.None);
+}</set-body>
+                        </return-response>
+                    </otherwise>
+                </choose>
+            </when>
+        </choose>
+    </on-error>
+</policies>
