@@ -340,6 +340,23 @@ the surface's own error shape and always with the protocol code (on `/anthropic`
 
 A key whose `readyAt` is still ahead is `503 credential_not_ready` with `Retry-After`.
 
+## Upgrading from 0.5.1
+
+What changed for an app or a consumer that worked against 0.5.1:
+
+- **Geography `unknown`, never `global`.** A model nothing pins (Anthropic, OpenAI, unpinned Vercel) is published,
+  and answered in `ai-platform-geography`, as `unknown`; a `global` in an older configuration is read as `unknown`.
+- **`inference.anthropic` is conditional.** Discovery lists it only when a model speaks `anthropic.messages`, and a
+  grant echoes `inference.openai` / `inference.anthropic` only for the protocols its roles speak, neither when the
+  grant is not active. Read the base URL from the surface you use; do not assume both are present.
+- **A mint can fail, and live keys are capped.** A credential whose upstream key cannot be made is refused
+  (`503 upstream_capacity_exhausted` with `Retry-After`, else `502 upstream_unavailable`) instead of a `201` that
+  never works. Live keys are capped at 20 per registration and 10 per developer (`429 too_many_credentials`) where an
+  upstream keeps a key per platform credential; set `credentialLimits` to change it.
+- **A requested limit of 0 or less is ignored**, not applied; `requestsPerMinute` is enforced.
+- **`anthropic-beta` is judged** against an allow-list on `/anthropic` and `/openai`; see the table above.
+- **Upstream credentials in `state.json` are sealed**; see below before rolling back.
+
 ## Upstream credentials in the state file: `WithStateKey`
 
 The values an upstream chose itself (a Hetzner or Vercel per-registration key, an OpenAI service-account key) are
