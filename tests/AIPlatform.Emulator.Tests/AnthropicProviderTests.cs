@@ -422,6 +422,89 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
         Assert.Null(counted["inference_geo"]);
     }
 
+    [Theory]
+    [InlineData("full")]
+    [InlineData("passthrough")]
+    public async Task A_one_hour_cache_a_server_tool_or_stored_state_is_refused_by_path_and_claude_codes_own_request_goes_as_sent(string plane)
+    {
+        var (_, c) = Platform(OnPlane(Seed(), plane), adminKey: false);
+        var (_, key) = await RegisterAllAsync(c);
+        var before = Inferences;
+        foreach (var (json, field) in new[]
+        {
+            ("""{"model":"chat-fast","max_tokens":64,"messages":[{"role":"user","content":[{"type":"text","text":"Hej","cache_control":{"type":"ephemeral","ttl":"1h"}}]}]}""", "messages[0].content[0].cache_control.ttl"),
+            ("""{"model":"chat-fast","max_tokens":64,"system":[{"type":"text","text":"s","cache_control":{"type":"ephemeral","ttl":"1h"}}],"messages":[{"role":"user","content":"Hej"}]}""", "system[0].cache_control.ttl"),
+            ("""{"model":"chat-fast","max_tokens":64,"messages":[{"role":"user","content":"Hej"}],"tools":[{"type":"web_search_20250305","name":"web_search"}]}""", "tools[0].type"),
+            ("""{"model":"chat-fast","max_tokens":64,"messages":[{"role":"user","content":"Hej"}],"tools":[{"type":"code_execution_20250825","name":"code_execution"}]}""", "tools[0].type"),
+            ("""{"model":"chat-fast","max_tokens":64,"messages":[{"role":"user","content":"Hej"}],"container":"container_1"}""", "container"),
+            ("""{"model":"chat-fast","max_tokens":64,"messages":[{"role":"user","content":"Hej"}],"mcp_servers":[{"type":"url","url":"https://x.test","name":"x"}]}""", "mcp_servers"),
+            ("""{"model":"chat-fast","max_tokens":64,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"file","file_id":"file_1"}}]}]}""", "messages[0].content[0].source.type"),
+            ("""{"model":"chat-fast","max_tokens":64,"messages":[{"role":"user","content":"Hej"}],"diagnostics":{"previous_message_id":"msg_1"}}""", "diagnostics.previous_message_id"),
+        })
+        {
+            var answer = await SendAsync(c, HttpMethod.Post, "/anthropic/v1/messages", null, null, r =>
+            {
+                r.Headers.TryAddWithoutValidation("x-api-key", key);
+                r.Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json");
+            });
+            Assert.Equal(HttpStatusCode.BadRequest, answer.Status);
+            Assert.Equal("invalid_request_error", answer.Body!["error"]!["type"]!.GetValue<string>());
+            Assert.StartsWith($"field_not_allowed: {field}:", answer.Body["error"]!["message"]!.GetValue<string>());
+        }
+        Assert.Equal(before, Inferences);
+
+        // Claude Code's shape: custom tools with a five-minute cache mark, a tool call whose input has a "type" and a
+        // "ttl" of its own. It goes as sent; only metadata.user_id is removed.
+        const string cc = """{"model":"chat-fast","max_tokens":64,"system":[{"type":"text","text":"s","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"Hej"},{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Read","input":{"type":"x","cache_control":{"ttl":"1h"}}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok","cache_control":{"type":"ephemeral","ttl":"5m"}}]}],"tools":[{"name":"Read","input_schema":{"type":"object"},"cache_control":{"type":"ephemeral"}}],"metadata":{"user_id":"u"}}""";
+        var ok = await SendAsync(c, HttpMethod.Post, "/anthropic/v1/messages", null, null, r =>
+        {
+            r.Headers.TryAddWithoutValidation("x-api-key", key);
+            r.Content = new StringContent(cc, System.Text.Encoding.UTF8, "application/json");
+        });
+        Assert.Equal(HttpStatusCode.OK, ok.Status);
+        Assert.Equal("1h", LastSent["messages"]![1]!["content"]![0]!["input"]!["cache_control"]!["ttl"]!.GetValue<string>());
+        if (plane == "passthrough")
+            Assert.EndsWith(cc[cc.IndexOf(",\"system\"", StringComparison.Ordinal)..].Replace("\"metadata\":{\"user_id\":\"u\"}", "\"metadata\":{}"),
+                System.Text.Encoding.UTF8.GetString(LastInference.Body));
+    }
+
+    [Theory]
+    [InlineData("full")]
+    [InlineData("passthrough")]
+    public async Task The_operator_may_allow_server_web_search_and_a_version_code_execution_could_call_needs_direct_callers(string plane)
+    {
+        var (_, c) = Platform(OnPlane(Seed(), plane, """{ "tools[*]{type=web_search_*}": { "action": "allow", "reason": "Tangkraft pays for search" } }"""), adminKey: false);
+        var (_, key) = await RegisterAllAsync(c);
+        async Task<(HttpStatusCode Status, JsonNode? Body)> Send(string tool)
+        {
+            var answer = await SendAsync(c, HttpMethod.Post, "/anthropic/v1/messages", null, null, r =>
+            {
+                r.Headers.TryAddWithoutValidation("x-api-key", key);
+                r.Content = new StringContent($$"""{"model":"chat-fast","max_tokens":64,"messages":[{"role":"user","content":"Hej"}],"tools":[{{tool}}]}""", System.Text.Encoding.UTF8, "application/json");
+            });
+            return (answer.Status, answer.Body);
+        }
+        Assert.Equal(HttpStatusCode.OK, (await Send("""{"type":"web_search_20250305","name":"web_search","max_uses":3}""")).Status);
+        Assert.Equal("web_search_20250305", LastSent["tools"]![0]!["type"]!.GetValue<string>());
+        var dated = await Send("""{"type":"web_search_20260209","name":"web_search"}""");
+        Assert.Equal(HttpStatusCode.BadRequest, dated.Status);
+        Assert.StartsWith("field_not_allowed: tools[0].allowed_callers:", dated.Body!["error"]!["message"]!.GetValue<string>());
+        Assert.Equal(HttpStatusCode.OK, (await Send("""{"type":"web_search_20260209","name":"web_search","allowed_callers":["direct"]}""")).Status);
+        // Web fetch is another family: still refused.
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send("""{"type":"web_fetch_20250910","name":"web_fetch"}""")).Status);
+    }
+
+    [Theory]
+    [InlineData("""{ "tools[*]{type=mcp_toolset}": { "action": "allow" } }""", "requestFields 'tools[*]{type=mcp_toolset}'")]
+    [InlineData("""{ "tools[*]{type}": { "action": "allow", "values": ["anything"] } }""", "list of types is the platform's own")]
+    [InlineData("""{ "messages[*].content[*].citations": { "action": "strip" } }""", "'strip' is for a member at the top")]
+    [InlineData("""{ "a..b": { "action": "refuse" } }""", "not a member name")]
+    public void An_operator_rule_outside_the_grammar_or_on_a_locked_family_stops_the_platform(string fields, string expected)
+    {
+        var failure = Assert.ThrowsAny<Exception>(() => Platform(OnPlane(Seed(), "full", fields), adminKey: false));
+        Assert.Contains(expected, failure.ToString());
+    }
+
     [Fact]
     public async Task The_operator_may_allow_fast_mode_and_the_premium_reaches_the_service()
     {

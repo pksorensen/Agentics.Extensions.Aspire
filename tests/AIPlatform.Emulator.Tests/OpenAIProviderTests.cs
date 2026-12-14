@@ -212,6 +212,79 @@ public sealed class OpenAIProviderTests : IAsyncLifetime
     }
 
     [Theory]
+    [InlineData("full")]
+    [InlineData("passthrough")]
+    public async Task Nested_members_hosted_tools_and_stored_references_are_refused_by_path_and_what_is_allowed_goes_as_sent(string dataPlane)
+    {
+        var (_, c) = Platform(Seed(dataPlane));
+        var (_, key, _) = await RegisterAllAsync(c);
+        var sent = Inferences;
+        foreach (var (json, path, field) in new[]
+        {
+            ("""{"model":"chat","input":"Hej","prompt_cache_retention":"24h"}""", "/openai/v1/responses", "prompt_cache_retention"),
+            ("""{"model":"chat","input":"Hej","prompt_cache_options":{"ttl":"12h"}}""", "/openai/v1/responses", "prompt_cache_options.ttl"),
+            ("""{"model":"chat","input":"Hej","include":["reasoning.encrypted_content","everything"]}""", "/openai/v1/responses", "include[1]"),
+            ("""{"model":"chat","input":[{"type":"item_reference","id":"msg_1"}]}""", "/openai/v1/responses", "input[0].type"),
+            ("""{"model":"chat","input":[{"role":"user","content":[{"type":"input_file","file_id":"file_1"}]}]}""", "/openai/v1/responses", "input[0].content[0].file_id"),
+            ("""{"model":"chat","input":"Hej","tools":[{"type":"function","name":"f"},{"type":"file_search","vector_store_ids":["vs_1"]}]}""", "/openai/v1/responses", "tools[1].type"),
+            ("""{"model":"chat","input":"Hej","tools":[{"type":"mcp","server_url":"https://x.test"}]}""", "/openai/v1/responses", "tools[0].type"),
+            ("""{"model":"chat","input":"Hej","storage_routing":{"routing_key":"k"}}""", "/openai/v1/responses", "storage_routing"),
+            ("""{"model":"chat","messages":[{"role":"user","content":"Hej"}],"web_search_options":{}}""", "/openai/v1/chat/completions", "web_search_options"),
+            ("""{"model":"chat","messages":[{"role":"user","content":"Hej"}],"modalities":["text","audio"]}""", "/openai/v1/chat/completions", "modalities[1]"),
+            ("""{"model":"chat","messages":[{"role":"user","content":[{"type":"file","file":{"file_id":"file_1"}}]}]}""", "/openai/v1/chat/completions", "messages[0].content[0].file.file_id"),
+        })
+        {
+            var answer = await Raw(c, key, json, path);
+            Assert.Equal(HttpStatusCode.BadRequest, answer.Status);
+            Assert.Equal("field_not_allowed", answer.Body!["error"]!["code"]!.GetValue<string>());
+            Assert.Equal(field, answer.Body["error"]!["param"]!.GetValue<string>());
+            Assert.StartsWith(field + ":", answer.Body["error"]!["message"]!.GetValue<string>());
+        }
+        Assert.Equal(sent, Inferences);   // none of them reached OpenAI
+
+        // A stateless request with client tools: what the caller sent goes on, plus the two members the platform pins.
+        const string stateless = """{"model":"chat","input":"Hej","include":["reasoning.encrypted_content"],"prompt_cache_options":{"ttl":"30m"},"tools":[{"type":"function","name":"f","parameters":{"type":"object"}},{"type":"shell","environment":{"type":"local"}}]}""";
+        Assert.Equal(HttpStatusCode.OK, (await Raw(c, key, stateless, "/openai/v1/responses")).Status);
+        Assert.Equal("in_memory", LastSent["prompt_cache_retention"]!.GetValue<string>());
+        Assert.False(LastSent["store"]!.GetValue<bool>());
+        Assert.Equal("local", LastSent["tools"]![1]!["environment"]!["type"]!.GetValue<string>());
+        if (dataPlane == "passthrough")
+        {
+            var deployment = LastSent["model"]!.GetValue<string>();
+            Assert.Equal("""{"store":false,"prompt_cache_retention":"in_memory",""" + stateless[1..].Replace("\"model\":\"chat\"", $"\"model\":\"{deployment}\""),
+                Encoding.UTF8.GetString(_oa.Seen.Last(s => s.Path == "/v1/responses").Body));
+        }
+    }
+
+    [Theory]
+    [InlineData("full")]
+    [InlineData("passthrough")]
+    public async Task A_model_that_only_caches_for_a_day_goes_as_sent_in_the_eu_and_is_refused_where_its_cache_would_leave_the_region(string dataPlane)
+    {
+        var seed = Seed(dataPlane).Replace("""
+            "deployment": "gpt-5.1" }
+            """.Trim(), """
+            "deployment": "gpt-5.1" },
+                { "id": "day-eu", "family": "gpt-5.5", "protocols": ["openai.chat", "openai.responses"], "geography": ["EU"], "upstream": "openai", "deployment": "gpt-5.5" },
+                { "id": "day-global", "family": "gpt-5.5", "protocols": ["openai.chat", "openai.responses"], "geography": ["global"], "upstream": "openai", "deployment": "gpt-5.5-pro" }
+            """.Trim());
+        Assert.Contains("day-global", seed);
+        _oa.Models["gpt-5.5"] = new("gpt-5.5-2026-04-23", Reasoning: true);
+        _oa.Models["gpt-5.5-pro"] = new("gpt-5.5-pro-2026-04-23", Reasoning: true);
+        var (_, c) = Platform(seed);
+        var token = await TokenAsync(c, Mikkel);
+        var (_, key, _) = await RegisterAsync(c, token, "day", "app", new { roles = new object[] { new { name = "day-eu" }, new { name = "day-global" } }, dataBoundary = new[] { "global" } });
+        Assert.Equal(HttpStatusCode.OK, (await Raw(c, key, """{"model":"day-eu","input":"Hej"}""", "/openai/v1/responses")).Status);
+        Assert.Null(LastSent["prompt_cache_retention"]);                // no in_memory: the model takes none
+        Assert.Equal(HttpStatusCode.OK, (await Raw(c, key, """{"model":"day-eu","input":"Hej","prompt_cache_retention":"24h"}""", "/openai/v1/responses")).Status);
+        var sent = Inferences;
+        var refused = await Raw(c, key, """{"model":"day-global","messages":[{"role":"user","content":"Hej"}]}""");
+        Assert.Equal(HttpStatusCode.BadRequest, refused.Status);
+        Assert.Equal("model", refused.Body!["error"]!["param"]!.GetValue<string>());
+        Assert.Equal(sent, Inferences);
+    }
+
+    [Theory]
     [InlineData("store", "strip")]
     [InlineData("service_tier", "forward")]
     [InlineData("background", "strip")]
