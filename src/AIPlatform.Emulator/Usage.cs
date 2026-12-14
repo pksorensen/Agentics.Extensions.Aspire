@@ -9,9 +9,9 @@ namespace AIPlatform.Emulator;
 /// a sliding 60 s token window, the month's tokens (rebuilt from the ledger), a sliding 60 s request window
 /// (<c>requestsPerMinute</c>, [D9.7-4]) and the token reservations of the requests in flight.
 /// <para><b>Overshoot</b> [D9.7-7]: a request is admitted while what is settled plus what is reserved is below the
-/// limit, and reserves the most it can consume (<see cref="Reservation"/>) until its answer settles it. Parallel
-/// requests just under a limit therefore exceed it by at most one request's reservation, never by their number,
-/// as far as the reservation holds what a request consumes (see <see cref="Reservation"/> for where it does not).
+/// limit, and reserves an estimate of what it consumes (<see cref="Reservation"/>) until its answer settles it.
+/// Parallel requests just under a limit therefore exceed it by a bounded amount, never in proportion to their number:
+/// at most the limit again plus one request (see <see cref="Reservation"/> for the bound and where it does not hold).
 /// Admission is one check-and-reserve under the registration's lock.</para>
 /// </summary>
 public sealed class LimitWindows(PlatformStore store)
@@ -207,38 +207,87 @@ public sealed class LimitWindows(PlatformStore store)
 }
 
 /// <summary>
-/// The most tokens a request can consume (spec §9.7 [D9.7-7]): its input plus its output budget. The input is
-/// estimated by the body's UTF-8 length, which bounds text (a text token is at least one byte) but not content
-/// the upstream fetches or decodes (an image URL, a file reference). The output budget is <c>max_tokens</c>,
-/// <c>max_output_tokens</c> or <c>max_completion_tokens</c> at the top level, else <see cref="DefaultOutputBudget"/>,
-/// which the platform does not impose on the upstream: without a budget in the request it is an estimate, not a
-/// cap. So the overshoot is at most one reservation for text requests that name their output budget; otherwise
-/// at most the admitted requests' input beyond the estimate plus their output beyond the default.
-/// Read with a forward-only reader: nothing is parsed into a document and the body is not changed.
+/// What a request reserves against its token limits while it is in flight (spec §9.7 [D9.7-7]): an estimate of its
+/// input plus its output budget.
+/// <para><b>Input.</b> The UTF-8 bytes of the body's text (string values, member names and numbers; not the JSON
+/// syntax around them) divided by <see cref="BytesPerToken"/>, and <see cref="ImageTokens"/> for each inline image
+/// (a base64 <c>source</c> with an <c>image/</c> media type, or a <c>data:image/</c> URL), whatever its size: an image
+/// costs tokens by its pixels, not its bytes, and the upstream scales a large one down. The raw body length is not
+/// used: real agent requests are large (Claude Code's first request is 172–364 KB with <c>max_tokens</c> 32000), and
+/// reserving their bytes made one request in flight hold a 200,000-token minute alone, so every parallel request of
+/// the same registration was refused while nothing had been consumed.</para>
+/// <para><b>Output.</b> <c>max_tokens</c>, <c>max_output_tokens</c> or <c>max_completion_tokens</c> at the top level,
+/// else <see cref="DefaultOutputBudget"/>, which the platform does not impose on the upstream.</para>
+/// <para><b>The bound.</b> A text token is at least one byte, so a request's text input is at most
+/// <see cref="BytesPerToken"/> times its estimate. Admission keeps the estimates in flight below the limit, so
+/// what parallel requests consume beyond it is at most the limit again (their input beyond the estimate) plus one
+/// request's whole input and output budget, for text requests that name their budget. Not bounded by this: an
+/// image above <see cref="ImageTokens"/>, content the upstream fetches (an image URL, a file reference), and output
+/// beyond <see cref="DefaultOutputBudget"/> when the request names no budget.</para>
 /// </summary>
 internal static class Reservation
 {
     public const long DefaultOutputBudget = 4096;
 
+    /// <summary>Bytes of text per reserved input token. Ordinary text, code and JSON schemas run 3–4.5 bytes per
+    /// token; 2 holds for most other scripts too, and halves the worst case of one token per byte.</summary>
+    public const int BytesPerToken = 2;
+
+    /// <summary>Tokens reserved per inline image: above what either API charges for one image at its largest
+    /// accepted size.</summary>
+    public const long ImageTokens = 5000;
+
     public static long Of(ReadOnlySpan<byte> json)
     {
         long? budget = null;
+        long textBytes = 0, images = 0;
         try
         {
-            var reader = new System.Text.Json.Utf8JsonReader(json);
-            if (reader.Read() && reader.TokenType == System.Text.Json.JsonTokenType.StartObject)
-                while (reader.Read())
-                {
-                    if (reader.TokenType != System.Text.Json.JsonTokenType.PropertyName || reader.CurrentDepth != 1) continue;
-                    var isBudget = reader.ValueTextEquals("max_tokens"u8) || reader.ValueTextEquals("max_output_tokens"u8) || reader.ValueTextEquals("max_completion_tokens"u8);
-                    reader.Read();
-                    if (isBudget && reader.TokenType == System.Text.Json.JsonTokenType.Number && reader.TryGetInt64(out var n) && n > 0)
-                        budget = Math.Max(budget ?? 0, n);
-                    reader.Skip();
-                }
+            using var document = System.Text.Json.JsonDocument.Parse(json.ToArray());
+            var root = document.RootElement;
+            if (root.ValueKind == System.Text.Json.JsonValueKind.Object)
+                foreach (var member in root.EnumerateObject())
+                    if (member.NameEquals("max_tokens") || member.NameEquals("max_output_tokens") || member.NameEquals("max_completion_tokens"))
+                        if (member.Value.ValueKind == System.Text.Json.JsonValueKind.Number && member.Value.TryGetInt64(out var n) && n > 0)
+                            budget = Math.Max(budget ?? 0, n);
+            Walk(root, ref textBytes, ref images);
         }
-        catch (System.Text.Json.JsonException) { }
-        return json.Length + (budget ?? DefaultOutputBudget);
+        catch (System.Text.Json.JsonException)
+        {
+            return json.Length + (budget ?? DefaultOutputBudget);   // not JSON the platform can read: every byte may be a token
+        }
+        return (textBytes + BytesPerToken - 1) / BytesPerToken + images * ImageTokens + (budget ?? DefaultOutputBudget);
+    }
+
+    private static void Walk(System.Text.Json.JsonElement element, ref long bytes, ref long images)
+    {
+        switch (element.ValueKind)
+        {
+            case System.Text.Json.JsonValueKind.Object:
+                // Messages: {"type": "base64", "media_type": "image/png", "data": "…"}: the data is one image.
+                var inlineImage = element.TryGetProperty("type", out var type) && type.ValueKind == System.Text.Json.JsonValueKind.String && type.ValueEquals("base64")
+                    && element.TryGetProperty("media_type", out var media) && media.ValueKind == System.Text.Json.JsonValueKind.String
+                    && (media.GetString() ?? "").StartsWith("image/", StringComparison.OrdinalIgnoreCase);
+                foreach (var member in element.EnumerateObject())
+                {
+                    bytes += System.Text.Encoding.UTF8.GetByteCount(member.Name);
+                    if (inlineImage && member.NameEquals("data") && member.Value.ValueKind == System.Text.Json.JsonValueKind.String) { images++; continue; }
+                    Walk(member.Value, ref bytes, ref images);
+                }
+                break;
+            case System.Text.Json.JsonValueKind.Array:
+                foreach (var item in element.EnumerateArray()) Walk(item, ref bytes, ref images);
+                break;
+            case System.Text.Json.JsonValueKind.String:
+                var text = element.GetString() ?? "";
+                // Chat Completions and Responses: an image as a data URL.
+                if (text.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase)) images++;
+                else bytes += System.Text.Encoding.UTF8.GetByteCount(text);
+                break;
+            case System.Text.Json.JsonValueKind.Number:
+                bytes += element.GetRawText().Length;
+                break;
+        }
     }
 }
 

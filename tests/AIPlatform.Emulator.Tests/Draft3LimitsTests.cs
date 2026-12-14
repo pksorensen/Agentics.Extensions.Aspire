@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using AIPlatform.Emulator.Native;
 using AIPlatform.FakeGateway;
@@ -200,13 +201,13 @@ public sealed class Draft3LimitsTests : IAsyncLifetime
     [Fact]
     public async Task Parallel_requests_just_under_a_token_limit_exceed_it_by_at_most_one_reservation()
     {
-        const long limit = 300;
+        const long limit = 150;
         const int parallel = 8;
         var c = Platform(Seed(tokensPerMinute: limit));
         var (token, _, key) = await RegisterAsync(c, "burst");
         var body = Body(20);
-        // What a request reserves: its input (bounded by its UTF-8 length) plus its output budget.
-        long reservation = Encoding.UTF8.GetByteCount(body) + 20;
+        // What a request reserves: an estimate of its input plus its output budget.
+        var reservation = Reservation.Of(Encoding.UTF8.GetBytes(body));
         // Admitted while settled + reserved is below the limit: the k-th is admitted while (k-1) reservations < limit.
         var admitted = (int)Math.Ceiling(limit / (double)reservation);
         Assert.InRange(admitted, 2, parallel - 2);   // the test means something only if some are refused
@@ -255,6 +256,39 @@ public sealed class Draft3LimitsTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, (await Raw(c, key, body)).Status);
     }
 
+    /// <summary>A body the size of Claude Code's first request (172 KB of text, <c>max_tokens</c> 32000).</summary>
+    private static string AgentSized()
+    {
+        var text = string.Concat(Enumerable.Repeat("The quick brown fox jumps over the lazy dog. ", 172_000 / 45));
+        return JsonSerializer.Serialize(new { model = "gw-chat", max_tokens = 32000, messages = new[] { new { role = "user", content = text } } });
+    }
+
+    [Fact]
+    public async Task One_agent_sized_request_in_flight_does_not_refuse_the_next_on_the_default_tier()
+    {
+        // The experiment tier's 200,000 tokens per minute. Reserving the body's bytes plus max_tokens (204,000 here)
+        // made one request in flight hold the whole minute, and every parallel request was 429 with nothing consumed.
+        var c = Platform(Seed(tokensPerMinute: 200_000));
+        var (_, _, key) = await RegisterAsync(c, "agent");
+        var body = AgentSized();
+        Assert.InRange(Encoding.UTF8.GetByteCount(body), 170_000, 175_000);
+        var reservation = Reservation.Of(Encoding.UTF8.GetBytes(body));
+        Assert.InRange(reservation, 100_000, 125_000);
+
+        _gate.Closed = true;
+        var first = Raw(c, key, body);
+        var second = Raw(c, key, body);
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        while (Volatile.Read(ref _gate.Arrived) + (first.IsCompleted ? 1 : 0) + (second.IsCompleted ? 1 : 0) < 2 && DateTime.UtcNow < deadline)
+            await Task.Delay(20, Ct);
+        Assert.Equal(2, Volatile.Read(ref _gate.Arrived));   // both in flight together
+        // A third is still refused: two reservations hold the minute, so the overshoot stays bounded.
+        var third = await Raw(c, key, body);
+        Assert.Equal((HttpStatusCode)429, third.Status);
+        _gate.Open.TrySetResult();
+        Assert.All(await Task.WhenAll(first, second), r => Assert.Equal(HttpStatusCode.OK, r.Status));
+    }
+
     // ---- a caller that goes away [D9.7-7, D14-2] ----
 
     /// <summary>Sends <paramref name="json"/> and goes away once the platform has sent it upstream (it is held at the
@@ -277,7 +311,7 @@ public sealed class Draft3LimitsTests : IAsyncLifetime
     [Fact]
     public async Task A_request_the_caller_abandons_after_it_left_is_counted_and_charged_its_reservation()
     {
-        const long limit = 300;
+        const long limit = 150;
         var c = Platform(Seed(tokensPerMinute: limit));
         var (token, _, key) = await RegisterAsync(c, "abandon");
         var body = Body(20);
