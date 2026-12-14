@@ -21,9 +21,9 @@ public sealed class GitHost(EmulatorConfig config, PlatformStore store, IGitProv
     public const string ClientName = "git";
 
     private readonly SemaphoreSlim _lock = new(1, 1);
-    // One provisioning at a time: the reconcile loop, a project's creation and the proxy's reconnect all get here,
-    // and two at once could each create the repo and store different answers.
-    private readonly SemaphoreSlim _provision = new(1, 1);
+    // One provisioning per project at a time: the reconcile loop, a project's creation and the proxy's reconnect all
+    // get here, and two at once could each create the repo and store different answers. Other projects never wait.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> _provision = new(StringComparer.Ordinal);
     private bool _firstPassDone;
 
     private GitConfig Git => config.Git;
@@ -35,9 +35,10 @@ public sealed class GitHost(EmulatorConfig config, PlatformStore store, IGitProv
     public async Task<bool> ProvisionAsync(string projectId, CancellationToken ct)
     {
         if (!Git.Enabled) return false;
-        await _provision.WaitAsync(ct);
+        var gate = _provision.GetOrAdd(projectId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
         try { return await ProvisionOnceAsync(projectId, ct); }
-        finally { _provision.Release(); }
+        finally { gate.Release(); }
     }
 
     private async Task<bool> ProvisionOnceAsync(string projectId, CancellationToken ct)
