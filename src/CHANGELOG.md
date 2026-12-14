@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.5.0](https://github.com/pksorensen/Agentics.Extensions.Aspire/compare/v0.4.0...v0.5.0) (2026-12-14)
+
+
+### ⚠ BREAKING CHANGES
+
+* **ai:** requests carrying a Vercel providerOptions.gateway, models, provider or provider_options, or LiteLLM fallbacks, now get the platform's 400 instead of a 200 with the member removed; Responses requests carrying store:true, background:true, previous_response_id, conversation or prompt, and premium service_tier/speed values, are refused on every upstream.
+
+### Bug Fixes
+
+* **ai:** fail closed on unreadable bodies and cover every provider ([2ca6bde](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/2ca6bde2a8fd522552edce6a57084569e7d94615))
+* **ai:** refuse compliance-affecting request members on both data planes ([704a194](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/704a19453abd0fe1175bce603507f98ce3a40412))
+* **emulator:** align request-member checks with AI Platform Protocol Draft 3 ([5af89f3](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/5af89f3a473ca02afe83876fa0afa2124466f501))
+* **emulator:** remove a parent and its stripped child as one deletion on the passthrough plane ([e6bb56a](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/e6bb56a2031ef262853748aa4b11e948221f125c))
+* **emulator:** remove attribution members on the passthrough plane instead of refusing them ([abbe82d](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/abbe82d85a7fbc4dacdd8a03a4ab4f50ae05129b))
+
 ## [0.4.0](https://github.com/pksorensen/Agentics.Extensions.Aspire/compare/v0.3.1...v0.4.0) (2026-12-14)
 
 
