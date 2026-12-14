@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Text.Json.Nodes;
 using System.Xml.Linq;
 using AIPlatform.Emulator.Native;
@@ -242,6 +243,41 @@ public sealed class AzureApimProviderTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, chat.Status);
         var seen = Assert.Single(_arm.Calls, call => call.Path == "/openai/v1/chat/completions");
         Assert.Equal("Bearer " + native, seen.Authorization);
+    }
+
+    // ---- compliance-affecting members: Azure OpenAI stores Responses by default too ----
+
+    [Fact]
+    public async Task Through_the_gateway_a_response_is_never_stored_and_premium_or_stored_state_is_refused()
+    {
+        var (_, c) = Platform(Seed(keys: "mirrored", auth: "token"));
+        var (_, key, _) = await RegisterAsync(c);
+        Task<(HttpStatusCode Status, JsonNode? Body, HttpResponseMessage Response)> Post(string path, JsonObject body, bool anthropic = false) =>
+            SendAsync(c, HttpMethod.Post, path, null, body, r =>
+            {
+                if (anthropic) { r.Headers.TryAddWithoutValidation("x-api-key", key); r.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01"); }
+                else r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+            });
+
+        Assert.Equal(HttpStatusCode.OK, (await Post("/openai/v1/responses", new JsonObject { ["model"] = "chat", ["input"] = "Hej" })).Status);
+        var sent = Assert.Single(_arm.Calls, call => call.Path == "/openai/v1/responses");
+        Assert.False(JsonNode.Parse(sent.Body)!["store"]!.GetValue<bool>());   // passthrough: inserted as bytes
+
+        foreach (var (path, body, field, anthropic) in new (string, JsonObject, string, bool)[]
+        {
+            ("/openai/v1/responses", new JsonObject { ["model"] = "chat", ["input"] = "Hej", ["store"] = true }, "store", false),
+            ("/openai/v1/responses", new JsonObject { ["model"] = "chat", ["input"] = "Hej", ["previous_response_id"] = "resp_0" }, "previous_response_id", false),
+            ("/openai/v1/chat/completions", new JsonObject { ["model"] = "chat", ["data_sources"] = new JsonArray(new JsonObject { ["type"] = "azure_search" }), ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "Hej" }) }, "data_sources", false),
+            ("/openai/v1/chat/completions", new JsonObject { ["model"] = "chat", ["service_tier"] = "priority", ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "Hej" }) }, "service_tier", false),
+            ("/anthropic/v1/messages", new JsonObject { ["model"] = "code", ["max_tokens"] = 16, ["speed"] = "fast", ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "Hej" }) }, "speed", true),
+            ("/anthropic/v1/messages", new JsonObject { ["model"] = "code", ["max_tokens"] = 16, ["inference_geo"] = "us", ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "Hej" }) }, "inference_geo", true),
+        })
+        {
+            var answer = await Post(path, body, anthropic);
+            Assert.Equal(HttpStatusCode.BadRequest, answer.Status);
+            Assert.Contains(field + ":", answer.Body!.ToJsonString());
+        }
+        Assert.Single(_arm.Calls, call => call.Path is "/openai/v1/responses" or "/openai/v1/chat/completions" || call.Path.StartsWith("/anthropic/"));
     }
 
     // ---- usage ----
@@ -637,6 +673,12 @@ public sealed class AzureApimProviderTests : IAsyncLifetime
                 });
             });
 
+            app.MapPost("/openai/v1/responses", () => Results.Json(new
+            {
+                id = "resp_1", @object = "response", model = "gpt-5-mini", status = "completed",
+                output = new[] { new { type = "message", role = "assistant", content = new[] { new { type = "output_text", text = "Hej" } } } },
+                usage = new { input_tokens = 3, output_tokens = 1, total_tokens = 4 },
+            }));
             app.MapPost("/openai/v1/chat/completions", () => Results.Json(new
             {
                 id = "chatcmpl-1", @object = "chat.completion", model = "gpt-5-mini",

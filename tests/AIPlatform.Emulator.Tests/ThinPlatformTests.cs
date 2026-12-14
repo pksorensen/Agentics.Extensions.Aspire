@@ -528,4 +528,41 @@ public sealed class ThinPlatformTests : IAsyncLifetime
         public Task RevokeAsync(NativeKeyRef key, CancellationToken ct) => Note("revoke", key);
         public Task<IReadOnlyList<NativeUsage>?> UsageAsync(NativeKeyRef key, DateTimeOffset since, CancellationToken ct) => Task.FromResult<IReadOnlyList<NativeUsage>?>(null);
     }
+
+    // ---- compliance-affecting members on a fake-gateway upstream and a kind-fake upstream ----
+
+    [Theory]
+    [InlineData("full")]
+    [InlineData("passthrough")]
+    public async Task The_baseline_holds_on_a_fake_gateway_and_operator_rules_reach_a_fake_upstream(string dataPlane)
+    {
+        var seed = Seed(dataPlane, FakeGatewayNative)
+            .Replace("{ \"id\": \"fake\", \"kind\": \"fake\" }", "{ \"id\": \"fake\", \"kind\": \"fake\", \"requestFields\": { \"temperature\": { \"action\": \"refuse\", \"reason\": \"Tangkraft fixes sampling\" } } }");
+        var (_, c) = Platform(seed);
+        var (_, key, _) = await RegisterAllAsync(c);
+        Task<(HttpStatusCode Status, JsonNode? Body, HttpResponseMessage Response)> Post(string path, JsonObject body) =>
+            SendAsync(c, HttpMethod.Post, path, null, body, r =>
+            {
+                if (path.StartsWith("/anthropic")) { r.Headers.TryAddWithoutValidation("x-api-key", key); r.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01"); }
+                else r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+            });
+        JsonArray Hej() => new(new JsonObject { ["role"] = "user", ["content"] = "Hej" });
+
+        var before = _gw.Seen.Count;
+        foreach (var (path, body, field) in new (string, JsonObject, string)[]
+        {
+            ("/openai/v1/chat/completions", new JsonObject { ["model"] = "gw-chat", ["store"] = true, ["messages"] = Hej() }, "store"),
+            ("/openai/v1/chat/completions", new JsonObject { ["model"] = "gw-chat", ["service_tier"] = "priority", ["messages"] = Hej() }, "service_tier"),
+            ("/anthropic/v1/messages", new JsonObject { ["model"] = "gw-chat", ["max_tokens"] = 16, ["speed"] = "fast", ["messages"] = Hej() }, "speed"),
+            ("/openai/v1/chat/completions", new JsonObject { ["model"] = "chat-a", ["temperature"] = 0.1, ["messages"] = Hej() }, "temperature"),
+        })
+        {
+            var answer = await Post(path, body);
+            Assert.Equal(HttpStatusCode.BadRequest, answer.Status);
+            Assert.Contains(field + ":", answer.Body!.ToJsonString());
+        }
+        Assert.Equal(before, _gw.Seen.Count);
+        Assert.Equal(HttpStatusCode.OK, (await Post("/openai/v1/chat/completions", new JsonObject { ["model"] = "gw-chat", ["store"] = false, ["messages"] = Hej() })).Status);
+        Assert.Equal(HttpStatusCode.OK, (await Post("/openai/v1/chat/completions", new JsonObject { ["model"] = "chat-a", ["messages"] = Hej() })).Status);
+    }
 }

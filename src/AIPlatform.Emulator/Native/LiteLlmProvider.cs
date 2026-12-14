@@ -32,9 +32,11 @@ public sealed class LiteLlmProvider(IHttpClientFactory http) : INativeKeyProvide
     // platform's own keyPrefix to be "sk-". Authorization alone is enough on both API surfaces.
     /// <summary>Request members by which a caller routes the proxy to other model groups than the one asked for
     /// (read in v1.113.4's <c>proxy/auth/auth_utils.py</c>, <c>_FALLBACK_FIELDS</c> and <c>router_settings_override</c>),
-    /// chooses or turns off the proxy's guardrails (<c>guardrails</c>, <c>metadata.guardrails</c>, documented), or
+    /// chooses or turns off the proxy's guardrails (<c>guardrails</c>, <c>metadata.guardrails</c>, documented), picks a
+    /// deployment by tag (<c>tags</c>, <c>metadata.tags</c>, documented), or
     /// brings its own deployment (<c>user_config</c>, <c>api_base</c>, <c>base_url</c>, documented client-side
-    /// configuration). The proxy checks client fallbacks against the key's models, so a caller cannot leave its grant,
+    /// configuration; v1.113.4 itself bans these unless an admin allows them, so this is the second lock). The proxy
+    /// checks client fallbacks against the key's models, so a caller cannot leave its grant,
     /// but it could move a request to another granted model that the platform then counts as the one asked for.
     /// Refused on both data planes.</summary>
     private static readonly FieldRule[] ProxyFields =
@@ -43,6 +45,9 @@ public sealed class LiteLlmProvider(IHttpClientFactory http) : INativeKeyProvide
             .Select(f => FieldRule.Refuse(f, "the proxy's routing is set by the platform", locked: true)),
         FieldRule.Refuse("guardrails", "the proxy's guardrails are set by the platform", locked: true),
         FieldRule.Refuse("metadata.guardrails", "the proxy's guardrails are set by the platform", locked: true),
+        // Tag-based routing picks among a model group's deployments, which may be in other regions (documented).
+        FieldRule.Refuse("tags", "tag routing picks the proxy's deployment, which is set by the platform", locked: true),
+        FieldRule.Refuse("metadata.tags", "tag routing picks the proxy's deployment, which is set by the platform", locked: true),
         .. new[] { "user_config", "api_base", "base_url" }
             .Select(f => FieldRule.Refuse(f, "the proxy's deployments are set by the platform", locked: true)),
     ];

@@ -121,11 +121,24 @@ public sealed class RequestFieldsTests
         Assert.True(Check("""{"user_profile_id":"x"}""", forwarded).Refused);
     }
 
-    [Fact]
-    public void Not_json_is_left_for_the_upstream_to_answer()
+    [Theory]
+    [InlineData("not json")]
+    [InlineData("""{"model":"m","x":NaN,"store":true}""")]
+    [InlineData("""{"model":"m",/* c */"store":true}""")]
+    [InlineData("""{"model":"m","store":true,}""")]
+    [InlineData("""{"model":"m","\uD800store":true}""")]
+    public void A_body_the_reader_cannot_walk_is_refused_not_passed(string json)
     {
-        Assert.False(Check("not json", Rules).Refused);
-        Assert.False(Check("[1,2]", Rules).Refused);
+        var verdict = Check(json, Rules, passthrough: true);
+        Assert.True(verdict.Refused);
+        Assert.Equal("body", verdict.Field);
+    }
+
+    [Fact]
+    public void Nesting_beyond_the_readers_depth_is_refused_not_passed()
+    {
+        var deep = new string('[', 70) + new string(']', 70);
+        Assert.True(Check($$"""{"model":"m","x":{{deep}},"store":true}""", Rules, passthrough: true).Refused);
     }
 
     private static int CountOf(string text, string what)

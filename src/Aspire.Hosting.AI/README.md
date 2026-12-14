@@ -217,13 +217,14 @@ drops or rewrites what the caller explicitly asked for. It only fills in a membe
 | Responses | `previous_response_id`, `conversation`, `prompt` | refused | state stored at the model service, shared by every registration on the upstream's key |
 | Chat, Responses | `service_tier` | `auto` or `default` | `flex`, `scale` and `priority` change price and processing |
 | Chat | `store` | only `false`, nothing added | stored completions are opt-in |
+| Chat | `data_sources` | refused | Azure OpenAI then reads a search index or database the caller names |
 | Messages | `speed` | only `standard` | fast mode is premium-priced |
 | Messages | `service_tier` | `auto` or `standard_only` | Priority Tier capacity is the operator's commitment |
 | Messages | `inference_geo` | Anthropic: `us` when the model is declared `US` (sent when absent), `global` when declared `global`; everywhere else refused | US-only inference is 1.1× and must match the published geography |
 | Messages | `user_profile_id` | refused, always | the platform's own attribution |
 | Vercel | `providerOptions.gateway`, `models`, `provider`, `provider_options` | refused, always | the gateway's routing, region, retention and training are the platform's |
 | Vercel | `user`, `safety_identifier` | removed (full plane only; Vercel is never passthrough) | reporting labels billed in the operator's spend report, no effect on processing |
-| LiteLLM | `fallbacks`, `context_window_fallbacks`, `content_policy_fallbacks`, `router_settings_override`, `guardrails`, `metadata.guardrails`, `user_config`, `api_base`, `base_url` | refused, always | routing, guardrails and deployments are the proxy's operator's |
+| LiteLLM | `fallbacks`, `context_window_fallbacks`, `content_policy_fallbacks`, `router_settings_override`, `guardrails`, `metadata.guardrails`, `tags`, `metadata.tags`, `user_config`, `api_base`, `base_url` | refused, always | routing (a tag can pick a deployment in another region), guardrails and deployments are the proxy's operator's |
 
 A member removed on the full plane is refused on the passthrough plane, which does not rewrite bodies; a member
 sent when absent is inserted as bytes there, as the model name is replaced. `count_tokens` is checked but gets no
@@ -231,8 +232,15 @@ inserted member (the API refuses `inference_geo` there). Headers that select an 
 user profile (`openai-organization`, `openai-project`, `anthropic-workspace-id`, `anthropic-user-profile-id`, the
 gateway's `ai-*` and `x-vercel-*`) never leave the platform.
 
+**Only where the platform carries the request.** Published with `PublishAsAzureApiManagement`, inference goes from
+API Management straight to Foundry, and none of these rules is in its policies yet.
+
 The operator changes a rule per upstream, unless the platform sets the member itself ("always" above, and
-Anthropic's `inference_geo`): such an attempt stops the platform at start.
+Anthropic's `inference_geo`): such an attempt stops the platform at start. A rule is keyed by member alone, so on
+an upstream that serves several protocols it replaces each protocol's rule of that name (`service_tier` means
+different values on Chat and Messages): give `protocols` to keep it to one. The Hetzner row (`store: false` sent on
+Responses) is assumed to be accepted by the live service, not measured; `Forward` on `store` for that upstream is
+the way out if it is not.
 
 ```csharp
 ai.WithRequestField("anthropic", "speed", AIRequestFieldAction.Allow, ["standard", "fast"])

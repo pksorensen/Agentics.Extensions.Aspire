@@ -284,6 +284,50 @@ public sealed class HetznerProviderTests : IAsyncLifetime
         Assert.Equal("zai-org/GLM-5.3-Flash", JsonNode.Parse(_hz.Last.Body)!["model"]!.GetValue<string>());
     }
 
+    // ---- compliance-affecting members: the protocol baseline on an upstream with no rules of its own ----
+
+    [Theory]
+    [InlineData("full")]
+    [InlineData("passthrough")]
+    public async Task The_protocol_baseline_holds_on_hetzner_and_an_operator_rule_reaches_only_its_protocol(string dataPlane)
+    {
+        var seed = Seed("shared").Replace("\"apiKeyVariable\": \"HETZNER_KEY\",",
+            "\"apiKeyVariable\": \"HETZNER_KEY\", \"dataPlane\": \"" + dataPlane + "\", \"requestFields\": { \"service_tier\": { \"action\": \"allow\", \"values\": [\"auto\", \"flex\"], \"protocols\": [\"openai.chat\"] } },");
+        var (_, c) = Platform(seed);
+        var (_, key, _) = await RegisterAllAsync(c);
+        int Inferences() => _hz.Seen.Count(s => s.Path is "/v1/responses" or "/v1/chat/completions" or "/v1/messages");
+        JsonObject LastSent() => (JsonObject)JsonNode.Parse(_hz.Seen.Last(s => s.Path is "/v1/responses" or "/v1/chat/completions" or "/v1/messages").Body)!;
+        Task<(HttpStatusCode Status, JsonNode? Body, HttpResponseMessage Response)> Post(string path, JsonObject body) =>
+            SendAsync(c, HttpMethod.Post, path, null, body, r =>
+            {
+                if (path.StartsWith("/anthropic")) { r.Headers.TryAddWithoutValidation("x-api-key", key); r.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01"); }
+                else r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+            });
+        JsonArray Hej() => new(new JsonObject { ["role"] = "user", ["content"] = "Hej" });
+
+        Assert.Equal(HttpStatusCode.OK, (await Post("/openai/v1/responses", new JsonObject { ["model"] = "chat", ["input"] = "Hej" })).Status);
+        Assert.False(LastSent()["store"]!.GetValue<bool>());
+        Assert.Equal(HttpStatusCode.OK, (await Post("/openai/v1/chat/completions", new JsonObject { ["model"] = "chat", ["service_tier"] = "flex", ["messages"] = Hej() })).Status);
+        Assert.Equal("flex", LastSent()["service_tier"]!.GetValue<string>());
+        // The operator's rule is for chat only: Messages keeps its own baseline.
+        Assert.Equal(HttpStatusCode.OK, (await Post("/anthropic/v1/messages", new JsonObject { ["model"] = "chat", ["max_tokens"] = 16, ["service_tier"] = "standard_only", ["messages"] = Hej() })).Status);
+
+        var before = Inferences();
+        foreach (var (path, body, field) in new (string, JsonObject, string)[]
+        {
+            ("/openai/v1/responses", new JsonObject { ["model"] = "chat", ["input"] = "Hej", ["background"] = true }, "background"),
+            ("/openai/v1/responses", new JsonObject { ["model"] = "chat", ["input"] = "Hej", ["service_tier"] = "flex" }, "service_tier"),
+            ("/anthropic/v1/messages", new JsonObject { ["model"] = "chat", ["max_tokens"] = 16, ["speed"] = "fast", ["messages"] = Hej() }, "speed"),
+            ("/anthropic/v1/messages", new JsonObject { ["model"] = "chat", ["max_tokens"] = 16, ["inference_geo"] = "global", ["messages"] = Hej() }, "inference_geo"),
+        })
+        {
+            var answer = await Post(path, body);
+            Assert.Equal(HttpStatusCode.BadRequest, answer.Status);
+            Assert.Contains(field + ":", answer.Body!.ToJsonString());
+        }
+        Assert.Equal(before, Inferences());
+    }
+
     [Fact]
     public async Task Errors_map_to_spec_errors_and_never_to_invalid_credential()
     {

@@ -87,6 +87,8 @@ public static class RequestFields
     [
         FieldRule.Allow("store", "a stored completion is kept by the model service", false),
         FieldRule.Allow("service_tier", "another service tier changes the price and how the request is processed", "auto", "default"),
+        // Azure OpenAI "on your data": the service itself calls a search index or database the caller names.
+        FieldRule.Refuse("data_sources", "it makes the model service read from a data source the caller names"),
     ];
 
     private static readonly FieldRule[] Messages =
@@ -145,6 +147,7 @@ public static class RequestFields
         try
         {
             var reader = new Utf8JsonReader(json);
+            // Not an object: ModelPeek.Read already refused it (a request body is a JSON object).
             if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) return Verdict.Pass;
             while (reader.Read())
             {
@@ -161,7 +164,13 @@ public static class RequestFields
                 else reader.Skip();
             }
         }
-        catch (JsonException) { return Verdict.Pass; }   // not JSON: the upstream answers that, nothing ruled can be in it
+        // Fail closed: a body the reader cannot walk (too deep, NaN, comments, a bad escape in a name) is not sent on
+        // unjudged. ModelPeek.Read, which uses the same reader, already answers such a body with a 400 before this
+        // check runs; this is the second lock, not the first.
+        catch (Exception e) when (e is JsonException or InvalidOperationException or ArgumentException)
+        {
+            return new Verdict("body", "The request body is not JSON this platform can read; nothing was sent.", [], []);
+        }
 
         var strip = new List<string>();
         var inserts = new List<(string, JsonNode)>();

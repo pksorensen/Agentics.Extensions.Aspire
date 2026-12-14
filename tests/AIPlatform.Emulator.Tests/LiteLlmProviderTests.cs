@@ -254,7 +254,7 @@ public sealed class LiteLlmProviderTests : IAsyncLifetime
         foreach (var (field, value) in new (string, JsonNode)[]
         {
             ("guardrails", new JsonArray("none")), ("metadata", new JsonObject { ["guardrails"] = new JsonObject { ["hide_secrets"] = false } }),
-            ("api_base", "http://elsewhere.test"), ("user_config", new JsonObject()), ("router_settings_override", new JsonObject()),
+            ("tags", new JsonArray("eu-west")), ("api_base", "http://elsewhere.test"), ("user_config", new JsonObject()), ("router_settings_override", new JsonObject()),
         })
         {
             var body = new JsonObject { ["model"] = "lite-chat", ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "Hej" }), [field] = value };
