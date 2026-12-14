@@ -99,6 +99,14 @@ public sealed class StreamMismatchTests : IAsyncLifetime
         return factory.CreateClient();
     }
 
+    /// <summary>The one usage row of the project, for the developer who called (spec §14.2).</summary>
+    private static async Task<JsonNode> UsageAsync(HttpClient c)
+    {
+        var usage = await SendAsync(c, HttpMethod.Get, "/api/v1/usage?project=kundeservice", await TokenAsync(c, Mikkel));
+        Assert.NotNull(usage.Body!["completeThrough"]);
+        return Assert.Single(usage.Body!["rows"]!.AsArray())!;
+    }
+
     private static async Task<string> KeyAsync(HttpClient c)
     {
         var (_, key, _) = await RegisterAsync(c, await TokenAsync(c, Mikkel), "kundeservice", "assistent",
@@ -184,6 +192,12 @@ public sealed class StreamMismatchTests : IAsyncLifetime
                 Assert.DoesNotContain(events, e => e.Event == "message_stop");
                 break;
         }
+
+        // Spec §14.2 [D14-2]: the upstream answered both, so both are counted. The cut one's final count was never
+        // read: it is an unmetered request.
+        var row = await UsageAsync(c);
+        Assert.Equal(2, row["requests"]!.GetValue<long>());
+        Assert.Equal(1, row["unmeteredRequests"]!.GetValue<long>());
     }
 
     [Theory]
@@ -203,5 +217,27 @@ public sealed class StreamMismatchTests : IAsyncLifetime
         else
             Assert.Equal("model_unavailable", r.Body!["error"]!["code"]!.GetValue<string>());
         Assert.DoesNotContain("fake-eu-chat", r.Body!.ToJsonString());
+
+        // Refused after the upstream answered (spec §14.2 [D14-2]): counted, without tokens it never reported.
+        var row = await UsageAsync(c);
+        Assert.Equal(1, row["requests"]!.GetValue<long>());
+        Assert.Equal(1, row["unmeteredRequests"]!.GetValue<long>());
+    }
+
+    [Fact]
+    public async Task A_whole_answer_from_another_model_is_refused_and_counted_with_its_tokens()
+    {
+        var c = Platform();
+        var key = await KeyAsync(c);
+        var r = await SendAsync(c, HttpMethod.Post, "/openai/v1/chat/completions", key,
+            new { model = "chat-fast", messages = new[] { new { role = "user", content = "Hej [[vercel:other-model]]" } } });
+        Assert.Equal(HttpStatusCode.BadGateway, r.Status);
+        Assert.Equal("model_unavailable", r.Body!["error"]!["code"]!.GetValue<string>());
+
+        // Spec §14.2 [D14-2]: the upstream answered and reported its tokens, so the request is counted with them.
+        var row = await UsageAsync(c);
+        Assert.Equal(1, row["requests"]!.GetValue<long>());
+        Assert.True(row["inputTokens"]!.GetValue<long>() + row["outputTokens"]!.GetValue<long>() > 0, row.ToJsonString());
+        Assert.Null(row["unmeteredRequests"]);
     }
 }

@@ -449,8 +449,9 @@ internal static class DataPlane
         string? presentedKey = null;
         if (admission is not null) admission.Forwarded = true;
 
-        // The usage tee: the ledger, and the admission settled with what the request consumed.
-        void Meter(TokenCount? usage)
+        // Spec §14.2 [D14-2]: what the upstream answered may be billed, so it is counted, whether or not the caller
+        // gets it. Tokens the platform did not see in full make it an unmetered request.
+        void Meter(TokenCount? usage, bool partial)
         {
             if (countOnly) return;
             var record = new UsageRecord
@@ -458,7 +459,7 @@ internal static class DataPlane
                 Ts = now, Project = reg.Project, App = reg.App, Stage = reg.Stage, Developer = holder.Credential.Developer,
                 CredentialId = holder.Credential.Id, PlatformModel = model.Id, Geography = string.Join(",", model.Geography),
                 Requests = 1, InputTokens = usage?.Input ?? 0, OutputTokens = usage?.Output ?? 0, CachedInputTokens = usage?.Cached ?? 0,
-                UsageMissing = usage is null,
+                UsageMissing = usage is null || partial,
             };
             if (admission is not null) admission.Settle(record.InputTokens + record.OutputTokens, now);
             else windows.Add(reg.Key, record.InputTokens + record.OutputTokens, now);
@@ -554,11 +555,14 @@ internal static class DataPlane
                     });
                 if (relay.Mismatch && !context.Response.HasStarted)
                 {
+                    Meter(relay.Usage, partial: true);
                     context.Response.Headers.Clear();
                     await Upstream(context, protocol, "model_unavailable", "The model service answered from a model other than the one granted.").ExecuteAsync(context);
                     return;
                 }
                 usage = relay.Usage;
+                // Ended early on another model: the upstream's final count was never read.
+                if (relay.Mismatch) { Meter(usage, partial: true); return; }
             }
             else
             {
@@ -574,6 +578,7 @@ internal static class DataPlane
                                 // A routing upstream served another model than the one granted (a steering field the
                                 // provider did not know to remove): the answer is not the grant's, so it is not relayed.
                                 log.LogWarning("Upstream {Upstream} answered from model {Served} for {Registration}, which was granted {Model}; refused", upstream.Id, other, reg.Key, model.Id);
+                                Meter(TokenCount.From(json["usage"] as JsonObject), partial: false);
                                 context.Response.Headers.Clear();
                                 await Upstream(context, protocol, "model_unavailable", "The model service answered from a model other than the one granted.").ExecuteAsync(context);
                                 return;
@@ -601,7 +606,7 @@ internal static class DataPlane
             }
 
             // 8. Usage tee. Counting tokens is not inference.
-            if (response.IsSuccessStatusCode) Meter(usage);
+            if (response.IsSuccessStatusCode) Meter(usage, partial: false);
         }
     }
 
