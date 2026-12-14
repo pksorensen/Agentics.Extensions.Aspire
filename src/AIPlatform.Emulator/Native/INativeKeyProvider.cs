@@ -116,8 +116,9 @@ public interface INativeKeyProvider
     IReadOnlyList<FieldRule> RequestFields(UpstreamConfig upstream, string protocol, ModelConfig model) => [];
 
     // ---- optional: a provider that shapes the full data plane's traffic (default: as it comes) ----
-    // None of these run on the passthrough plane, which sends the caller's body as it came. Body members by which a
-    // caller could steer the upstream belong in RequestFields, which both planes check; PrepareBody is for what the
+    // None of these run on the passthrough plane, which sends the caller's body as it came apart from the model name and
+    // the RequestFields verdict (byte edits). Body members by which a caller could steer the upstream belong in
+    // RequestFields, which both planes check and apply; PrepareBody is for what the
     // platform adds itself. The caller's ai-model-id header is removed for every upstream by the platform's own
     // denylist (DataPlane.UpstreamOnly).
 
@@ -218,11 +219,12 @@ public interface INativeKeyPoolAdmin
 /// <param name="RelayedResponseHeaders">An allowlist: when set, only these upstream response headers reach the
 /// caller (the platform's own <c>ai-platform-*</c> are added after). Null: every header but the denylists.</param>
 /// <param name="PlatformOwnedBodyFields">Top-level request body members with the meaning of something the platform
-/// sets itself (e.g. Anthropic's <c>user_profile_id</c>, the body form of the attribution header). A caller's
-/// request that carries one is the platform's own 400, on the full and the passthrough data plane alike, whatever
-/// the provider's settings: neither plane may send a caller-chosen value on. Shorthand for a
-/// <see cref="FieldRule.Locked"/> <see cref="FieldAction.Refuse"/> rule on every protocol
-/// (<see cref="INativeKeyProvider.RequestFields"/>).</param>
+/// sets itself and that change nothing about how a request is processed (an attribution id, e.g. Anthropic's
+/// <c>user_profile_id</c>, the body form of the attribution header). A caller's value is removed, on the full and the
+/// passthrough data plane alike, whatever the provider's settings: neither plane may send a caller-chosen value on
+/// (spec §9.10 rule 3). Shorthand for a <see cref="FieldRule.Locked"/> <see cref="FieldAction.Strip"/> rule on every
+/// protocol (<see cref="INativeKeyProvider.RequestFields"/>). A member that changes processing belongs in
+/// <see cref="INativeKeyProvider.RequestFields"/> as a refusal instead.</param>
 public sealed record NativeCapabilities(
     bool PerCredentialKeys = false,
     bool CallerChosenKey = false,

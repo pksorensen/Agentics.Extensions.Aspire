@@ -24,6 +24,13 @@ var mode = (config["UpstreamKeys"] ?? "shared").Trim().ToLowerInvariant();
 if (mode is not ("shared" or "pool"))
     throw new InvalidOperationException($"Anthropic:UpstreamKeys is '{config["UpstreamKeys"]}'. Use shared or pool.");
 var poolSize = config.GetValue("PoolSize", 2);
+// Anthropic:DataPlane = full (the platform parses and rebuilds each request) | passthrough (it forwards the bytes).
+var plane = (config["DataPlane"] ?? "full").Trim().ToLowerInvariant() switch
+{
+    "full" => AIDataPlane.Full,
+    "passthrough" => AIDataPlane.Passthrough,
+    _ => throw new InvalidOperationException($"Anthropic:DataPlane is '{config["DataPlane"]}'. Use full or passthrough."),
+};
 if (mode == "pool" && poolSize < 1) throw new InvalidOperationException($"Anthropic:PoolSize is {poolSize}; a pool needs at least 1 key.");
 
 void Anthropic(AnthropicOptions a)
@@ -31,6 +38,7 @@ void Anthropic(AnthropicOptions a)
     // One Anthropic user profile per registration, sent as anthropic-user-profile-id, so a safety action lands on that
     // registration and not on the whole organisation.
     a.Attribution = config.GetValue("Attribution", true);
+    a.DataPlane = plane;
     a.ReferencePrefix = config["ReferencePrefix"];
     a.Instance = config["Instance"];
     a.Models(m => m

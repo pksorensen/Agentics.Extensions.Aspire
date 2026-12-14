@@ -364,6 +364,7 @@ internal static class DataPlane
         var body = (JsonObject)JsonNode.Parse(raw)!;
         body["model"] = model.Deployment;
         Native.RequestFields.Apply(body, verdict);
+        if (verdict.Strip.Count > 0) log.LogInformation("Removed {Members} for {Registration} on {Upstream} ({Protocol})", string.Join(", ", verdict.Strip), reg.Key, upstream.Id, protocol);
         var stream = body["stream"] is JsonValue sv && sv.GetValueKind() == JsonValueKind.True;
         var dropUsageChunk = false;
         if (protocol == "openai.chat" && stream)

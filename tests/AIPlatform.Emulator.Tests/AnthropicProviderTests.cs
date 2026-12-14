@@ -482,14 +482,15 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
     }
 
     /// <summary>The Messages API takes <c>user_profile_id</c> in the body too and uses it when no header is present
-    /// (measured): a caller who sends one would choose the attribution. The platform owns it: its own 400, on both
-    /// data planes, attribution on or off, and nothing is sent upstream.</summary>
+    /// (measured): a caller who sends one would choose the attribution. The platform owns it (spec §9.10 rule 3): it is
+    /// removed on both data planes, attribution on or off, so the request goes on attributed only as the platform
+    /// attributes it, and the caller's value never reaches the service.</summary>
     [Theory]
     [InlineData("on", "full")]
     [InlineData("off", "full")]
     [InlineData("on", "passthrough")]
     [InlineData("off", "passthrough")]
-    public async Task A_callers_body_user_profile_id_is_the_platforms_400_and_never_reaches_the_service(string attribution, string plane)
+    public async Task A_callers_body_user_profile_id_is_removed_and_never_reaches_the_service(string attribution, string plane)
     {
         var seed = Seed(attribution: attribution).Replace("\"apiKeyVariable\": \"ANTHROPIC_KEY\",", $"\"apiKeyVariable\": \"ANTHROPIC_KEY\", \"dataPlane\": \"{plane}\",");
         var (_, c) = Platform(seed, adminKey: false);
@@ -497,6 +498,7 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, (await Messages(c, key, Body("chat-fast"))).Status);
         var profiles = _org.Profiles.Keys.ToList();
         var creates = _org.ProfileCreates;
+        var platformProfile = LastInference.Headers.GetValueOrDefault("anthropic-user-profile-id");
         // A profile the organisation really has: the spoof the service would accept.
         var victim = "uprof_01" + new string('V', 22);
         _org.EverMade[victim] = true;
@@ -505,13 +507,12 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
         foreach (var value in new object[] { victim, 1 })
         {
             var answer = await Messages(c, key, BodyWith("user_profile_id", value));
-            Assert.Equal(HttpStatusCode.BadRequest, answer.Status);
-            Assert.Equal("invalid_request_error", answer.Body!["error"]!["type"]!.GetValue<string>());
-            Assert.StartsWith("field_not_allowed: user_profile_id:", answer.Body["error"]!["message"]!.GetValue<string>());
-            Assert.DoesNotContain(victim, answer.Body.ToJsonString());
+            Assert.Equal(HttpStatusCode.OK, answer.Status);
+            Assert.False(LastSent.ContainsKey("user_profile_id"));
+            Assert.Equal(platformProfile, LastInference.Headers.GetValueOrDefault("anthropic-user-profile-id"));
             answer = await Messages(c, key, BodyWith("user_profile_id", value, count: true), path: "/anthropic/v1/messages/count_tokens");
-            Assert.Equal(HttpStatusCode.BadRequest, answer.Status);
-            Assert.StartsWith("field_not_allowed: user_profile_id:", answer.Body!["error"]!["message"]!.GetValue<string>());
+            Assert.Equal(HttpStatusCode.OK, answer.Status);
+            Assert.False(LastSent.ContainsKey("user_profile_id"));
         }
         // An escaped member name is the same member.
         var escaped = await SendAsync(c, HttpMethod.Post, "/anthropic/v1/messages", null, null, r =>
@@ -521,13 +522,41 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
             r.Content = new StringContent($$"""{"model":"chat-fast","max_tokens":64,"messages":[{"role":"user","content":"Hi"}],"user\u005fprofile_id":"{{victim}}"}""",
                 System.Text.Encoding.UTF8, "application/json");
         });
-        Assert.Equal(HttpStatusCode.BadRequest, escaped.Status);
+        Assert.Equal(HttpStatusCode.OK, escaped.Status);
+        if (plane == "passthrough")
+            Assert.EndsWith("""[{"role":"user","content":"Hi"}]}""", System.Text.Encoding.UTF8.GetString(LastInference.Body));   // the member and its comma, nothing else
 
-        Assert.Equal(before, Inferences);   // none of them was sent on
+        Assert.Equal(before + 5, Inferences);   // each went on, without the member
         Assert.DoesNotContain(_state.Seen, s => System.Text.Encoding.UTF8.GetString(s.Body).Contains(victim, StringComparison.Ordinal));
         Assert.Equal(creates, _org.ProfileCreates);
         Assert.Equal(profiles, _org.Profiles.Keys.ToList());
         AssertNoKeyLeaked();
+    }
+
+    /// <summary>Claude Code sends <c>metadata.user_id</c> on every request (a hash of the machine and the account,
+    /// plus the session). It is an end-user id (spec §9.10 rule 3): removed on both planes, and the request goes on;
+    /// on the passthrough plane exactly the member's bytes are removed.</summary>
+    [Theory]
+    [InlineData("full")]
+    [InlineData("passthrough")]
+    public async Task A_coding_clis_metadata_user_id_is_removed_on_both_planes_and_the_request_goes_on(string plane)
+    {
+        var (_, c) = Platform(OnPlane(Seed(), plane), adminKey: false);
+        var (_, key) = await RegisterAllAsync(c);
+        const string userId = "user_0f3a9c_account_5d1e_session_8b2c";
+        var answer = await SendAsync(c, HttpMethod.Post, "/anthropic/v1/messages", null, null, r =>
+        {
+            r.Headers.TryAddWithoutValidation("x-api-key", key);
+            r.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
+            r.Content = new StringContent($$"""{"model":"chat-fast","messages":[{"role":"user","content":"Hi"}],"metadata":{"user_id":"{{userId}}"},"max_tokens":64,"stream":false}""",
+                System.Text.Encoding.UTF8, "application/json");
+        });
+        Assert.Equal(HttpStatusCode.OK, answer.Status);
+        var sent = System.Text.Encoding.UTF8.GetString(LastInference.Body);
+        Assert.DoesNotContain(userId, sent);
+        if (plane == "passthrough")
+            Assert.EndsWith(""","messages":[{"role":"user","content":"Hi"}],"metadata":{},"max_tokens":64,"stream":false}""", sent);
+        else Assert.False(LastSent.ContainsKey("metadata"));
     }
 
     [Fact]

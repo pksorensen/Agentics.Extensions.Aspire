@@ -65,13 +65,80 @@ public sealed class RequestFieldsTests
         Assert.Equal(0.2, body["temperature"]!.GetValue<double>());
     }
 
-    [Fact]
-    public void The_passthrough_plane_refuses_what_it_cannot_remove()
+    private static readonly FieldRule[] Attribution =
+    [
+        FieldRule.Strip("user", "end-user id"),
+        FieldRule.Strip("safety_identifier", "end-user id"),
+        FieldRule.Strip("metadata.user_id", "end-user id"),
+    ];
+
+    private static string Passthrough(string json, IReadOnlyList<FieldRule> rules)
     {
-        var verdict = Check("""{"model":"m","user":"x"}""", Rules, passthrough: true);
+        var verdict = Check(json, rules, passthrough: true);
+        Assert.False(verdict.Refused, verdict.Message);
+        return Encoding.UTF8.GetString(RequestFields.Apply(B(json), verdict));
+    }
+
+    /// <summary>Spec §9.10 rule 3: an attribution id is removed on the passthrough plane too, as an exact byte
+    /// deletion with the comma that joined it; every other byte is as it came.</summary>
+    [Theory]
+    [InlineData("""{"user":"x","model":"m"}""", """{"model":"m"}""")]                                                 // first
+    [InlineData("""{"model":"m","user":"x","stream":true}""", """{"model":"m","stream":true}""")]                     // middle
+    [InlineData("""{"model":"m","user":"x"}""", """{"model":"m"}""")]                                                 // last
+    [InlineData("""{"user":"x"}""", """{}""")]                                                                         // only
+    [InlineData("""{"model":"m","user":"x","safety_identifier":"y"}""", """{"model":"m"}""")]                         // a run at the end
+    [InlineData("""{"user":"x","safety_identifier":"y","model":"m"}""", """{"model":"m"}""")]                         // a run at the start
+    [InlineData("""{"user":"x","model":"m","safety_identifier":"y"}""", """{"model":"m"}""")]                         // both ends
+    [InlineData("""{"user":"x","safety_identifier":"y"}""", """{}""")]                                                 // every member
+    [InlineData("{\n  \"model\" : \"m\" ,\n  \"user\" : \"x\" ,\n  \"n\" : 1\n}", "{\n  \"model\" : \"m\" ,\n  \"n\" : 1\n}")]   // whitespace
+    [InlineData("{ \"model\": \"m\",\n  \"user\": \"x\"\n}", "{ \"model\": \"m\"\n}")]                                 // whitespace, last
+    [InlineData("""{"model":"m","us\u0065r":"a\"b\u00e6","t":"\u00e6"}""", """{"model":"m","t":"\u00e6"}""")]    // escapes in the name and the value
+    [InlineData("""{"model":"m","user":{"id":["x",{"user":"y"}]},"t":0}""", """{"model":"m","t":0}""")]              // a structured value
+    [InlineData("""{"model":"m","messages":[{"user":"x"}],"user":"x"}""", """{"model":"m","messages":[{"user":"x"}]}""")]   // a nested look-alike stays
+    [InlineData("""{"model":"m","user":null}""", """{"model":"m","user":null}""")]                                     // null is absent: nothing to remove
+    public void The_passthrough_plane_removes_a_top_level_member_and_nothing_else(string json, string expected) =>
+        Assert.Equal(expected, Passthrough(json, Attribution));
+
+    [Theory]
+    [InlineData("""{"model":"m","metadata":{"user_id":"u-1"}}""", """{"model":"m","metadata":{}}""")]                                  // the only child: {} stays
+    [InlineData("""{"model":"m","metadata":{"user_id":"u-1","trace":"t"}}""", """{"model":"m","metadata":{"trace":"t"}}""")]            // first
+    [InlineData("""{"model":"m","metadata":{"trace":"t","user_id":"u-1"}}""", """{"model":"m","metadata":{"trace":"t"}}""")]            // last
+    [InlineData("""{"model":"m","metadata":{"a":1,"user_id":"u-1","b":2},"n":1}""", """{"model":"m","metadata":{"a":1,"b":2},"n":1}""")]   // middle
+    [InlineData("""{"metadata": { "user_id" : "u-1" } ,"user":"x","model":"m"}""", """{"metadata": {  } ,"model":"m"}""")]             // with a top-level removal
+    [InlineData("""{"model":"m","metadata":{"user\u005fid":"u-1","k":{"user_id":"z"}}}""", """{"model":"m","metadata":{"k":{"user_id":"z"}}}""")]   // escaped; deeper look-alike stays
+    [InlineData("""{"model":"m","metadata":"user_id"}""", """{"model":"m","metadata":"user_id"}""")]                                   // not an object: nothing to remove
+    public void The_passthrough_plane_removes_a_member_one_level_down_and_nothing_else(string json, string expected) =>
+        Assert.Equal(expected, Passthrough(json, Attribution));
+
+    [Fact]
+    public void A_removal_and_an_insert_on_the_passthrough_plane_leave_valid_json()
+    {
+        var rules = new[] { FieldRule.Pin("store", false, "kept"), FieldRule.Strip("user", "end-user id") };
+        Assert.Equal("""{"store":false}""", Passthrough("""{"user":"x"}""", rules));
+        Assert.Equal("""{"store":false,"model":"m"}""", Passthrough("""{"user":"x","model":"m"}""", rules));
+        Assert.Equal("""{"store":false,"model":"m"}""", Passthrough("""{"model":"m","user":"x"}""", rules));
+        Assert.Equal("""{"model":"m","store":false}""", Passthrough("""{"model":"m","store":null,"user":"x"}""", rules));
+    }
+
+    [Theory]
+    [InlineData("""{"model":"m","user":"x","user":"y"}""", "user")]
+    [InlineData("""{"model":"m","user":"x","us\u0065r":"y"}""", "user")]
+    [InlineData("""{"model":"m","metadata":{"user_id":"x","user_id":"y"}}""", "metadata.user_id")]
+    [InlineData("""{"model":"m","metadata":{"user_id":"x"},"metadata":{}}""", "metadata")]
+    public void A_removed_member_named_twice_is_still_invalid_request(string json, string field)
+    {
+        var verdict = Check(json, Attribution, passthrough: true);
         Assert.True(verdict.Refused);
-        Assert.Equal("user", verdict.Field);
-        Assert.Contains("leave it out", verdict.Message);
+        Assert.True(verdict.Malformed);
+        Assert.Equal(field, verdict.Field);
+    }
+
+    [Fact]
+    public void A_verdict_the_bytes_do_not_match_is_never_applied_silently()
+    {
+        // A strip the body cannot account for (the verdict of another body) throws: the caller refuses, nothing is sent.
+        var verdict = Check("""{"model":"m","user":"x"}""", Attribution, passthrough: true);
+        Assert.Throws<InvalidOperationException>(() => RequestFields.Apply(B("""{"model":"m"}"""), verdict));
     }
 
     [Theory]

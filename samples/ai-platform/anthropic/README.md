@@ -49,7 +49,9 @@ There is no key per registration: the Anthropic API cannot create keys. `Anthrop
 makes one Anthropic user profile per registration and sends it as `anthropic-user-profile-id`, so a safety action
 lands on that registration and not on the whole organisation. The platform owns the attribution in both forms: a
 caller's request that carries the header is stripped of it, and one that carries the body field `user_profile_id`
-(which the Messages API also reads) is the platform's own 400, with attribution on or off and on either data plane.
+(which the Messages API also reads) has it removed, with attribution on or off and on either data plane.
+`Anthropic:DataPlane` (`full`, the default, or `passthrough`) chooses whether the platform rebuilds each request or
+forwards its bytes; Claude Code's `metadata.user_id` is removed on both.
 
 ## What a consumer sees
 

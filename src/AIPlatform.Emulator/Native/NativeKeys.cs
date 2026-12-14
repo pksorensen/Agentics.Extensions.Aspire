@@ -67,7 +67,7 @@ public sealed class NativeKeys : BackgroundService
         var owned = provider.CapabilitiesFor(upstream).PlatformOwnedBodyFields ?? [];
         return RequestFields.Baseline(protocol).Where(r => r.Locked)
             .Concat(provider.RequestFields(upstream, protocol, model))
-            .Concat(owned.Select(f => FieldRule.Refuse(f, RequestFields.OwnedReason, locked: true)));
+            .Concat(owned.Select(f => FieldRule.Strip(f, RequestFields.AttributionReason, locked: true)));
     }
 
     private static bool AppliesTo(UpstreamConfig upstream, string path, string protocol) =>

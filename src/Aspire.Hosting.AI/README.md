@@ -210,7 +210,10 @@ request leaves. **A caller who asks for something the platform does not allow ge
 member** (code `field_not_allowed`: `error.code` and `error.param` on the OpenAI surfaces, a message beginning
 `"field_not_allowed: <member>: …"` on the Anthropic surface;
 a ruled member named twice is `invalid_request`): the platform never quietly drops or rewrites what the caller
-explicitly asked for. It only fills in a member the caller left out, and removes an end-user id.
+explicitly asked for. It only fills in a member the caller left out, and removes an end-user id: an attribution
+member changes nothing about how the request is processed, and the standard SDKs and coding CLIs send one on their
+own (Claude Code sends `metadata.user_id` on every request, the OpenAI SDKs send `user` whenever the application
+sets it), so refusing it would refuse them.
 
 | Protocol | Member | The platform's rule | Why |
 | --- | --- | --- | --- |
@@ -223,14 +226,16 @@ explicitly asked for. It only fills in a member the caller left out, and removes
 | Messages | `speed` | only `standard` | fast mode is premium-priced |
 | Messages | `service_tier` | `auto` or `standard_only` | Priority Tier capacity is the operator's commitment |
 | Messages | `inference_geo` | Anthropic: `us` when the model is declared `US` (sent when absent), `global` when declared `global`; everywhere else refused | US-only inference is 1.1× and must match the published geography |
-| Messages | `user_profile_id` | refused, always | the platform's own attribution |
-| Chat, Responses | `user`, `safety_identifier` | removed, always (full plane); refused on the passthrough plane | an end-user id reported to the model service: a caller could name a person to a third party (spec Draft 3 §9.10 rule 3) |
-| Messages | `metadata.user_id` | removed, always (full plane); refused on the passthrough plane | as above |
+| Chat, Responses | `user`, `safety_identifier` | removed, always, on both planes | an end-user id reported to the model service: a caller could name a person to a third party (spec Draft 3 §9.10 rule 3) |
+| Messages | `metadata.user_id` | removed, always, on both planes (`metadata`'s other members stay) | as above |
+| Messages; at Anthropic also its OpenAI compatibility endpoint | `user_profile_id` | removed, always, on both planes | the platform's own attribution: with no `anthropic-user-profile-id` header the API would use a caller's value, so a caller could put usage on another profile |
 | Vercel | `providerOptions.gateway`, `models`, `provider`, `provider_options` | refused, always | the gateway's routing, region, retention and training are the platform's |
 | LiteLLM | `fallbacks`, `context_window_fallbacks`, `content_policy_fallbacks`, `router_settings_override`, `guardrails`, `metadata.guardrails`, `tags`, `metadata.tags`, `user_config`, `api_base`, `base_url` | refused, always | routing (a tag can pick a deployment in another region), guardrails and deployments are the proxy's operator's |
 
-A member removed on the full plane is refused on the passthrough plane, which does not rewrite bodies; a member
-sent when absent is inserted as bytes there, as the model name is replaced. `count_tokens` is checked but gets no
+On the passthrough plane, which does not rewrite bodies, both are byte edits, as the model name is replaced: a
+removed member is deleted together with the comma that joined it, and every other byte reaches the upstream as the
+caller sent it (a `metadata` object left empty stays as `{}`; the full plane drops it); a member sent when absent is
+inserted at the start of the object. A removed member named twice is still `invalid_request`. `count_tokens` is checked but gets no
 inserted member (the API refuses `inference_geo` there). Headers that select an organisation, project, workspace or
 user profile (`openai-organization`, `openai-project`, `anthropic-workspace-id`, `anthropic-user-profile-id`, the
 gateway's `ai-*` and `x-vercel-*`) never leave the platform.
@@ -254,7 +259,8 @@ ai.WithRequestField("anthropic", "speed", AIRequestFieldAction.Allow, ["standard
   .WithRequestField("openai", "service_tier", AIRequestFieldAction.Allow, ["auto", "default", "flex"], protocols: "openai.responses");
 ```
 
-`Refuse`, `Strip`, `Allow`, `Pin` and `Forward` (no rule) are the actions; in the emulator config they are
+`Refuse`, `Strip`, `Allow`, `Pin` and `Forward` (no rule) are the actions (`Strip` removes the member on both planes,
+so keep it to a member that changes nothing about processing, such as an end-user id the upstream reads); in the emulator config they are
 `upstreams[].requestFields.<member>: { "action", "values"?, "value"?, "protocols"?, "reason"? }`. Not checked yet,
 and worth an operator rule where it matters: `prompt_cache_retention` (OpenAI's default for non-ZDR organisations
 is `24h`), `metadata`, `include`, nested `cache_control.ttl`, hosted tools in `tools[]` (`web_search`, `mcp`,

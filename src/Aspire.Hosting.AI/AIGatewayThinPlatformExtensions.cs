@@ -195,7 +195,8 @@ public enum AIRequestFieldAction
 {
     /// <summary>Present: the platform's 400 naming the member.</summary>
     Refuse,
-    /// <summary>Present: removed before the request goes upstream (full data plane); refused on the passthrough plane.
+    /// <summary>Present: removed before the request goes upstream, on both data planes (the passthrough plane deletes
+    /// the member's bytes and nothing else).
     /// Only for an attribution member (an end-user id) the operator knows its upstream to read: refused at start for the
     /// members the platform checks by default, which change where a request runs, what is kept or what it costs.</summary>
     Strip,

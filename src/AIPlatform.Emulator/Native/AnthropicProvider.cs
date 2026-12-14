@@ -71,7 +71,7 @@ namespace AIPlatform.Emulator.Native;
 /// </para>
 /// <para>
 /// <b>Compliance-affecting members</b> (<see cref="RequestFields"/>, both data planes): <c>user_profile_id</c> is the
-/// platform's (400); <c>inference_geo</c> follows the model's declared geography (US: pinned to <c>us</c>, added when
+/// platform's (a caller's is removed); <c>inference_geo</c> follows the model's declared geography (US: pinned to <c>us</c>, added when
 /// absent; global: only <c>global</c>; anything else stops the platform at start); <c>speed</c> other than
 /// <c>standard</c> (fast mode, premium priced) and <c>service_tier</c> other than <c>auto</c>/<c>standard_only</c>
 /// are refused unless the operator allows them in <c>requestFields</c>. <c>anthropic-workspace-id</c> and
@@ -115,7 +115,7 @@ public sealed class AnthropicProvider : INativeKeyProvider, INativeKeyAdmin, INa
     ];
 
     /// <summary>The body form of the attribution header: the Messages API takes <c>user_profile_id</c> in the body too
-    /// (measured 2026-12-13), and uses it when no header is present. The platform owns both.</summary>
+    /// (measured 2026-12-13), and uses it when no header is present. The platform owns both: a caller's is removed.</summary>
     private static readonly string[] OwnedBodyFields = ["user_profile_id"];
 
     private static readonly NativeCapabilities SharedCaps = new(KeyHeader: "x-api-key", UpstreamOnlyHeaderPrefixes: UpstreamHeaders,

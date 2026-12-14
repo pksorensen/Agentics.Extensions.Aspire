@@ -9,8 +9,9 @@ public enum FieldAction
 {
     /// <summary>Present (and not null): the platform's own 400, naming the member. Nothing is sent upstream.</summary>
     Refuse,
-    /// <summary>Present: removed before the request goes upstream. Full data plane only; on the passthrough plane,
-    /// which does not rewrite the body, it is refused like <see cref="Refuse"/>.</summary>
+    /// <summary>Present (and not null): removed before the request goes upstream, on both planes (the passthrough plane
+    /// deletes the member's bytes and leaves every other byte as it came). Only for a member that changes nothing about
+    /// how the request is processed: an attribution id (spec §9.10 rule 3).</summary>
     Strip,
     /// <summary>Present with a value outside <see cref="FieldRule.Allowed"/>: refused like <see cref="Refuse"/>.
     /// Absent (or null) with an <see cref="FieldRule.Insert"/>: the platform adds that value, on both planes.</summary>
@@ -66,16 +67,18 @@ public sealed record FieldRule(string Path, FieldAction Action, string Reason)
 /// The check runs on the raw body before the data plane is chosen, so the full and the passthrough plane enforce the
 /// same thing. A caller that explicitly asks for something the platform does not allow gets the platform's 400 naming
 /// the member: the request is never quietly changed into something the caller did not ask for. Only a member's
-/// absence is filled in (<see cref="FieldRule.Insert"/>), on the passthrough plane by inserting bytes, as the model
-/// name is replaced there.
+/// absence is filled in (<see cref="FieldRule.Insert"/>), and an attribution id, which changes nothing about how the
+/// request is processed, is removed (<see cref="FieldAction.Strip"/>); on the passthrough plane both are byte edits,
+/// as the model name is replaced there.
 /// </summary>
 public static class RequestFields
 {
     public const string OwnedReason = "set by the platform; a request must not carry it.";
 
     /// <summary>An end-user id at the model service (spec §9.10 rule 3): platform-owned whether or not the platform
-    /// sets one, because a caller could otherwise name a person to a third party. Removed on the full plane (it
-    /// changes nothing about how the request is processed), refused on the passthrough plane.</summary>
+    /// sets one, because a caller could otherwise name a person to a third party. Removed on both planes: it changes
+    /// nothing about how the request is processed, and standard SDKs and coding CLIs send one on their own (Claude
+    /// Code sends <c>metadata.user_id</c> on every request), so refusing it would refuse them.</summary>
     public const string AttributionReason = "an end-user id is reported to the model service; it is set by the platform, never by a request";
 
     private static readonly FieldRule[] Responses =
@@ -102,7 +105,7 @@ public static class RequestFields
 
     private static readonly FieldRule[] Messages =
     [
-        FieldRule.Refuse("user_profile_id", OwnedReason, locked: true),
+        FieldRule.Strip("user_profile_id", AttributionReason, locked: true),
         FieldRule.Refuse("inference_geo", "where inference runs follows the model's declared geography; this upstream offers no choice"),
         FieldRule.Allow("speed", "fast mode is priced at a premium", "standard"),
         FieldRule.Allow("service_tier", "priority capacity is the operator's commitment", "auto", "standard_only"),
@@ -223,8 +226,6 @@ public static class RequestFields
             {
                 case FieldAction.Refuse when present:
                     return new Verdict(rule.Path, $"{rule.Path}: {rule.Reason}", [], []);
-                case FieldAction.Strip when present && passthrough:
-                    return new Verdict(rule.Path, $"{rule.Path}: {rule.Reason}. This upstream's requests are forwarded as they come, so the platform cannot remove it: leave it out.", [], []);
                 case FieldAction.Strip when present:
                     strip.Add(rule.Path);
                     break;
@@ -255,28 +256,48 @@ public static class RequestFields
         foreach (var (member, value) in verdict.Inserts) body[member] = value.DeepClone();
     }
 
-    /// <summary>Passthrough plane: the verdict's insertions as bytes. A member sent as <c>null</c> has its value
-    /// replaced; an absent one is put first in the object. Everything else is the bytes as they came.
-    /// (<see cref="FieldAction.Strip"/> never reaches here: the passthrough plane refuses instead.)</summary>
+    /// <summary>Passthrough plane: the verdict as bytes. A stripped member is deleted with the comma that joined it to
+    /// its neighbour (an object it leaves empty stays, as <c>{}</c>); a member sent as <c>null</c> has its value
+    /// replaced; an absent one is put first in the object. Every other byte is as it came.</summary>
+    /// <exception cref="InvalidOperationException">A member to strip was not found exactly once: the body is never
+    /// sent with a member the verdict removes (the caller answers it as unreadable).</exception>
     public static byte[] Apply(byte[] json, Verdict verdict)
     {
-        if (verdict.Inserts.Count == 0) return json;
+        if (!verdict.Changes) return json;
+        var stripTop = new HashSet<string>(StringComparer.Ordinal);
+        var stripChild = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        foreach (var path in verdict.Strip)
+        {
+            var dot = path.IndexOf('.');
+            if (dot < 0) stripTop.Add(path);
+            else
+            {
+                if (!stripChild.TryGetValue(path[..dot], out var children)) stripChild[path[..dot]] = children = new HashSet<string>(StringComparer.Ordinal);
+                children.Add(path[(dot + 1)..]);
+            }
+        }
+
         var splices = new List<(int Start, int Length, byte[] Bytes)>();
         var reader = new Utf8JsonReader(json);
         reader.Read();
         var open = (int)reader.TokenStartIndex + 1;
-        var members = 0;
+        var removed = 0;
         var nulls = new Dictionary<string, Slice>(StringComparer.Ordinal);
-        while (reader.Read())
+        var top = Members(ref reader, 1, (ref Utf8JsonReader r, string name) =>
         {
-            if (reader.TokenType == JsonTokenType.EndObject && reader.CurrentDepth == 0) break;
-            if (reader.TokenType != JsonTokenType.PropertyName || reader.CurrentDepth != 1) continue;
-            members++;
-            var name = reader.GetString()!;
-            reader.Read();
-            if (reader.TokenType == JsonTokenType.Null) nulls[name] = new Slice((int)reader.TokenStartIndex, 4);
-            reader.Skip();
-        }
+            if (r.TokenType == JsonTokenType.Null) nulls[name] = new Slice((int)r.TokenStartIndex, 4);
+            if (r.TokenType == JsonTokenType.StartObject && stripChild.TryGetValue(name, out var children))
+            {
+                var inner = Members(ref r, 2, null);
+                removed += Delete(inner, children, splices);
+            }
+            else r.Skip();
+        });
+        removed += Delete(top, stripTop, splices);
+        if (removed != verdict.Strip.Count)
+            throw new InvalidOperationException($"Expected to remove {verdict.Strip.Count} member(s), found {removed}.");
+
+        var remaining = top.Count - top.Count(m => stripTop.Contains(m.Name));
         var head = new StringBuilder();
         foreach (var (member, value) in verdict.Inserts)
         {
@@ -290,19 +311,69 @@ public static class RequestFields
         }
         if (head.Length > 0)
         {
-            if (members > 0) head.Append(',');
+            if (remaining > 0) head.Append(',');
             splices.Add((open, 0, Encoding.UTF8.GetBytes(head.ToString())));
         }
         var result = new List<byte>(json.Length + 64);
         var at = 0;
-        foreach (var (start, length, bytes) in splices.OrderBy(s => s.Start))
+        // An insertion (length 0) before a deletion that starts at the same byte.
+        foreach (var (start, length, bytes) in splices.OrderBy(s => s.Start).ThenBy(s => s.Length))
         {
+            if (start < at) throw new InvalidOperationException("Overlapping edits.");
             result.AddRange(json.AsSpan(at, start - at).ToArray());
             result.AddRange(bytes);
             at = start + length;
         }
         result.AddRange(json.AsSpan(at).ToArray());
         return result.ToArray();
+    }
+
+    /// <summary>One member of an object as bytes: from the opening quote of its name to the end of its value.</summary>
+    private readonly record struct Member(string Name, int NameStart, int ValueEnd);
+
+    private delegate void OnValue(ref Utf8JsonReader reader, string name);
+
+    /// <summary>The members of the object the reader is on (its StartObject token, at <paramref name="depth"/> - 1),
+    /// in order; leaves the reader on the object's EndObject. <paramref name="onValue"/>, when given, is called on each
+    /// value's first token and must leave the reader on its last.</summary>
+    private static List<Member> Members(ref Utf8JsonReader reader, int depth, OnValue? onValue)
+    {
+        var members = new List<Member>();
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndObject && reader.CurrentDepth == depth - 1) break;
+            if (reader.TokenType != JsonTokenType.PropertyName || reader.CurrentDepth != depth) continue;
+            var name = reader.GetString()!;
+            var nameStart = (int)reader.TokenStartIndex;
+            reader.Read();
+            if (onValue is null) reader.Skip();
+            else onValue(ref reader, name);
+            members.Add(new Member(name, nameStart, (int)reader.BytesConsumed));
+        }
+        return members;
+    }
+
+    /// <summary>Byte ranges that delete the named members of one object with their joining commas, by run of adjacent
+    /// removed members, so that two deletions never overlap: a run followed by a kept member is deleted up to that
+    /// member's name; a run at the end, from the end of the kept member before it; a run that is every member, from
+    /// the first name to the last value (the whitespace inside the braces stays).</summary>
+    private static int Delete(List<Member> members, HashSet<string> names, List<(int, int, byte[])> splices)
+    {
+        if (names.Count == 0) return 0;
+        var count = 0;
+        for (var i = 0; i < members.Count; i++)
+        {
+            if (!names.Contains(members[i].Name)) continue;
+            var first = i;
+            while (i + 1 < members.Count && names.Contains(members[i + 1].Name)) i++;
+            var last = i;
+            count += last - first + 1;
+            var (from, to) = last + 1 < members.Count ? (members[first].NameStart, members[last + 1].NameStart)
+                : first > 0 ? (members[first - 1].ValueEnd, members[last].ValueEnd)
+                : (members[first].NameStart, members[last].ValueEnd);
+            splices.Add((from, to - from, []));
+        }
+        return count;
     }
 
     private static string Show(JsonNode? value) => value is null ? "null" : value.ToJsonString();

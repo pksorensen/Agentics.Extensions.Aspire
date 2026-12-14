@@ -170,10 +170,18 @@ public sealed class OpenAIProviderTests : IAsyncLifetime
         var (_, key, _) = await RegisterAllAsync(c);
         Assert.Equal(HttpStatusCode.OK, (await Raw(c, key, """{"model":"chat","messages":[{"role":"user","content":"Hej"}],"service_tier":"default"}""")).Status);
         Assert.Null(LastSent["store"]);                               // chat completions are not stored by default: nothing added
-        // An end-user id is the platform's (spec Draft 3 §9.10 rule 3): removed where the body is rewritten, refused where it is not.
-        var named = await Raw(c, key, """{"model":"chat","messages":[{"role":"user","content":"Hej"}],"user":"u-1"}""");
-        if (dataPlane == "full") { Assert.Equal(HttpStatusCode.OK, named.Status); Assert.Null(LastSent["user"]); }
-        else Assert.Equal(HttpStatusCode.BadRequest, named.Status);
+        // An end-user id is the platform's (spec Draft 3 §9.10 rule 3), and the OpenAI SDKs send `user` whenever an
+        // application sets it: removed on both planes, the passthrough plane deleting exactly its bytes.
+        var named = await Raw(c, key, """{"model":"chat","user":"u-1","messages":[{"role":"user","content":"Hej"}],"safety_identifier":"s-1"}""");
+        Assert.Equal(HttpStatusCode.OK, named.Status);
+        Assert.False(LastSent.ContainsKey("user"));
+        Assert.False(LastSent.ContainsKey("safety_identifier"));
+        if (dataPlane == "passthrough")
+        {
+            var deployment = LastSent["model"]!.GetValue<string>();
+            Assert.Equal($$"""{"model":"{{deployment}}","messages":[{"role":"user","content":"Hej"}]}""",
+                Encoding.UTF8.GetString(_oa.Seen.Last(s => s.Path == "/v1/chat/completions").Body));
+        }
         foreach (var (json, field) in new[]
         {
             ("""{"model":"chat","messages":[{"role":"user","content":"Hej"}],"store":true}""", "store"),

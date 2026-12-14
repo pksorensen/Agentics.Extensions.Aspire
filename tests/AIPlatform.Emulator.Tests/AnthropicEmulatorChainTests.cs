@@ -223,7 +223,7 @@ public sealed class AnthropicEmulatorChainTests : IAsyncLifetime
     }
 
     /// <summary>The emulator, like the live API, uses a body <c>user_profile_id</c> when no header is present: a
-    /// caller who sent one would choose whose profile the usage lands on. The platform refuses it before either plane.</summary>
+    /// caller who sent one would choose whose profile the usage lands on. The platform removes it on either plane.</summary>
     [Theory]
     [InlineData("off", "full")]
     [InlineData("on", "full")]
@@ -243,9 +243,9 @@ public sealed class AnthropicEmulatorChainTests : IAsyncLifetime
                 ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "Hallo" }),
             },
             r => { r.Headers.TryAddWithoutValidation("x-api-key", key); r.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01"); });
-        Assert.Equal(HttpStatusCode.BadRequest, spoof.Status);
-        Assert.Equal("invalid_request_error", spoof.Body!["error"]!["type"]!.GetValue<string>());
-        Assert.DoesNotContain(victim.Id, spoof.Body.ToJsonString());
+        // Removed (spec §9.10 rule 3), so the request goes on attributed only as the platform attributes it.
+        Assert.Equal(HttpStatusCode.OK, spoof.Status);
+        Assert.DoesNotContain(victim.Id, spoof.Body!.ToJsonString());
 
         // An honest request still works, and the ledger never names the caller's choice.
         Assert.Equal(HttpStatusCode.OK, (await Messages(c, key)).Status);

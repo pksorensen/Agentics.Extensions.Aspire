@@ -358,16 +358,9 @@ public sealed class ThinPlatformTests : IAsyncLifetime
     {
         var (_, c) = Platform(Seed(dataPlane));
         var (_, key, _) = await RegisterAllAsync(c);
-        // Spec §9.10 rule 3: platform-owned whether or not the platform sets one; removed where the body is rewritten.
+        // Spec §9.10 rule 3: platform-owned whether or not the platform sets one; removed on both planes.
         var chat = await RawChat(c, key, """{"model":"gw-chat","messages":[],"user":"mikkel.lund@tangkraft.test","temperature":0.2}""");
         var messages = await RawChat(c, key, """{"model":"gw-chat","max_tokens":16,"messages":[],"metadata":{"user_id":"mikkel.lund@tangkraft.test","trace":"t1"}}""", "/anthropic/v1/messages");
-        if (dataPlane == "passthrough")
-        {
-            Assert.Equal((HttpStatusCode.BadRequest, "field_not_allowed"), (chat.Status, chat.Body!["error"]!["code"]!.GetValue<string>()));
-            Assert.Equal(HttpStatusCode.BadRequest, messages.Status);
-            Assert.Empty(_gw.Seen);
-            return;
-        }
         Assert.Equal(HttpStatusCode.OK, chat.Status);
         Assert.Equal(HttpStatusCode.OK, messages.Status);
         var seen = _gw.Seen.ToArray();
@@ -379,6 +372,12 @@ public sealed class ThinPlatformTests : IAsyncLifetime
         Assert.False(sentMessages["metadata"]!.AsObject().ContainsKey("user_id"));
         Assert.Equal("t1", sentMessages["metadata"]!["trace"]!.GetValue<string>());
         Assert.DoesNotContain("tangkraft.test", Encoding.UTF8.GetString(seen[1].Body));
+        if (dataPlane == "passthrough")
+        {
+            // Removed as bytes: everything else exactly as the caller sent it (the gateway's model id is the caller's).
+            Assert.Equal("""{"model":"gw-chat","messages":[],"temperature":0.2}""", Encoding.UTF8.GetString(seen[0].Body));
+            Assert.Equal("""{"model":"gw-chat","max_tokens":16,"messages":[],"metadata":{"trace":"t1"}}""", Encoding.UTF8.GetString(seen[1].Body));
+        }
     }
 
     [Fact]

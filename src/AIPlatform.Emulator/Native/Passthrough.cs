@@ -40,8 +40,18 @@ internal static class Passthrough
 
         // The body as it came, except the bytes of the model value when the upstream calls the model something else.
         var body = peek.Model == model.Deployment ? raw : ModelPeek.Replace(raw, peek, model.Deployment);
-        // And the members the platform pins when the caller left them out (RequestFields), inserted as bytes.
-        if (verdict is { Inserts.Count: > 0 }) body = RequestFields.Apply(body, verdict);
+        // And the verdict of RequestFields as byte edits: the attribution ids it removes, the members the platform pins
+        // when the caller left them out. Fail closed: a body the edit cannot account for is not sent.
+        if (verdict is { Changes: true })
+        {
+            try { body = RequestFields.Apply(body, verdict); }
+            catch (InvalidOperationException)
+            {
+                await DataPlane.Refuse(context, protocol, 400, "invalid_request", "The request body is not JSON this platform can read; nothing was sent.", "invalid_request_error").ExecuteAsync(context);
+                return;
+            }
+            if (verdict.Strip.Count > 0) log.LogInformation("Removed {Members} for {Registration} on {Upstream} ({Protocol})", string.Join(", ", verdict.Strip), reg.Key, upstream.Id, protocol);
+        }
         var target = protocol == DataPlane.Anthropic ? $"{upstream.AnthropicBaseUrl!.TrimEnd('/')}/{path}" : $"{upstream.BaseUrl.TrimEnd('/')}/{path}";
         var presented = DataPlane.Presented(context)!.Value;
 
