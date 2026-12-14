@@ -58,9 +58,8 @@ public sealed class FakeGitHost : IAsyncDisposable
             if (ctx.Request.Headers.Authorization != $"Bearer {AdminToken}") return Results.Unauthorized();
             var body = (await JsonNode.ParseAsync(ctx.Request.Body))!;
             var key = $"{body["owner"]}/{body["project"]}";
-            if (Tokens.ContainsKey(key)) return Results.Conflict();
             var token = "repo-token-" + Guid.NewGuid().ToString("n");
-            Tokens[key] = token;
+            if (!Tokens.TryAdd(key, token)) return Results.Conflict();   // atomic, as a real host's create is
             return Results.Json(new { url = $"http://git.test/{key}.git", token, branch = "main" }, statusCode: 201);
         });
         _app.MapGet("/_mgmt/repos/{owner}/{project}/repo/token", (HttpContext ctx, string owner, string project) =>
