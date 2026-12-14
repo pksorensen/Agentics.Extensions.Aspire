@@ -111,7 +111,7 @@ internal static partial class Usage
                 ? u : new UsageRecord
                 {
                     Ts = u.Ts, Project = u.Project, App = u.App, Stage = u.Stage, Developer = null, CredentialId = u.CredentialId,
-                    PlatformModel = u.PlatformModel, Geography = u.Geography, Requests = u.Requests,
+                    PlatformModel = u.PlatformModel, Geography = Geo.Served(u.Geography), Requests = u.Requests,
                     InputTokens = u.InputTokens, OutputTokens = u.OutputTokens, CachedInputTokens = u.CachedInputTokens,
                 })
             .Where(u => string.IsNullOrEmpty(app) || u.App == app)

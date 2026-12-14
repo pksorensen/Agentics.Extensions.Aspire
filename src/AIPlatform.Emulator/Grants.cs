@@ -171,7 +171,8 @@ internal static class Grants
             roles[name] = new JsonObject
             {
                 ["model"] = r.Model,
-                ["geography"] = new JsonArray(r.Geography.Select(g => (JsonNode)g).ToArray()),
+                // A role granted before Draft 3 may still hold `global` in state: published as `unknown`.
+                ["geography"] = new JsonArray(Geo.Normalise(r.Geography).Select(g => (JsonNode)g).ToArray()),
                 ["attestation"] = r.Attestation,
                 ["protocols"] = new JsonArray(r.Protocols.Select(p => (JsonNode)p).ToArray()),
             };

@@ -73,7 +73,7 @@ public sealed class VercelHostingTests
         Assert.Equal(["openai.chat", "openai.responses", "anthropic.messages"], models["chat-fast"].Protocols);
         Assert.Equal(["openai.chat", "anthropic.messages"], models["claude"].Protocols);
         Assert.Equal(["openai.embeddings"], models["embed"].Protocols);
-        Assert.All(models.Values, m => Assert.Equal(["global"], m.Geography));
+        Assert.All(models.Values, m => Assert.Equal(["unknown"], m.Geography));
         Assert.Equal("chat-fast", ai.Resource.Catalog.TierDefaults["chat"]);
         Assert.DoesNotContain("VALUE", JsonSerializer.Serialize(ai.Resource.Catalog, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
 

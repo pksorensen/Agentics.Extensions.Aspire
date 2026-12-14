@@ -144,6 +144,9 @@ public sealed class EmulatorConfig
         if (MirrorIntervalSeconds <= 0) MirrorIntervalSeconds = 10;
         if (string.IsNullOrWhiteSpace(KeyPrefix)) KeyPrefix = "aip_";
         DataBoundaryMax ??= ["EU", "global"];
+        // Spec §12.1 (Draft 3) [D9.6-6]: no model's geography is `global`; where nothing is pinned it is `unknown`.
+        // A Draft 2 configuration's `global` means the same and is read as `unknown`.
+        foreach (var model in Models) model.Geography = Geo.Normalise(model.Geography);
         if (AnthropicBetas is not null) AnthropicBetas = global::AIPlatform.Emulator.AnthropicBetas.Normalise(AnthropicBetas);
         Git.Normalise(configuration, Platform.Name);
         NormaliseToolCatalog(configuration);

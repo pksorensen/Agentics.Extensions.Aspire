@@ -244,7 +244,7 @@ public sealed class VercelAnthropicTests : IAsyncLifetime
 
         Assert.Null(Header(message.Response, "anthropic-organization-id"));                      // §9.8
         Assert.Null(Header(message.Response, "anthropic-workspace-id"));
-        Assert.Equal("global", Header(message.Response, "ai-platform-geography"));               // §9.6
+        Assert.Equal("unknown", Header(message.Response, "ai-platform-geography"));               // §9.6
         // Decision (was a measurement before the provider classified answers): the request id is an upstream identifier
         // and the anthropic-ratelimit-* numbers are the whole ORGANISATION's, not the caller's, so neither reaches a
         // caller in either mode (§9.8). The platform's own limits are the caller's to see.

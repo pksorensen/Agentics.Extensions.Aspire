@@ -98,7 +98,7 @@ internal static class Discovery
             ["dataBoundary"] = new JsonObject
             {
                 ["max"] = new JsonArray(c.DataBoundaryMax!.Select(b => (JsonNode)b).ToArray()),
-                ["dataPlane"] = new JsonArray(c.Models.SelectMany(m => m.Geography).Where(g => g != "global").Distinct().Order(StringComparer.Ordinal).Select(g => (JsonNode)g).ToArray()),
+                ["dataPlane"] = new JsonArray(c.Models.SelectMany(m => m.Geography).Where(g => g is not ("global" or Geo.Unknown)).Distinct().Order(StringComparer.Ordinal).Select(g => (JsonNode)g).ToArray()),
                 ["dataPlaneAttestation"] = "declared",
                 ["servedGeographyHeader"] = DataPlane.GeographyHeader,
             },

@@ -437,7 +437,7 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
     [InlineData("", """
         ,
             { "id": "chat-eu", "family": "claude-fake", "protocols": ["anthropic.messages"], "geography": ["EU"], "upstream": "anthropic", "deployment": "claude-fake-large" }
-        """, "only 'global' or in the 'US'")]
+        """, "either unpinned (inference_geo 'global') or in the 'US'")]
     [InlineData("", """
         ,
             { "id": "chat-us", "family": "claude-fake", "protocols": ["anthropic.messages", "openai.chat"], "geography": ["US"], "upstream": "anthropic", "deployment": "claude-fake-large" }

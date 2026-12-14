@@ -125,14 +125,15 @@ public sealed class AnthropicOptions
     [AspireExportIgnore(Reason = "C# only; polyglot AppHosts keep application.")]
     public string AttributionAccessType { get; set; } = "application";
 
-    /// <summary>Where the models run, as the platform declares them (spec §12): <c>global</c> by default, which is
-    /// what Anthropic's API offers. The platform's own default data boundary is <c>EU</c>, and a <c>global</c> model
-    /// lies outside it, so with both defaults every grant that names one of these models is refused for its boundary.
-    /// Widen the boundary (<c>ai.WithDataBoundary("global")</c>) when Anthropic is meant to serve; the AppHost logs a
-    /// warning at start for a model outside the boundary. A narrower geography is only true for a regional
-    /// deployment that really runs there.</summary>
-    [AspireExportIgnore(Reason = "C# only; polyglot AppHosts keep the default, global.")]
-    public string[] Geography { get; set; } = ["global"];
+    /// <summary>Where the models run, as the platform declares them (spec §12): <c>unknown</c> by default, because
+    /// nothing pins where Anthropic's API processes a request (Draft 3 never publishes <c>global</c> as a geography;
+    /// a <c>global</c> given here is read as <c>unknown</c>). <c>US</c> pins <c>inference_geo</c>. The platform's own
+    /// default data boundary is <c>EU</c>, and an <c>unknown</c> model lies outside every boundary but <c>global</c>,
+    /// so with both defaults every grant that names one of these models is refused for its boundary. Widen the
+    /// boundary (<c>ai.WithDataBoundary("global")</c>) when Anthropic is meant to serve; the AppHost logs a warning at
+    /// start for a model outside the boundary.</summary>
+    [AspireExportIgnore(Reason = "C# only; polyglot AppHosts keep the default, unknown.")]
+    public string[] Geography { get; set; } = ["unknown"];
 
     /// <summary><see cref="AIDataPlane.Full"/> (default) or <see cref="AIDataPlane.Passthrough"/>.</summary>
     [AspireExportIgnore(Reason = "Set with passthrough().")]

@@ -28,7 +28,7 @@ public sealed class AIOpenAIProjectsOptions
 /// which offers the other modes too (<see cref="OpenAIUpstreamKeys"/>). the platform keeps one OpenAI project per registration and one service
 /// account with one key per credential, through OpenAI's organisation Admin API.
 /// <code>
-/// ai.WithOpenAI(openAiKey, m => m.Model("chat-global", "gpt-5-mini", "gpt-5-mini", ["global"]))
+/// ai.WithOpenAI(openAiKey, m => m.Model("chat-anywhere", "gpt-5-mini", "gpt-5-mini", ["unknown"]))
 ///   .WithOpenAIProjects(openAiAdminKey);
 /// </code>
 /// The admin key is organisation-wide: it can create and read every project and key of the organisation, not

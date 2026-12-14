@@ -673,7 +673,7 @@ public static class AIGatewayHostingExtensions
             Upstreams = upstreams,
             Models = neutral.Models.Select(m => new AIPlatformModel(m.PlatformModel, m.Family,
                 m.Protocols.All(p => p == "openai.embeddings") ? ["embedding"] : ["chat"], m.Protocols,
-                m.Geography, m.Attestation, m.Upstream, m.UpstreamModel)).ToList(),
+                Draft3Geography(m.Geography), m.Attestation, m.Upstream, m.UpstreamModel)).ToList(),
             TierDefaults = new Dictionary<string, string>(neutral.TierDefaults),
             ProjectPolicy = new AIPlatformProjectPolicy { DataBoundary = options.DataBoundary.Length == 0 ? ["EU"] : options.DataBoundary },
             AnthropicBetas = options.AnthropicBetas,
@@ -698,16 +698,22 @@ public static class AIGatewayHostingExtensions
         await AIGatewayGitExtensions.AddEmulatorEnvironmentAsync(gateway, ctx, container).ConfigureAwait(false);
     }
 
-    /// <summary>A model declared <c>global</c> (e.g. every Anthropic model by default) lies outside any boundary that
-    /// does not itself include <c>global</c> (spec §12; the default boundary is EU), so every grant naming it is
+    /// <summary>A model's geography as Draft 3 publishes it (spec §12.1 [D9.6-6]): never <c>global</c>, which Draft 2
+    /// also used for a model whose processing location nothing pins; that is <c>unknown</c> now.</summary>
+    internal static IReadOnlyList<string> Draft3Geography(IReadOnlyList<string> geography) =>
+        geography.Select(g => string.Equals(g, "global", StringComparison.OrdinalIgnoreCase) ? "unknown" : g)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+    /// <summary>A model of <c>unknown</c> geography (e.g. every Anthropic model by default) lies outside any boundary
+    /// that does not include <c>global</c> (spec §12.1; the default boundary is EU), so every grant naming it is
     /// refused for its boundary. Legitimate in a multi-provider catalogue, so a warning at start, not a build error.</summary>
     internal static IReadOnlyList<string> WarnOutsideBoundary(ILogger logger, string gateway, IReadOnlyList<string> boundary,
         IEnumerable<(string Model, IReadOnlyList<string> Geography)> models)
     {
         if (boundary.Any(b => string.Equals(b, "global", StringComparison.OrdinalIgnoreCase))) return [];
-        var outside = models.Where(m => m.Geography.Any(g => string.Equals(g, "global", StringComparison.OrdinalIgnoreCase))).Select(m => m.Model).ToList();
+        var outside = models.Where(m => Draft3Geography(m.Geography).Contains("unknown", StringComparer.OrdinalIgnoreCase)).Select(m => m.Model).ToList();
         if (outside.Count > 0)
-            logger.LogWarning("AI gateway '{Gateway}': model(s) {Models} are declared global, outside the data boundary {Boundary}; grants for them are refused until the boundary includes global (WithDataBoundary(\"global\")).",
+            logger.LogWarning("AI gateway '{Gateway}': model(s) {Models} are declared unknown (nothing pins where they run), outside the data boundary {Boundary}; grants for them are refused until the boundary includes global (WithDataBoundary(\"global\")).",
                 gateway, string.Join(", ", outside), string.Join(", ", boundary));
         return outside;
     }

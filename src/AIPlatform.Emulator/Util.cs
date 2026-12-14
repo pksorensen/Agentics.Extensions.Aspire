@@ -150,12 +150,26 @@ internal static class Geo
 
     private static readonly HashSet<string> EeaExtra = new(StringComparer.OrdinalIgnoreCase) { "IS", "LI", "NO" };
 
-    /// <summary>Whether one geography token lies within one boundary token.</summary>
+    public const string Unknown = "unknown";
+
+    /// <summary>A model's or a served geography as Draft 3 publishes it (spec §12.1 [D9.6-6]): <c>global</c>, which
+    /// Draft 2 also used as a model's geography, is <c>unknown</c>; tokens are de-duplicated case-insensitively.</summary>
+    public static List<string> Normalise(IEnumerable<string> geography) =>
+        geography.Select(g => string.Equals(g, "global", StringComparison.OrdinalIgnoreCase) ? Unknown : g)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+    /// <summary>A recorded served geography (comma-joined) as Draft 3 publishes it: a row written before Draft 3
+    /// may hold <c>global</c>, which reads as <c>unknown</c>.</summary>
+    public static string Served(string geography) =>
+        string.IsNullOrEmpty(geography) ? geography : string.Join(",", Normalise(geography.Split(',')));
+
+    /// <summary>Whether one geography token lies within one boundary token. <c>unknown</c> (and a Draft 2
+    /// <c>global</c> geography) is within no geography but <c>global</c>, as is <c>local</c> apart from itself.</summary>
     public static bool TokenWithin(string geo, string boundary)
     {
-        if (string.Equals(geo, boundary, StringComparison.OrdinalIgnoreCase)) return true;
         if (string.Equals(boundary, "global", StringComparison.OrdinalIgnoreCase)) return true;
-        if (string.Equals(geo, "global", StringComparison.OrdinalIgnoreCase)) return false;
+        if (string.Equals(geo, "global", StringComparison.OrdinalIgnoreCase) || string.Equals(geo, Unknown, StringComparison.OrdinalIgnoreCase)) return false;
+        if (string.Equals(geo, boundary, StringComparison.OrdinalIgnoreCase)) return true;
         if (string.Equals(geo, "local", StringComparison.OrdinalIgnoreCase)) return false;
         if (string.Equals(boundary, "EU", StringComparison.OrdinalIgnoreCase)) return Eu.Contains(geo);
         if (string.Equals(boundary, "EEA", StringComparison.OrdinalIgnoreCase))

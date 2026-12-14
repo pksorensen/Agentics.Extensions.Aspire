@@ -283,7 +283,7 @@ public sealed class OpenAIProviderTests : IAsyncLifetime
         // and nothing names the organisation or the project (§9.8).
         Assert.Equal("chat", chat.Body!["model"]!.GetValue<string>());
         Assert.DoesNotContain(chat.Response.Headers, h => h.Key.StartsWith("openai-", StringComparison.OrdinalIgnoreCase));
-        Assert.Equal("global", chat.Response.Headers.GetValues("ai-platform-geography").Single());
+        Assert.Equal("unknown", chat.Response.Headers.GetValues("ai-platform-geography").Single());
     }
 
     [Fact]

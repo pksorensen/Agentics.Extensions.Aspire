@@ -183,7 +183,7 @@ shape), every response header but `Content-Type`, `Retry-After` and `Cache-Contr
 anything shaped like a `vck_` key.
 
 `v.InferenceRegion` (`eu`, `us`, `au`, `jp`), `v.DisallowPromptTraining` and `v.ZeroDataRetention` go on every
-request, and the region is the models' published geography (unpinned: `global`). The emulator's default project
+request, and the region is the models' published geography (unpinned: `unknown`, which lies within only a `global` boundary). The emulator's default project
 boundary is `EU`, so with no region pinned a registration for a Vercel model is denied (`boundary.unmeetable`):
 either widen it (`RunAsEmulator(o => o.DataBoundary = ["global"])`) or pin `eu` and pick models whose providers
 serve the EU (the catalogue's `regions`; `openai/gpt-5-mini`, for one, lists none, and pinned it stops the
@@ -228,7 +228,7 @@ sets it), so refusing it would refuse them.
 | Chat | `data_sources` | refused | Azure OpenAI then reads a search index or database the caller names |
 | Messages | `speed` | only `standard` | fast mode is premium-priced |
 | Messages | `service_tier` | `auto` or `standard_only` | Priority Tier capacity is the operator's commitment |
-| Messages | `inference_geo` | Anthropic: `us` when the model is declared `US` (sent when absent), `global` when declared `global`; everywhere else refused | US-only inference is 1.1× and must match the published geography |
+| Messages | `inference_geo` | Anthropic: `us` when the model is declared `US` (sent when absent), `global` when declared `unknown` (unpinned; Draft 3 never publishes `global` as a geography, and a declared `global` is read as `unknown`); everywhere else refused | US-only inference is 1.1× and must match the published geography |
 | Messages | header `anthropic-beta` | every value on the platform's allow-list, or the request is refused; an allowed list travels unchanged. Default list: `claude-code-20250219`, `interleaved-thinking-2025-05-14`, `fine-grained-tool-streaming-2025-05-14`, `token-efficient-tools-2025-02-19`; replace it with `WithAnthropicBetas(...)` (no values: none), or per Anthropic upstream with `AllowBeta` | a beta flag can switch on a longer cache lifetime, files stored at the upstream, server-side tools that reach addresses the caller names, or another price class (spec Draft 3 §9.1) |
 | Chat, Responses | `user`, `safety_identifier` | removed, always, on both planes | an end-user id reported to the model service: a caller could name a person to a third party (spec Draft 3 §9.10 rule 3) |
 | Messages | `metadata.user_id` | removed, always, on both planes (`metadata`'s other members stay) | as above |

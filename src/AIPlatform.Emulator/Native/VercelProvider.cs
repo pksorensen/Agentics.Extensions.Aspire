@@ -64,7 +64,7 @@ namespace AIPlatform.Emulator.Native;
 /// platform at start), <c>disallowPromptTraining</c> (<c>true</c>: only providers that do not train on prompts),
 /// <c>zeroDataRetention</c> (<c>true</c>: only ZDR providers; Vercel requires a paid account for it, measured 403
 /// <c>permission_denied</c> on the free tier). Each is sent on every request; the platform publishes only what it sends
-/// (geography follows the pinned region, otherwise <c>global</c>).
+/// (geography follows the pinned region, otherwise <c>unknown</c>).
 /// </para>
 /// <para>
 /// <b>Attribution</b> (<c>attribution: true</c>, default off): the header <c>ai-reporting-user</c> carries the
@@ -350,10 +350,10 @@ public sealed class VercelProvider : INativeKeyProvider, INativeKeyAdmin, IHoste
             if (region is not null && !Regions.Contains(region))
                 throw new InvalidOperationException($"Upstream '{upstream.Id}' has inferenceRegion '{region}'. Use {string.Join(", ", Regions)}.");
 
-            // What the platform publishes must be what it enforces: a pinned region is the geography, else global.
+            // What the platform publishes must be what it enforces: a pinned region is the geography, else unknown (§12.3).
             foreach (var model in config.Models.Where(m => m.Upstream == upstream.Id))
             {
-                var expected = region is null ? "global" : region.ToUpperInvariant();
+                var expected = region is null ? Geo.Unknown : region.ToUpperInvariant();
                 if (model.Geography.Count != 1 || !string.Equals(model.Geography[0], expected, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException(
                         $"Platform model '{model.Id}' on upstream '{upstream.Id}' declares geography [{string.Join(", ", model.Geography)}], but the platform only enforces '{expected}' there" +

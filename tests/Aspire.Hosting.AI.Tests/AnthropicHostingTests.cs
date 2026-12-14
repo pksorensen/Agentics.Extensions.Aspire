@@ -82,7 +82,7 @@ public sealed class AnthropicHostingTests
         Assert.Equal(("claude-haiku-5-5", "claude-haiku"), (models["chat-fast"].UpstreamModel, models["chat-fast"].Family));
         Assert.Equal(["anthropic.messages"], models["chat-fast"].Protocols);
         Assert.Equal(["anthropic.messages", "openai.chat"], models["chat"].Protocols);
-        Assert.All(models.Values, m => Assert.Equal(["global"], m.Geography));
+        Assert.All(models.Values, m => Assert.Equal(["unknown"], m.Geography));
         Assert.DoesNotContain("VALUE", JsonSerializer.Serialize(ai.Resource.Catalog, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
 
         var (env, config) = await ConfigAsync(ai);
@@ -179,8 +179,9 @@ public sealed class AnthropicHostingTests
     public void A_global_model_outside_the_data_boundary_is_warned_about_and_not_inside_a_global_one()
     {
         var logger = new ListLogger();
-        var models = new (string, IReadOnlyList<string>)[] { ("chat", ["global"]), ("chat-eu", ["EU"]) };
-        Assert.Equal(["chat"], AIGatewayHostingExtensions.WarnOutsideBoundary(logger, "ai", ["EU"], models));
+        // Draft 3's `unknown` and a Draft 2 `global` geography alike.
+        var models = new (string, IReadOnlyList<string>)[] { ("chat", ["global"]), ("chat-eu", ["EU"]), ("chat-any", ["unknown"]) };
+        Assert.Equal(["chat", "chat-any"], AIGatewayHostingExtensions.WarnOutsideBoundary(logger, "ai", ["EU"], models));
         Assert.Contains(logger.Lines, l => l.Contains("chat") && l.Contains("WithDataBoundary"));
         var quiet = new ListLogger();
         Assert.Empty(AIGatewayHostingExtensions.WarnOutsideBoundary(quiet, "ai", ["global"], models));
@@ -209,7 +210,10 @@ public sealed class AnthropicHostingTests
     {
         var (ai, k) = Sample();
         ai.WithAnthropic(k.Key, m => m.Model("claude", "claude-sonnet-5-5", "claude", ["global"]));
-        var anthropic = Upstream((await ConfigAsync(ai)).Config);
+        var (_, config) = await ConfigAsync(ai);
+        var anthropic = Upstream(config);
+        // A Draft 2 `global` geography reaches the platform as Draft 3's `unknown` (spec §12.1, D9.6-6).
+        Assert.Equal(["unknown"], config["models"]!.AsArray().Single(m => m!["id"]!.GetValue<string>() == "claude")!["geography"]!.AsArray().Select(g => g!.GetValue<string>()));
         Assert.Equal("anthropic", anthropic["native"]!["kind"]!.GetValue<string>());
         Assert.Null(anthropic["native"]!["poolKeyVariables"]);
         var (ai2, k2) = Sample();

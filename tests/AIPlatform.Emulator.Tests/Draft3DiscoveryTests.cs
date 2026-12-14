@@ -6,7 +6,8 @@ using static AIPlatform.Emulator.Tests.PlatformFixture;
 namespace AIPlatform.Emulator.Tests;
 
 /// <summary>Draft 3 discovery and header rules: <c>inference.anthropic</c> only when Messages is served (D6.3-1),
-/// <c>anthropic-beta</c> as a platform allow-list (D9.1-3).</summary>
+/// <c>anthropic-beta</c> as a platform allow-list (D9.1-3), <c>unknown</c> rather than <c>global</c> as a model's and a
+/// served geography (D9.6-6).</summary>
 [Collection(nameof(PlatformCollection))]
 public sealed class Draft3DiscoveryTests(PlatformFixture fx)
 {
@@ -135,5 +136,67 @@ public sealed class Draft3DiscoveryTests(PlatformFixture fx)
             "anthropicBetas": ["a,b"],
             """), NewDataDir()), []);
         Assert.Contains("anthropicBetas", failure.ToString());
+    }
+
+    [Fact]
+    public async Task A_model_declared_global_is_published_and_served_as_unknown_and_lies_only_within_a_global_boundary()
+    {
+        // The project policy must admit it too: an EU policy keeps every unknown model out of every grant.
+        var c = Platform(MessagesSeed().Replace("\"projectPolicy\": { \"dataBoundary\": [\"EU\"]", "\"projectPolicy\": { \"dataBoundary\": [\"EU\", \"global\"]"));
+        var discovery = (await SendAsync(c, HttpMethod.Get, "/.well-known/ai-platform")).Body!;
+        var dataPlane = discovery["dataBoundary"]!["dataPlane"]!.AsArray().Select(g => g!.GetValue<string>()).ToList();
+        Assert.DoesNotContain("global", dataPlane);
+        Assert.DoesNotContain("unknown", dataPlane);
+
+        var token = await TokenAsync(c, Mikkel);
+        var catalogue = (await SendAsync(c, HttpMethod.Get, "/api/v1/models", token)).Body!;
+        var all = catalogue["models"]!.AsArray().SelectMany(m => m!["geography"]!.AsArray().Select(g => g!.GetValue<string>())).ToList();
+        Assert.DoesNotContain("global", all);
+        var anywhere = catalogue["models"]!.AsArray().Single(m => m!["id"]!.GetValue<string>() == "claude-anywhere")!;
+        Assert.Equal(["unknown"], anywhere["geography"]!.AsArray().Select(g => g!.GetValue<string>()));
+        // The fixture's OpenAI model declared global too.
+        Assert.Equal(["unknown"], catalogue["models"]!.AsArray().Single(m => m!["id"]!.GetValue<string>() == "chat-global")!["geography"]!.AsArray().Select(g => g!.GetValue<string>()));
+
+        // Within a global boundary it is granted, and the served-geography header says unknown, never global.
+        var (grant, key, _) = await RegisterAsync(c, token, "geo", "app",
+            new { roles = new object[] { new { name = "claude-anywhere" } }, dataBoundary = new[] { "global" } });
+        Assert.Equal(["unknown"], grant["roles"]!["claude-anywhere"]!["geography"]!.AsArray().Select(g => g!.GetValue<string>()));
+        var answer = await SendAsync(c, HttpMethod.Post, "/anthropic/v1/messages", null,
+            new { model = "claude-anywhere", max_tokens = 16, messages = new[] { new { role = "user", content = "Hej" } } },
+            r => { r.Headers.TryAddWithoutValidation("x-api-key", key); r.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01"); });
+        Assert.Equal(HttpStatusCode.OK, answer.Status);
+        Assert.Equal("unknown", answer.Response.Headers.GetValues("ai-platform-geography").Single());
+    }
+
+    [Theory]
+    [InlineData("unknown", "global", true)]
+    [InlineData("unknown", "EU", false)]
+    [InlineData("unknown", "unknown", false)]
+    [InlineData("global", "EU", false)]
+    [InlineData("global", "global", true)]
+    [InlineData("SE", "EU", true)]
+    [InlineData("local", "local", true)]
+    public void Unknown_is_within_no_geography_but_global(string geography, string boundary, bool within) =>
+        Assert.Equal(within, Geo.Within([geography], [boundary]));
+
+    [Theory]
+    [InlineData("global", "unknown")]
+    [InlineData("SE", "SE")]
+    [InlineData("global,unknown", "unknown")]
+    [InlineData("", "")]
+    public void A_usage_row_recorded_before_draft_3_reads_global_as_unknown(string stored, string published) =>
+        Assert.Equal(published, Geo.Served(stored));
+
+    [Fact]
+    public void A_role_granted_before_draft_3_with_global_in_state_is_rendered_as_unknown()
+    {
+        var config = new EmulatorConfig();
+        var reg = new RegistrationRecord
+        {
+            Project = "p", App = "a", Stage = "dev", Status = "active",
+            Roles = { ["chat"] = new GrantedRole { Model = "m", Geography = ["global"], Attestation = "declared", Protocols = ["openai.chat"] } },
+        };
+        var rendered = Grants.Render(config, reg);
+        Assert.Equal(["unknown"], rendered["roles"]!["chat"]!["geography"]!.AsArray().Select(g => g!.GetValue<string>()));
     }
 }

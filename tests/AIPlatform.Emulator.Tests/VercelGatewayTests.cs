@@ -209,7 +209,7 @@ public sealed class VercelGatewayTests : IAsyncLifetime
         Assert.True(chat.Body["usage"]!["prompt_tokens"]!.GetValue<long>() > 0);
         Assert.False(chat.Response.Headers.Contains("x-vercel-id"));
         Assert.DoesNotContain(chat.Response.Headers, h => h.Key.StartsWith("x-ratelimit-", StringComparison.OrdinalIgnoreCase));
-        Assert.Equal("global", chat.Response.Headers.GetValues("ai-platform-geography").Single());
+        Assert.Equal("unknown", chat.Response.Headers.GetValues("ai-platform-geography").Single());
 
         var responses = await Post(c, key, "/openai/v1/responses", new { model = "chat-fast", input = "Hej" });
         Assert.Equal((HttpStatusCode.OK, "chat-fast"), (responses.Status, responses.Body!["model"]!.GetValue<string>()));
@@ -748,7 +748,7 @@ public sealed class VercelGatewayTests : IAsyncLifetime
     public void Geography_must_be_what_the_platform_enforces()
     {
         // No region pinned: a model cannot claim EU.
-        Assert.Contains("only enforces 'global'", StartFails(Seed(models: EuModels, boundary: "\"EU\"")).ToString());
+        Assert.Contains("only enforces 'unknown'", StartFails(Seed(models: EuModels, boundary: "\"EU\"")).ToString());
         // A pinned region the model does not offer (gpt-5-mini lists no regions): stopped at start, not a 400 per request.
         var pinned = DefaultModels.Replace("\"global\"", "\"EU\"");
         Assert.Contains("'chat-fast' is pinned to region 'eu', but 'openai/gpt-5-mini' offers no regional routing", StartFails(Seed("\"inferenceRegion\": \"eu\"", pinned, "\"EU\"")).ToString());

@@ -173,7 +173,7 @@ public sealed class VercelOptions
     public VercelUnknownModels UnknownModels { get; set; } = VercelUnknownModels.Error;
 
     /// <summary>Pin inference to one region: <c>eu</c>, <c>us</c>, <c>au</c> or <c>jp</c>. Every request carries it,
-    /// and the models are published with that geography (<c>EU</c>, …). Unpinned: <c>global</c>.</summary>
+    /// and the models are published with that geography (<c>EU</c>, …). Unpinned: <c>unknown</c>.</summary>
     [AspireExportIgnore(Reason = "Set with pinRegion(...).")]
     public string? InferenceRegion { get; set; }
 
@@ -342,8 +342,8 @@ public static class AIGatewayVercelExtensions
         if (!Uri.TryCreate(root, UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http"))
             throw new DistributedApplicationException($"'{options.BaseUrl}' is not an absolute http(s) URL.");
 
-        // Publish what is enforced (spec §12.1): the pinned region, else global.
-        string[] geography = region is null ? ["global"] : [region.ToUpperInvariant()];
+        // Publish what is enforced (spec §12.1, §12.3): the pinned region, else unknown.
+        string[] geography = region is null ? ["unknown"] : [region.ToUpperInvariant()];
         gateway.WithOpenAICompatible(name, root + "/v1", key, m =>
         {
             foreach (var model in options.ModelBuilder.Models)

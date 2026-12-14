@@ -167,9 +167,10 @@ public sealed class OpenAIOptions
     [AspireExportIgnore(Reason = "C# only.")]
     public string? Residency { get; set; }
 
-    /// <summary>Where the models run, as the catalogue declares it. Default <c>global</c>.</summary>
-    [AspireExportIgnore(Reason = "C# only; polyglot AppHosts keep the default, global.")]
-    public string[] Geography { get; set; } = ["global"];
+    /// <summary>Where the models run, as the catalogue declares it. Default <c>unknown</c>: nothing pins where the
+    /// request is processed (spec §12.3; a <c>global</c> given here is read as <c>unknown</c>).</summary>
+    [AspireExportIgnore(Reason = "C# only; polyglot AppHosts keep the default, unknown.")]
+    public string[] Geography { get; set; } = ["unknown"];
 
     /// <summary><see cref="AIDataPlane.Full"/> (default) or <see cref="AIDataPlane.Passthrough"/>.</summary>
     [AspireExportIgnore(Reason = "Set with passthrough().")]

@@ -391,7 +391,7 @@ public sealed class ControlPlaneTests(PlatformFixture fx)
         });
         Assert.Equal("denied", global.Body!["status"]!.GetValue<string>());
         Assert.Equal("boundary.unmeetable", global.Body["reasons"]![0]!["code"]!.GetValue<string>());
-        Assert.Equal("role 'chat-global': chat-global is served in global, outside EU", global.Body["reasons"]![0]!["message"]!.GetValue<string>());
+        Assert.Equal("role 'chat-global': chat-global is served in unknown, outside EU", global.Body["reasons"]![0]!["message"]!.GetValue<string>());
 
         var unknown = await SendAsync(_c, HttpMethod.Put, "/api/v1/projects/grants/apps/codex/stages/dev", token, new { roles = new object[] { new { name = "summary" } } });
         Assert.Equal("role.unknown", unknown.Body!["reasons"]![0]!["code"]!.GetValue<string>());
