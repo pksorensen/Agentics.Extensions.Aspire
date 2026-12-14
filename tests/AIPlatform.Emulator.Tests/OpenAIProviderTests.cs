@@ -618,8 +618,9 @@ public sealed class OpenAIProviderTests : IAsyncLifetime
         var (_, c) = Platform(Seed().Replace("""{ "id": "fake", "kind": "fake" },""", "").Replace("""{ "id": "chat-a", "family": "fake", "protocols": ["openai.chat"], "geography": ["SE"], "upstream": "fake", "deployment": "fake-small" },""", ""));
         var discovery = await SendAsync(c, HttpMethod.Get, "/.well-known/ai-platform");
         Assert.DoesNotContain("anthropic.messages", discovery.Body!["models"]!["protocols"]!.AsArray().Select(p => p!.GetValue<string>()));
-        // The base URL is fixed by the protocol (§9.1) and still stated; the paths below it answer 404 in the Anthropic shape.
-        Assert.EndsWith("/anthropic", discovery.Body["inference"]!["anthropic"]!["baseUrl"]!.GetValue<string>());
+        // D6.3-1: inference.anthropic only when Messages is served; the paths below /anthropic still answer 404 in the
+        // Anthropic shape.
+        Assert.False(discovery.Body["inference"]!.AsObject().ContainsKey("anthropic"));
         var token = await TokenAsync(c, Mikkel);
         var (_, key, _) = await RegisterAsync(c, token, "no-messages", "app", new { roles = new object[] { new { name = "chat" } }, dataBoundary = new[] { "global" } });
         var messages = await SendAsync(c, HttpMethod.Post, "/anthropic/v1/messages", null, new { model = "chat", max_tokens = 10, messages = new[] { new { role = "user", content = "Hej" } } },

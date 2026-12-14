@@ -79,12 +79,7 @@ internal static class Discovery
                 ["selfServiceProjects"] = c.SelfServiceProjects,
                 ["stages"] = stages,
             },
-            ["inference"] = new JsonObject
-            {
-                ["openai"] = new JsonObject { ["baseUrl"] = c.OpenAIBase },
-                ["anthropic"] = new JsonObject { ["baseUrl"] = c.AnthropicBase },
-                ["mcp"] = null,
-            },
+            ["inference"] = Inference(c, protocols),
             ["credentials"] = new JsonObject
             {
                 ["keyPrefix"] = c.KeyPrefix,
@@ -112,6 +107,17 @@ internal static class Discovery
         // inference.mcp and toolCatalog (toolgate contract T§3.1): only with a tool catalog wired and read.
         ToolCatalogProxy.Describe(c, toolCatalogCapabilities, document);
         return document;
+    }
+
+    /// <summary>spec §6.3 <c>inference</c>: <c>anthropic</c> if and only if <c>anthropic.messages</c> is in
+    /// <c>models.protocols</c> [D6.3-1]; a platform without Messages leaves the member out rather than pointing a
+    /// client at a surface that answers 404.</summary>
+    private static JsonObject Inference(EmulatorConfig c, IReadOnlyCollection<string> protocols)
+    {
+        var inference = new JsonObject { ["openai"] = new JsonObject { ["baseUrl"] = c.OpenAIBase } };
+        if (protocols.Contains(DataPlane.Anthropic)) inference["anthropic"] = new JsonObject { ["baseUrl"] = c.AnthropicBase };
+        inference["mcp"] = null;
+        return inference;
     }
 
     /// <summary>

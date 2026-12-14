@@ -188,8 +188,21 @@ internal static class Grants
             ["credentialKinds"] = new JsonArray("key"),
             ["pendingRevision"] = null,
             ["suspended"] = reg.Suspended,
-            ["inference"] = new JsonObject { ["openai"] = config.OpenAIBase, ["anthropic"] = config.AnthropicBase },
+            ["inference"] = InferenceEcho(config, reg),
         };
+    }
+
+    /// <summary>spec §8.7 <c>inference</c> [D6.3-1]: <c>openai</c> if and only if a granted role's platform model speaks
+    /// an <c>openai.*</c> protocol, <c>anthropic</c> if and only if one speaks <c>anthropic.messages</c>. A grant that
+    /// is not active has no model to reach, so it echoes neither.</summary>
+    private static JsonObject InferenceEcho(EmulatorConfig config, RegistrationRecord reg)
+    {
+        var echo = new JsonObject();
+        if (reg.Status != "active") return echo;
+        var protocols = reg.Roles.Values.SelectMany(r => r.Protocols).ToHashSet(StringComparer.Ordinal);
+        if (protocols.Any(p => p.StartsWith("openai.", StringComparison.Ordinal))) echo["openai"] = config.OpenAIBase;
+        if (protocols.Contains(DataPlane.Anthropic)) echo["anthropic"] = config.AnthropicBase;
+        return echo;
     }
 
     /// <summary>What an L3 caller may name in <c>model</c>: granted roles and granted platform models.</summary>

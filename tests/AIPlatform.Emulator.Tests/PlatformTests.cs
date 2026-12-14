@@ -33,7 +33,9 @@ public sealed class DiscoveryAndSignInTests(PlatformFixture fx)
         Assert.Equal(["dev"], body["controlPlane"]!["stages"]!.AsObject().Select(kv => kv.Key));
         Assert.Equal("PT12H", body["controlPlane"]!["stages"]!["dev"]!["developerKeyTtl"]!.GetValue<string>());
         Assert.Equal(PlatformUrl + "/openai/v1", body["inference"]!["openai"]!["baseUrl"]!.GetValue<string>());
-        Assert.Equal(PlatformUrl + "/anthropic", body["inference"]!["anthropic"]!["baseUrl"]!.GetValue<string>());
+        // D6.3-1: no model here speaks anthropic.messages, so the member is left out, not pointed at a 404.
+        Assert.DoesNotContain("anthropic.messages", body["models"]!["protocols"]!.AsArray().Select(n => n!.GetValue<string>()));
+        Assert.False(body["inference"]!.AsObject().ContainsKey("anthropic"));
         Assert.True(body["inference"]!.AsObject().ContainsKey("mcp"));
         Assert.Null(body["inference"]!["mcp"]);
         Assert.Equal(["authorization", "x-api-key", "api-key"], body["credentials"]!["keyHeaders"]!.AsArray().Select(n => n!.GetValue<string>()));
@@ -372,6 +374,7 @@ public sealed class ControlPlaneTests(PlatformFixture fx)
         Assert.False(g["suspended"]!.GetValue<bool>());
         Assert.Equal(["key"], g["credentialKinds"]!.AsArray().Select(n => n!.GetValue<string>()));
         Assert.Equal(PlatformUrl + "/openai/v1", g["inference"]!["openai"]!.GetValue<string>());
+        Assert.False(g["inference"]!.AsObject().ContainsKey("anthropic"));
 
         var embed = await SendAsync(_c, HttpMethod.Put, "/api/v1/projects/grants/apps/codex/stages/dev", token, new
         {
