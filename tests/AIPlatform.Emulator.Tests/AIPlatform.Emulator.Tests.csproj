@@ -24,6 +24,8 @@
     <ProjectReference Include="../../src/Aspire.Hosting.Hetzner/Aspire.Hosting.Hetzner.csproj" />
     <!-- The real Anthropic emulator, in-process as the upstream of AnthropicEmulatorChainTests (its library, for the same reason). -->
     <ProjectReference Include="../../src/Aspire.Hosting.Anthropic/Aspire.Hosting.Anthropic.csproj" />
+    <!-- The real OpenAI organisation emulator, in-process as the upstream of its chain test (its library, for the same reason). -->
+    <ProjectReference Include="../../src/Aspire.Hosting.OpenAIOrganization/Aspire.Hosting.OpenAIOrganization.csproj" />
     <ProjectReference Include="../AIPlatform.FakeOpenAI/AIPlatform.FakeOpenAI.csproj" />
     <ProjectReference Include="../AIPlatform.FakeVendors/AIPlatform.FakeVendors.csproj" />
   </ItemGroup>
