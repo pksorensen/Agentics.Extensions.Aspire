@@ -102,6 +102,7 @@ jobs:
             src/Aspire.Hosting.Foundry/Aspire.Hosting.Foundry.csproj \
             src/Aspire.Hosting.Git/Aspire.Hosting.Git.csproj \
             src/Aspire.Hosting.AI/Aspire.Hosting.AI.csproj \
+            src/Aspire.Hosting.AI.Azure/Aspire.Hosting.AI.Azure.csproj \
             src/Aspire.Hosting.Registry/Aspire.Hosting.Registry.csproj \
             src/Aspire.Hosting.TeamsBot/Aspire.Hosting.TeamsBot.csproj \
             src/Aspire.Hosting.Fabric/Aspire.Hosting.Fabric.csproj \
