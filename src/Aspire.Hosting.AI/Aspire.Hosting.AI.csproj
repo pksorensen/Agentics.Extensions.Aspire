@@ -16,6 +16,7 @@
     <ProjectReference Include="../Aspire.Hosting.Git/Aspire.Hosting.Git.csproj" />
     <!-- WithHetzner(hetzner, ...) takes an AddHetzner(...) resource, real or RunAsEmulator. -->
     <ProjectReference Include="../Aspire.Hosting.Hetzner/Aspire.Hosting.Hetzner.csproj" />
+    <ProjectReference Include="../Aspire.Hosting.VercelAIGateway/Aspire.Hosting.VercelAIGateway.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Aspire.Hosting.AI.Tests" />
