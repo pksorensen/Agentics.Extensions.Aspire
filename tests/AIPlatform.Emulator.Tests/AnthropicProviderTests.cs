@@ -668,6 +668,7 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
         _org.EverMade.Clear();   // the service now refuses the id, naming it
         var answer = await Messages(c, key, Body("chat-fast"));
         Assert.Equal(HttpStatusCode.BadGateway, answer.Status);
+        Assert.Contains("upstream_unavailable", answer.Body!.ToJsonString());   // the attribution is the platform's (§9.11)
         Assert.DoesNotContain(profile, answer.Body!.ToJsonString());
         Assert.Equal(1, _org.ProfileCreates);
         Assert.Contains(_logs, l => l.Contains("restricted", StringComparison.Ordinal) && l.Contains("kept", StringComparison.Ordinal));

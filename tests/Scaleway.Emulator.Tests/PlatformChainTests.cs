@@ -337,6 +337,8 @@ public sealed class PlatformChainTests : IAsyncLifetime
         Service.SetAccount(null, null, null, reroutes: new Dictionary<string, string?> { ["mistral-small-3.2-24b-instruct-2506"] = "mistral-small-3.3-24b-instruct-2512" });
         var rerouted = await Chat(c, key);
         Assert.Equal(HttpStatusCode.BadGateway, rerouted.Status);
+        var reroutedResponses = await SendAsync(c, HttpMethod.Post, "/openai/v1/responses", key, new { model = "chat-eu", input = "Sig hej." });
+        Assert.Equal(HttpStatusCode.BadGateway, reroutedResponses.Status);   // ServedModels reads the Responses answer's model too
         Assert.Equal(HttpStatusCode.OK, (await Chat(c, key, stream: true)).Status);   // already streaming: logged only
         Service.SetAccount(null, null, null, reroutes: new Dictionary<string, string?> { ["mistral-small-3.2-24b-instruct-2506"] = null });
         Assert.Equal(HttpStatusCode.OK, (await Chat(c, key)).Status);
