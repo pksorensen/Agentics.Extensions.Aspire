@@ -22,6 +22,8 @@
     <!-- The real Hetzner emulator, in-process as the upstream of the chain tests (its library, not Hetzner.Emulator,
          for the same one-Program reason as Foundry). -->
     <ProjectReference Include="../../src/Aspire.Hosting.Hetzner/Aspire.Hosting.Hetzner.csproj" />
+    <!-- The real Anthropic emulator, in-process as the upstream of AnthropicEmulatorChainTests (its library, for the same reason). -->
+    <ProjectReference Include="../../src/Aspire.Hosting.Anthropic/Aspire.Hosting.Anthropic.csproj" />
     <ProjectReference Include="../AIPlatform.FakeOpenAI/AIPlatform.FakeOpenAI.csproj" />
     <ProjectReference Include="../AIPlatform.FakeVendors/AIPlatform.FakeVendors.csproj" />
   </ItemGroup>

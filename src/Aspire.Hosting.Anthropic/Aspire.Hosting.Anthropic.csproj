@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>Agentics.Extensions.Aspire.Anthropic</PackageId>
+    <AssemblyName>Agentics.Extensions.Aspire.Anthropic</AssemblyName>
+    <!-- Not Aspire.Hosting.Anthropic: a child namespace called Anthropic would shadow the Anthropic SDK's root
+         namespace for every file in Aspire.Hosting.*. The public verbs stay in Aspire.Hosting. -->
+    <RootNamespace>Aspire.Hosting.AnthropicOrganization</RootNamespace>
+    <Description>Aspire hosting and emulator for the Anthropic API: AddAnthropicOrganization(...) is the real organisation (api.anthropic.com) with its keys as secret parameters, and RunAsEmulator() runs a local stand-in under aspire start — Messages (with SSE), count_tokens, models, the OpenAI-compatible chat endpoint, user profiles and the Admin API (keys, rate limits, usage and cost in cents) with Anthropic's measured auth rules and errors.</Description>
+    <PackageTags>$(PackageTags);anthropic;claude;inference;emulator</PackageTags>
+    <EnableAspireIntegrationAnalyzers>true</EnableAspireIntegrationAnalyzers>
+    <NoWarn>$(NoWarn);ASPIREEXPORT008</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Aspire.Hosting" Version="17.0.1" />
+    <PackageReference Include="Aspire.Hosting.Dotnet" Version="17.0.1" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Anthropic.Emulator.Tests" />
+    <!-- The platform-to-emulator chain test reads the organisation's ledger and keys directly. -->
+    <InternalsVisibleTo Include="AIPlatform.Emulator.Tests" />
+  </ItemGroup>
+</Project>
