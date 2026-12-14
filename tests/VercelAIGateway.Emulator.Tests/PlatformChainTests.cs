@@ -516,6 +516,24 @@ public sealed class PlatformChainTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Removing_the_registration_revokes_both_credentials_and_deletes_their_shared_key()
+    {
+        await StartGatewayAsync(new VercelAIGatewayBehaviour(RequestsPerMinutePerModel: 0));
+        var c = RegistrationPlatform("\"readySeconds\": \"0\"");
+        var (token, key, _, _) = await RegisterOneAsync(c);
+        var second = await SendAsync(c, HttpMethod.Post, "/api/v1/projects/kundeservice/apps/assistent/stages/dev/credentials", token, new { label = "chain-2" });
+        var otherKey = second.Body!["key"]!.GetValue<string>();
+        Assert.Single(Ours);
+
+        // Spec §8.21: the registration's upstream objects are released with it.
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(c, HttpMethod.Delete, "/api/v1/projects/kundeservice/apps/assistent/stages/dev", token)).Status);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Chat(c, key)).Status);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Chat(c, otherKey)).Status);
+        Assert.Empty(Ours);
+        AssertNoKeyLeaked();
+    }
+
+    [Fact]
     public async Task Suspend_deletes_the_key_and_resume_mints_one_that_continues_the_periods_spend()
     {
         await StartGatewayAsync(new VercelAIGatewayBehaviour(RequestsPerMinutePerModel: 0));

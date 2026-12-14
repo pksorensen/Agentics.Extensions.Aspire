@@ -25,6 +25,7 @@ internal static class ControlPlane
         api.MapPut("/projects/{p}/apps/{a}", PutApp);
         api.MapPut("/projects/{p}/apps/{a}/stages/{s}", PutStage);
         api.MapGet("/projects/{p}/apps/{a}/stages/{s}", GetStage);
+        api.MapDelete("/projects/{p}/apps/{a}/stages/{s}", DeleteStage);
         api.MapPost("/projects/{p}/apps/{a}/stages/{s}/credentials", MintCredential);
         api.MapGet("/projects/{p}/apps/{a}/stages/{s}/credentials", ListCredentials);
         api.MapGet("/projects/{p}/apps/{a}/stages/{s}/credentials/{id}", GetCredential);
@@ -432,6 +433,15 @@ internal static class ControlPlane
             await native.RevokedAsync(credential, context.RequestAborted);
             return NativeProblem(context, failure);
         }
+        // The registration was removed while its upstream keys were made (spec §8.21): the key is already revoked and
+        // must not be handed out; what the upstreams made for it is released.
+        bool removed;
+        lock (store.Gate) removed = credential.RevokedAt is not null;
+        if (removed)
+        {
+            await ReleaseUpstreamAsync(context, credential);
+            return Problem.NotFound(context, $"No registration {p}/{a} at stage {s}: it was removed while the key was made.");
+        }
         context.Response.Headers.Location = $"/api/v1/projects/{p}/apps/{a}/stages/{s}/credentials/{credential.Id}";
         var minted = new JsonObject
         {
@@ -513,7 +523,6 @@ internal static class ControlPlane
         var (caller, error) = Authenticate(context);
         if (caller is null) return error!;
         var (_, store) = Services(context);
-        var mirror = context.RequestServices.GetRequiredService<UpstreamMirror>();
         CredentialRecord? c;
         lock (store.Gate)
         {
@@ -525,6 +534,16 @@ internal static class ControlPlane
             c!.RevokedAt ??= DateTimeOffset.UtcNow;
             store.Save();
         }
+        await ReleaseUpstreamAsync(context, c);
+        return Results.NoContent();
+    }
+
+    /// <summary>A revoked credential's keys at the upstreams: the mirrored key and every native key. A failure here
+    /// does not undo the revoke: the platform refuses the credential itself, and the loops retry the release.</summary>
+    private static async Task ReleaseUpstreamAsync(HttpContext context, CredentialRecord c)
+    {
+        var store = context.RequestServices.GetRequiredService<PlatformStore>();
+        var mirror = context.RequestServices.GetRequiredService<UpstreamMirror>();
         try
         {
             if (await mirror.RemoveAsync(c, context.RequestAborted))
@@ -532,6 +551,38 @@ internal static class ControlPlane
         }
         catch (HttpRequestException) { /* the mirror loop retries */ }
         await context.RequestServices.GetRequiredService<Native.NativeKeys>().RevokedAsync(c, context.RequestAborted);
+    }
+
+    // ---- §8.21 remove a registration ----
+
+    /// <summary><c>DELETE …/stages/{s}</c> (spec §8.21 [D8.21-1]), owner or admin: every credential of the registration
+    /// is revoked and the record removed in one step, so no key of it works after the answer; then each credential's
+    /// upstream keys are released (a per-registration upstream key goes with the last of them; what fails here the
+    /// reconcile loops release later). Usage stays recorded under <c>(project, app, stage)</c>, and limits are counted
+    /// there too, so a later <c>PUT</c> of the stage starts a new registration without resetting its month. The app
+    /// record stays.</summary>
+    private static async Task<IResult> DeleteStage(HttpContext context, string p, string a, string s)
+    {
+        var (caller, error) = Authenticate(context);
+        if (caller is null) return error!;
+        var store = context.RequestServices.GetRequiredService<PlatformStore>();
+        var logger = context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("AIPlatform.Emulator.Admin");
+        List<CredentialRecord> revoked;
+        lock (store.Gate)
+        {
+            if (Scope(context, caller, store, p, out var project, a, s) is { } fail) return fail;
+            var reg = store.Registration(p, a, s);
+            if (reg is null) return Problem.NotFound(context, $"No registration {p}/{a} at stage {s}.");
+            if (!caller.IsAdmin && Membership(project!, caller) != "owner")
+                return Problem.Of(context, 403, "forbidden", $"Only an owner of project '{p}' or an admin removes a registration.");
+            var now = DateTimeOffset.UtcNow;
+            revoked = store.Doc.Credentials.Where(c => c.RegistrationKey == reg.Key && c.RevokedAt is null).ToList();
+            foreach (var c in revoked) c.RevokedAt = now;
+            store.Doc.Registrations.Remove(reg);
+            store.Save();
+            logger.LogInformation("removed registration {Registration} by {Caller}; {Count} credential(s) revoked", reg.Key, caller.Username, revoked.Count);
+        }
+        foreach (var c in revoked) await ReleaseUpstreamAsync(context, c);
         return Results.NoContent();
     }
 

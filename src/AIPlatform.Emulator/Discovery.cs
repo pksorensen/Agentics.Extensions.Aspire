@@ -77,6 +77,7 @@ internal static class Discovery
                 ["url"] = c.ControlPlane,
                 ["auth"] = "bearer",
                 ["selfServiceProjects"] = c.SelfServiceProjects,
+                ["registrationDelete"] = true,
                 ["stages"] = stages,
             },
             ["inference"] = Inference(c, protocols),
