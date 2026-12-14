@@ -359,7 +359,9 @@ public sealed class NativeKeys : BackgroundService
         NativeKeyState? state;
         lock (_store.Gate)
         {
-            blocked = blockedOverride ?? Blocked(_store.Registration(credential.RegistrationKey));
+            // As in EnsureAsync: a pending registration is never unblocked, whatever a resume asks for.
+            var reg = _store.Registration(credential.RegistrationKey);
+            blocked = blockedOverride is { } forced && !(reg is null || reg.Status == "pending") ? forced : Blocked(reg);
             state = State(credential, upstream);
         }
         if (state is null || !CapabilitiesOf(upstream).Suspend)

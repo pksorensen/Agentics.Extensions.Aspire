@@ -186,6 +186,24 @@ public sealed class ThinPlatformTests : IAsyncLifetime
 
     private const string Stage = "/api/v1/projects/thin/apps/app/stages/dev";
 
+    [Fact]
+    public async Task A_resume_never_unblocks_the_upstream_credentials_of_a_pending_registration()
+    {
+        var (factory, c) = Platform(Seed(native: RecordingNative));
+        var (_, _, id) = await RegisterAllAsync(c);
+        var admin = await TokenAsync(c, Anders, "ai.develop ai.admin");
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(c, HttpMethod.Post, Stage + "/suspend", admin, new { reason = "audit" })).Status);
+        // Suspended and, meanwhile, waiting for approval (a changed grant an approver has not decided on yet).
+        var store = factory.Services.GetRequiredService<PlatformStore>();
+        lock (store.Gate) store.Registration("thin", "app", "dev")!.Status = "pending";
+
+        _recorder.Calls.Clear();
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(c, HttpMethod.Post, Stage + "/resume", admin, new { reason = "done" })).Status);
+        // The suspension is lifted; the approval is not given by it: the upstream key stays blocked.
+        Assert.DoesNotContain(_recorder.Calls, x => x.Verb == "resume");
+        lock (store.Gate) Assert.True(store.Doc.Credentials.Single(x => x.Id == id).Native!["gw"].Blocked);
+    }
+
     /// <summary>A project, an app and a dev registration with <see cref="AllRoles"/> (or <paramref name="roles"/>), no key yet.</summary>
     private static async Task<string> RegisterOnlyAsync(HttpClient c, object? roles = null)
     {
