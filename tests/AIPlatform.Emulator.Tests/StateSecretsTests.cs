@@ -55,6 +55,23 @@ public sealed class StateSecretsTests
     }
 
     [Fact]
+    public void An_operators_state_key_is_stretched_and_its_key_id_reveals_no_fast_check()
+    {
+        // A password-like AIP_STATE_KEY: neither the key id written into every sealed value nor the AES key may be
+        // one SHA-256 of it, or a copy of state.json could be brute-forced offline at hash speed.
+        const string key = "sommer2026";
+        var dir = NewDataDir();
+        Fill(Store(dir, key));
+        var raw = Raw(dir);
+        var once = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key));
+        Assert.DoesNotContain("enc:v1:" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(once))[..8] + ":", raw);
+        var kid = System.Text.RegularExpressions.Regex.Match(raw, "enc:v1:([0-9a-f]{8}):").Groups[1].Value;
+        Assert.Equal(8, kid.Length);
+        Assert.Equal((Upstream, Pooled), Read(Store(dir, key)));
+        Assert.Throws<StateKeyException>(() => Store(dir, "sommer2025"));
+    }
+
+    [Fact]
     public void A_state_written_in_plain_is_read_and_rewritten_sealed_at_start()
     {
         var dir = NewDataDir();

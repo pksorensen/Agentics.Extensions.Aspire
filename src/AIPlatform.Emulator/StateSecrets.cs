@@ -12,7 +12,9 @@ namespace AIPlatform.Emulator;
 /// <see cref="PooledKeyRecord.Secret"/>, the values an upstream chose itself. In memory they stay plain; only the
 /// file holds <c>enc:v1:{kid}:{base64(nonce|ciphertext|tag)}</c>, AES-256-GCM.
 /// <para>
-/// The key is <c>AIP_STATE_KEY</c> (any secret string, e.g. an Aspire secret parameter; hashed to 256 bits) when set.
+/// The key is <c>AIP_STATE_KEY</c> when set: any secret string (an Aspire secret parameter, best 32 random bytes),
+/// stretched with PBKDF2-HMAC-SHA256 (<see cref="Iterations"/>) so that a copy of <c>state.json</c> cannot be tried
+/// against guesses at hash speed; the key id in each sealed value comes from the stretched key, not the string.
 /// Without it, a key derived from the data directory's <c>upstream-secret</c> file: that protects a copied or backed-up
 /// <c>state.json</c>, not a copied data directory. Values sealed under the other key, and plain values of a state
 /// written before this existed, are read and written back sealed under the current key at start. A sealed value no
@@ -25,6 +27,10 @@ public sealed class StateSecrets
     public const string KeyVariable = "AIP_STATE_KEY";
     private const string Prefix = "enc:v1:";
 
+    /// <summary>PBKDF2-HMAC-SHA256 iterations for <c>AIP_STATE_KEY</c> (OWASP 2023's figure); run once at start.</summary>
+    public const int Iterations = 600_000;
+    private static readonly byte[] Salt = Encoding.UTF8.GetBytes("ai-platform state secrets v1 / AIP_STATE_KEY");
+
     private readonly (string Kid, byte[] Key) _current;
     private readonly Dictionary<string, byte[]> _known = new(StringComparer.Ordinal);
 
@@ -34,9 +40,11 @@ public sealed class StateSecrets
         _known[Kid(fallback)] = fallback;
         if (configuredKey is { Length: > 0 })
         {
-            var configured = SHA256.HashData(Encoding.UTF8.GetBytes(configuredKey));
-            _known[Kid(configured)] = configured;
-            _current = (Kid(configured), configured);
+            var stretched = Rfc2898DeriveBytes.Pbkdf2(Encoding.UTF8.GetBytes(configuredKey), Salt, Iterations, HashAlgorithmName.SHA256, 64);
+            var configured = stretched[..32];
+            var kid = Kid(stretched[32..]);
+            _known[kid] = configured;
+            _current = (kid, configured);
         }
         else _current = (Kid(fallback), fallback);
     }

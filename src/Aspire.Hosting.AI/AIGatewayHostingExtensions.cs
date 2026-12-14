@@ -193,7 +193,8 @@ public static class AIGatewayHostingExtensions
     /// a per-registration key. Pass a secret parameter; it reaches the emulator as an environment variable, never in
     /// its configuration document. Without it the emulator derives a key from a file in its data directory, which
     /// protects a copied state file but not a copied data directory. Changing the key later is safe: state sealed
-    /// under the data-directory key is re-sealed at start. Call after <see cref="RunAsEmulator"/>.
+    /// under the data-directory key is re-sealed at start. The key is stretched (PBKDF2-HMAC-SHA256) before use, but a
+    /// generated random secret is still the right choice over a memorable one. Call after <see cref="RunAsEmulator"/>.
     /// </summary>
     [AspireExport]
     public static IResourceBuilder<AIGatewayResource> WithStateKey(this IResourceBuilder<AIGatewayResource> gateway, IResourceBuilder<ParameterResource> key)
