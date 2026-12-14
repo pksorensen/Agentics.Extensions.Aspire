@@ -61,7 +61,7 @@ builder.Services.AddHttpClient(GitHost.ClientName, c => c.Timeout = Timeout.Infi
 var app = builder.Build();
 
 var config = app.Services.GetRequiredService<EmulatorConfig>();
-Seeding.Apply(config, app.Services.GetRequiredService<PlatformStore>(), app.Logger);
+Seeding.Apply(config, app.Services.GetRequiredService<PlatformStore>(), app.Logger, app.Services.GetRequiredService<NativeKeys>().CountedLimits);
 app.Logger.LogInformation("ai-platform/1 emulator '{Name}' at {Url}, data in {DataDir}, sign-in {SignIn}", config.Platform.Name, config.PublicUrl, config.DataDir,
     config.Brokered ? $"brokered to {config.Issuer}" : "built-in /idp");
 

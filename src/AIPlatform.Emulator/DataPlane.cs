@@ -348,13 +348,13 @@ internal static class DataPlane
             return;
         }
 
-        // 4. Limits: checked and counted in one step (spec §9.7 [D9.7-4]). The ticket is released
+        // 4. Limits: checked, counted and reserved in one step (spec §9.7 [D9.7-4, D9.7-7]). The ticket is released
         // on every way out of here; a request the platform refuses before it goes upstream is not counted.
         var now = DateTimeOffset.UtcNow;
         LimitWindows.Ticket? admitted = null;
         if (!countOnly)
         {
-            var (ticket, hit) = windows.Admit(reg.Key, reg.Limits, 0, now);
+            var (ticket, hit) = windows.Admit(reg.Key, reg.Limits, Reservation.Of(raw), now);
             if (hit is { } h)
             {
                 await Fail(Refuse(context, protocol, 429, "token_limit_exceeded", $"Limit reached for {Name(holder)}: {h.Limit}.", "rate_limit_error", null,
@@ -391,6 +391,7 @@ internal static class DataPlane
         }
         if (upstream.IsPassthrough)
         {
+            // Tokens reach the platform late here, if at all: the reservation is released when the answer ends.
             if (admission is not null) admission.Forwarded = true;
             await Native.Passthrough.ForwardAsync(context, upstream, model, holder, raw, peek, path, protocol, countOnly, now, verdict);
             return;

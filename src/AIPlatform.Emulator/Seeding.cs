@@ -6,7 +6,7 @@ namespace AIPlatform.Emulator;
 /// configuration never overwrites state changed at runtime. A seeded registration gets no key.</summary>
 internal static class Seeding
 {
-    public static void Apply(EmulatorConfig config, PlatformStore store, ILogger log)
+    public static void Apply(EmulatorConfig config, PlatformStore store, ILogger log, Func<UpstreamConfig, IReadOnlyCollection<string>?>? counted = null)
     {
         lock (store.Gate)
         {
@@ -75,7 +75,7 @@ internal static class Seeding
                             continue;
                         }
                         var reg = new RegistrationRecord { Project = project.Id, App = app.Id, Stage = app.Stage, CreatedAt = DateTimeOffset.UtcNow };
-                        Grants.Compute(config, project, reg, request);
+                        Grants.Compute(config, project, reg, request, counted);
                         store.Doc.Registrations.Add(reg);
                         changed = true;
                     }

@@ -68,7 +68,8 @@ public sealed class AzureApimProvider : INativeKeyProvider
             Usage: usage,
             DerivedKeyPrefix: "aipu_",
             UpstreamOnlyHeaderPrefixes: ["apim-", "ocp-apim-", "x-ms-", "azureml-"],
-            KeyHeader: null);           // both APIs accept Authorization: Bearer (subscriptionKeyParameterNames.bearer)
+            KeyHeader: null,            // both APIs accept Authorization: Bearer (subscriptionKeyParameterNames.bearer)
+            CountedLimits: ["tokensPerMinute", "tokensPerMonth"]);   // llm-token-limit counts both at the gateway
     }
 
     public string Kind => ProviderKind;

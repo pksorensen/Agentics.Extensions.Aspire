@@ -50,7 +50,10 @@ internal static class Grants
     private static string Join(IEnumerable<string> values) => string.Join(", ", values);
 
     /// <summary>Computes the grant into <paramref name="reg"/>. Status <c>active</c> or <c>denied</c> in slice 1.</summary>
-    public static void Compute(EmulatorConfig config, ProjectRecord project, RegistrationRecord reg, JsonObject body)
+    /// <param name="counted">The limits a platform component counts at the request for an upstream on the passthrough
+    /// data plane (<see cref="Native.NativeCapabilities.CountedLimits"/>); null: none.</param>
+    public static void Compute(EmulatorConfig config, ProjectRecord project, RegistrationRecord reg, JsonObject body,
+        Func<UpstreamConfig, IReadOnlyCollection<string>?>? counted = null)
     {
         var reasons = new List<Reason>();
         var roles = new Dictionary<string, GrantedRole>(StringComparer.Ordinal);
@@ -122,6 +125,22 @@ internal static class Grants
             // Counted at admission on both data planes (LimitWindows), so a self-limit is always enforced [D9.7-4].
             Cap("requestsPerMinute", limits.RequestsPerMinute, v => limits.RequestsPerMinute = v);
         }
+        // Spec §9.7 [D9.7-7]: on the passthrough plane the platform reads no answer, so it learns tokens from the
+        // upstream's usage report, late, or never; it cannot bound a token limit's overshoot. Unless a platform
+        // component in front of the upstream counts that limit at the request (a proxy or API management the operator
+        // runs), the limit is left out of the grant with limits.unsupported (§8.7 rule 6). Requests are counted at
+        // admission on either plane.
+        var unsupported = new List<string>();
+        foreach (var upstream in roles.Values.Select(r => config.FindUpstream(config.Models.FirstOrDefault(m => m.Id == r.Model)?.Upstream ?? ""))
+                     .Where(u => u is { IsPassthrough: true }).Distinct())
+        {
+            var by = counted?.Invoke(upstream!) ?? [];
+            foreach (var (name, value) in new[] { ("tokensPerMinute", limits.TokensPerMinute), ("tokensPerMonth", limits.TokensPerMonth) })
+                if (value > 0 && !by.Contains(name) && !unsupported.Contains(name)) unsupported.Add(name);
+        }
+        foreach (var name in unsupported)
+            reasons.Add(new Reason { Code = "limits.unsupported", Message = $"{name} is not enforced: a model of this grant is served on the passthrough data plane, where this platform learns token counts only late" });
+        limits.Unsupported = unsupported.Count > 0 ? unsupported : null;
 
         reg.Request = (JsonObject)body.DeepClone();
         reg.Status = denied ? "denied" : "active";

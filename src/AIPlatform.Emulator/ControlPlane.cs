@@ -320,6 +320,7 @@ internal static class ControlPlane
         var (caller, error) = Authenticate(context);
         if (caller is null) return error!;
         var (config, store) = Services(context);
+        var native = context.RequestServices.GetRequiredService<Native.NativeKeys>();
         var body = await ReadBody(context);
         if (body is null) return Problem.Invalid(context, "The body must be a JSON object.");
         JsonObject grant;
@@ -337,7 +338,7 @@ internal static class ControlPlane
                 reg = new RegistrationRecord { Project = p, App = a, Stage = s, CreatedAt = DateTimeOffset.UtcNow };
                 store.Doc.Registrations.Add(reg);
             }
-            Grants.Compute(config, project!, reg, body);
+            Grants.Compute(config, project!, reg, body, native.CountedLimits);
             store.Save();
             grant = Grants.Render(config, reg);
         }

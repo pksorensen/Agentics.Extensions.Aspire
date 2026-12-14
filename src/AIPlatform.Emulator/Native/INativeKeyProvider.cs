@@ -242,6 +242,10 @@ public interface INativeKeyPoolAdmin
 /// (spec §9.10 rule 3). Shorthand for a <see cref="FieldRule.Locked"/> <see cref="FieldAction.Strip"/> rule on every
 /// protocol (<see cref="INativeKeyProvider.RequestFields"/>). A member that changes processing belongs in
 /// <see cref="INativeKeyProvider.RequestFields"/> as a refusal instead.</param>
+/// <param name="CountedLimits">On the passthrough data plane: the registration limits (<c>tokensPerMinute</c>,
+/// <c>tokensPerMonth</c>) that the upstream itself counts at the request because it is a platform component the
+/// operator runs (a proxy, API management), not a vendor whose usage report arrives late (spec §9.7 [D9.7-7]). A
+/// token limit no component counts is left out of a passthrough grant with <c>limits.unsupported</c>.</param>
 public sealed record NativeCapabilities(
     bool PerCredentialKeys = false,
     bool CallerChosenKey = false,
@@ -257,7 +261,8 @@ public sealed record NativeCapabilities(
     bool Maintained = false,
     IReadOnlyList<string>? ForwardedRequestHeaders = null,
     IReadOnlyList<string>? RelayedResponseHeaders = null,
-    IReadOnlyList<string>? PlatformOwnedBodyFields = null);
+    IReadOnlyList<string>? PlatformOwnedBodyFields = null,
+    IReadOnlyList<string>? CountedLimits = null);
 
 /// <summary>Everything a provider may use to mint or re-scope one native key.</summary>
 /// <param name="Upstream">The upstream: its base URL, and under <see cref="UpstreamConfig.Native"/> the admin URL,

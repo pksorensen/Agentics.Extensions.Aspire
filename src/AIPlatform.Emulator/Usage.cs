@@ -9,8 +9,9 @@ namespace AIPlatform.Emulator;
 /// a sliding 60 s token window, the month's tokens (rebuilt from the ledger), a sliding 60 s request window
 /// (<c>requestsPerMinute</c>, [D9.7-4]) and the token reservations of the requests in flight.
 /// <para><b>Overshoot</b> [D9.7-7]: a request is admitted while what is settled plus what is reserved is below the
-/// limit, and reserves the most it can consume until its answer settles it. Parallel
-/// requests just under a limit therefore exceed it by at most one request's reservation, never by their number.
+/// limit, and reserves the most it can consume (<see cref="Reservation"/>) until its answer settles it. Parallel
+/// requests just under a limit therefore exceed it by at most one request's reservation, never by their number,
+/// as far as the reservation holds what a request consumes (see <see cref="Reservation"/> for where it does not).
 /// Admission is one check-and-reserve under the registration's lock.</para>
 /// </summary>
 public sealed class LimitWindows(PlatformStore store)
@@ -97,7 +98,9 @@ public sealed class LimitWindows(PlatformStore store)
     {
         c.Prune(now);
         var reserved = c.Reserved;
-        if (limits.TokensPerMinute > 0)
+        // A limit the grant left out (limits.unsupported) is not enforced here either: a 429 never names a limit
+        // the caller was not granted.
+        if (limits.TokensPerMinute > 0 && limits.Granted("tokensPerMinute"))
         {
             var total = c.Tokens.Sum(e => e.Tokens);
             if (total + reserved >= limits.TokensPerMinute)
@@ -118,7 +121,7 @@ public sealed class LimitWindows(PlatformStore store)
                 return ("tokensPerMinute", retry);
             }
         }
-        if (limits.TokensPerMonth > 0)
+        if (limits.TokensPerMonth > 0 && limits.Granted("tokensPerMonth"))
         {
             var used = MonthTokens(c, now);
             if (used + reserved >= limits.TokensPerMonth)
@@ -200,6 +203,42 @@ public sealed class LimitWindows(PlatformStore store)
                 if (!Forwarded) _counter.Requests.RemoveAll(r => r.Id == _id);
             }
         }
+    }
+}
+
+/// <summary>
+/// The most tokens a request can consume (spec §9.7 [D9.7-7]): its input plus its output budget. The input is
+/// estimated by the body's UTF-8 length, which bounds text (a text token is at least one byte) but not content
+/// the upstream fetches or decodes (an image URL, a file reference). The output budget is <c>max_tokens</c>,
+/// <c>max_output_tokens</c> or <c>max_completion_tokens</c> at the top level, else <see cref="DefaultOutputBudget"/>,
+/// which the platform does not impose on the upstream: without a budget in the request it is an estimate, not a
+/// cap. So the overshoot is at most one reservation for text requests that name their output budget; otherwise
+/// at most the admitted requests' input beyond the estimate plus their output beyond the default.
+/// Read with a forward-only reader: nothing is parsed into a document and the body is not changed.
+/// </summary>
+internal static class Reservation
+{
+    public const long DefaultOutputBudget = 4096;
+
+    public static long Of(ReadOnlySpan<byte> json)
+    {
+        long? budget = null;
+        try
+        {
+            var reader = new System.Text.Json.Utf8JsonReader(json);
+            if (reader.Read() && reader.TokenType == System.Text.Json.JsonTokenType.StartObject)
+                while (reader.Read())
+                {
+                    if (reader.TokenType != System.Text.Json.JsonTokenType.PropertyName || reader.CurrentDepth != 1) continue;
+                    var isBudget = reader.ValueTextEquals("max_tokens"u8) || reader.ValueTextEquals("max_output_tokens"u8) || reader.ValueTextEquals("max_completion_tokens"u8);
+                    reader.Read();
+                    if (isBudget && reader.TokenType == System.Text.Json.JsonTokenType.Number && reader.TryGetInt64(out var n) && n > 0)
+                        budget = Math.Max(budget ?? 0, n);
+                    reader.Skip();
+                }
+        }
+        catch (System.Text.Json.JsonException) { }
+        return json.Length + (budget ?? DefaultOutputBudget);
     }
 }
 

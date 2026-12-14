@@ -20,7 +20,9 @@ public sealed class FakeGatewayProvider(IHttpClientFactory http) : INativeKeyPro
 
     public NativeCapabilities Capabilities { get; } = new(
         PerCredentialKeys: true, CallerChosenKey: true, ModelScope: true, Limits: true, Suspend: true, Usage: true,
-        DerivedKeyPrefix: "fgw_", UpstreamOnlyHeaderPrefixes: ["x-fakegw-"]);
+        DerivedKeyPrefix: "fgw_", UpstreamOnlyHeaderPrefixes: ["x-fakegw-"],
+        // The gateway counts the key's tokensPerMinute at the request (EnsureAsync).
+        CountedLimits: ["tokensPerMinute"]);
 
     /// <summary>The key carries the registration's <c>tokensPerMinute</c> (<see cref="EnsureAsync"/>), so the gateway
     /// is a mirror of that limit: its refusal for it is the registration's limit reached by the gateway's count

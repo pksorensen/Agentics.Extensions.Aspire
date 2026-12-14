@@ -172,6 +172,119 @@ public sealed class Draft3LimitsTests : IAsyncLifetime
         Assert.Empty(Codes(below.Body!));
     }
 
+    // ---- overshoot [D9.7-7] ----
+
+    [Fact]
+    public async Task Parallel_requests_just_under_a_token_limit_exceed_it_by_at_most_one_reservation()
+    {
+        const long limit = 300;
+        const int parallel = 8;
+        var c = Platform(Seed(tokensPerMinute: limit));
+        var (token, _, key) = await RegisterAsync(c, "burst");
+        var body = Body(20);
+        // What a request reserves: its input (bounded by its UTF-8 length) plus its output budget.
+        long reservation = Encoding.UTF8.GetByteCount(body) + 20;
+        // Admitted while settled + reserved is below the limit: the k-th is admitted while (k-1) reservations < limit.
+        var admitted = (int)Math.Ceiling(limit / (double)reservation);
+        Assert.InRange(admitted, 2, parallel - 2);   // the test means something only if some are refused
+
+        _gate.Closed = true;
+        var sentAt = DateTimeOffset.UtcNow;
+        var calls = Enumerable.Range(0, parallel).Select(_ => Raw(c, key, body)).ToArray();
+        // Every call is either held at the gate, in flight, or refused by the platform.
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        while (Volatile.Read(ref _gate.Arrived) + calls.Count(t => t.IsCompleted) < parallel && DateTime.UtcNow < deadline)
+            await Task.Delay(20, Ct);
+        Assert.Equal(admitted, Volatile.Read(ref _gate.Arrived));
+        var refused = calls.Where(t => t.IsCompleted).Select(t => t.Result).ToList();
+        Assert.Equal(parallel - admitted, refused.Count);
+        Assert.All(refused, r =>
+        {
+            Assert.Equal((HttpStatusCode)429, r.Status);
+            Assert.Equal("token_limit_exceeded", r.Body!["error"]!["code"]!.GetValue<string>());
+            Assert.Equal("tokensPerMinute", r.Response.Headers.GetValues("ai-platform-limit").Single());
+            // The window is not full: what holds it are requests in flight, which settle within their answer.
+            Assert.Equal(1, r.Response.Headers.RetryAfter!.Delta!.Value.TotalSeconds);
+        });
+
+        // §14.2 [D14-1]: a request in flight is not in the ledger yet, so the report is complete only up to its start.
+        // completeThrough is in whole seconds, so the requests are held past the next one.
+        while (DateTimeOffset.UtcNow < sentAt.AddSeconds(1.2)) await Task.Delay(50, Ct);
+        var during = await SendAsync(c, HttpMethod.Get, "/api/v1/usage?project=burst", token);
+        var completeDuring = DateTimeOffset.Parse(during.Body!["completeThrough"]!.GetValue<string>());
+        Assert.True(completeDuring <= sentAt, $"{completeDuring:o} is after the requests in flight started at {sentAt:o}");
+
+        _gate.Open.TrySetResult();
+        var served = await Task.WhenAll(calls);
+        Assert.Equal(admitted, served.Count(r => r.Status == HttpStatusCode.OK));
+
+        var usage = await SendAsync(c, HttpMethod.Get, "/api/v1/usage?project=burst", token);
+        var row = Assert.Single(usage.Body!["rows"]!.AsArray())!;
+        Assert.Equal(admitted, row["requests"]!.GetValue<long>());
+        var consumed = row["inputTokens"]!.GetValue<long>() + row["outputTokens"]!.GetValue<long>();
+        Assert.True(consumed <= limit + reservation, $"consumed {consumed} with limit {limit} and reservation {reservation}");
+        Assert.Null(row["unmeteredRequests"]);
+        var completeAfter = DateTimeOffset.Parse(usage.Body!["completeThrough"]!.GetValue<string>());
+        Assert.True(completeAfter > completeDuring, $"{completeAfter:o} after {completeDuring:o}");
+
+        // The reservations were released when the answers settled them: the next request is admitted.
+        _gate.Closed = false;
+        Assert.Equal(HttpStatusCode.OK, (await Raw(c, key, body)).Status);
+    }
+
+    // ---- passthrough: late tokens are not a limit [D9.7-7, §8.7 rule 6] ----
+
+    [Fact]
+    public async Task On_the_passthrough_plane_token_limits_no_component_counts_are_left_out_with_limits_unsupported()
+    {
+        var full = Platform(Seed("full"));
+        var (_, fullGrant, _) = await RegisterAsync(full, "pt-full", new { tokensPerMinute = 500 });
+        Assert.Equal(500, fullGrant["limits"]!["tokensPerMinute"]!.GetValue<long>());
+        Assert.Equal(5_000_000, fullGrant["limits"]!["tokensPerMonth"]!.GetValue<long>());
+        Assert.Empty(Codes(fullGrant));
+
+        // Nothing in front of the upstream counts: the platform learns tokens late or never, so neither token limit
+        // is granted. Requests are counted at admission, so requestsPerMinute is.
+        var bare = Platform(Seed("passthrough"));
+        var (_, bareGrant, bareKey) = await RegisterAsync(bare, "pt-bare", new { tokensPerMinute = 500, requestsPerMinute = 1 });
+        var limits = bareGrant["limits"]!.AsObject();
+        Assert.False(limits.ContainsKey("tokensPerMinute"));
+        Assert.False(limits.ContainsKey("tokensPerMonth"));
+        Assert.Equal(1, limits["requestsPerMinute"]!.GetValue<long>());
+        Assert.Equal(["limits.unsupported", "limits.unsupported"], Codes(bareGrant));
+        Assert.Equal(HttpStatusCode.OK, (await Raw(bare, bareKey, Body(16))).Status);
+        var rpm = await Raw(bare, bareKey, Body(16));
+        Assert.Equal((HttpStatusCode)429, rpm.Status);
+        Assert.Equal("requestsPerMinute", rpm.Response.Headers.GetValues("ai-platform-limit").Single());
+
+        // A gateway the operator runs counts tokensPerMinute on the key at the request; nothing counts the month.
+        var gateway = Platform(Seed("passthrough", FakeGatewayNative));
+        var (_, gwGrant, _) = await RegisterAsync(gateway, "pt-gw", new { tokensPerMinute = 500 });
+        Assert.Equal(500, gwGrant["limits"]!["tokensPerMinute"]!.GetValue<long>());
+        Assert.False(gwGrant["limits"]!.AsObject().ContainsKey("tokensPerMonth"));
+        var reason = Assert.Single(gwGrant["reasons"]!.AsArray())!;
+        Assert.Equal("limits.unsupported", reason["code"]!.GetValue<string>());
+        Assert.Contains("tokensPerMonth", reason["message"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task A_token_limit_left_out_of_a_passthrough_grant_never_refuses_a_request()
+    {
+        // The tier's tokensPerMinute is far below what eight parallel reservations add up to; the grant does not
+        // carry it, so no reservation may turn into a 429 naming it.
+        var c = Platform(Seed("passthrough", tokensPerMinute: 300));
+        var (_, grant, key) = await RegisterAsync(c, "pt-burst");
+        Assert.False(grant["limits"]!.AsObject().ContainsKey("tokensPerMinute"));
+        _gate.Closed = true;
+        var calls = Enumerable.Range(0, 8).Select(_ => Raw(c, key, Body(200))).ToArray();
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        while (Volatile.Read(ref _gate.Arrived) + calls.Count(t => t.IsCompleted) < 8 && DateTime.UtcNow < deadline)
+            await Task.Delay(20, Ct);
+        Assert.Equal(8, Volatile.Read(ref _gate.Arrived));
+        _gate.Open.TrySetResult();
+        Assert.All(await Task.WhenAll(calls), r => Assert.Equal(HttpStatusCode.OK, r.Status));
+    }
+
     // ---- /usage completeness [D14-1] ----
 
     [Fact]

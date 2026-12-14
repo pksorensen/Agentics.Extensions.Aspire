@@ -123,11 +123,20 @@ public sealed class Limits
     public long TokensPerMonth { get; set; }
     /// <summary>0: none (spec §9.7 [D9.7-4]).</summary>
     public long RequestsPerMinute { get; set; }
-    /// <summary>The grant's <c>limits</c>: <c>requestsPerMinute</c> only when set.</summary>
+    /// <summary>Limits that apply but that no platform component counts at the request, so their overshoot has no
+    /// bound (spec §9.7 [D9.7-7]): left out of the grant's <c>limits</c> with <c>limits.unsupported</c> (§8.7 rule 6).
+    /// Their values stay here, for the upstream credentials that mirror them as a backstop.</summary>
+    public List<string>? Unsupported { get; set; }
+
+    public bool Granted(string limit) => Unsupported is null || !Unsupported.Contains(limit);
+
+    /// <summary>The grant's <c>limits</c>: every limit that is set and enforced, and nothing else.</summary>
     public JsonObject Render()
     {
-        var o = new JsonObject { ["tokensPerMinute"] = TokensPerMinute, ["tokensPerMonth"] = TokensPerMonth };
-        if (RequestsPerMinute > 0) o["requestsPerMinute"] = RequestsPerMinute;
+        var o = new JsonObject();
+        if (Granted("tokensPerMinute")) o["tokensPerMinute"] = TokensPerMinute;
+        if (Granted("tokensPerMonth")) o["tokensPerMonth"] = TokensPerMonth;
+        if (RequestsPerMinute > 0 && Granted("requestsPerMinute")) o["requestsPerMinute"] = RequestsPerMinute;
         return o;
     }
 }

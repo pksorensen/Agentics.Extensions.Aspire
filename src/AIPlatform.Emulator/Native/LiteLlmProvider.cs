@@ -66,7 +66,9 @@ public sealed class LiteLlmProvider(IHttpClientFactory http) : INativeKeyProvide
 
     public NativeCapabilities Capabilities { get; } = new(
         PerCredentialKeys: true, CallerChosenKey: true, ModelScope: true, Limits: true, Suspend: true, Usage: true,
-        DerivedKeyPrefix: "sk-", UpstreamOnlyHeaderPrefixes: ["x-litellm-", "llm_provider-"]);
+        DerivedKeyPrefix: "sk-", UpstreamOnlyHeaderPrefixes: ["x-litellm-", "llm_provider-"],
+        // In passthrough the key carries tpm_limit (EnsureAsync): the proxy the operator runs counts it.
+        CountedLimits: ["tokensPerMinute"]);
 
     /// <summary>The proxy's id of a key: the SHA-256 of its value, in hex. Every key call accepts it in place of the value.</summary>
     public static string KeyIdOf(string key) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key)));

@@ -90,6 +90,11 @@ public sealed class NativeKeys : BackgroundService
     /// request then in flight if earlier (spec §14.2 [D14-1]). Null before the first such pass.</summary>
     public DateTimeOffset? UsageCompleteThrough { get; private set; }
 
+    /// <summary>The limits a platform component counts at the request for this upstream, on the passthrough plane
+    /// (<see cref="NativeCapabilities.CountedLimits"/>), for <see cref="Grants.Compute"/>.</summary>
+    public IReadOnlyCollection<string>? CountedLimits(UpstreamConfig upstream) =>
+        _byUpstream.ContainsKey(upstream.Id) ? CapabilitiesOf(upstream).CountedLimits : null;
+
     /// <summary>Puts the upstream's key on a request, in the header the upstream's API reads: the provider's
     /// <see cref="NativeCapabilities.KeyHeader"/>, else <c>Authorization: Bearer</c> (and <c>x-api-key</c> on the
     /// Messages path, which is what Anthropic SDK-shaped services read).</summary>
