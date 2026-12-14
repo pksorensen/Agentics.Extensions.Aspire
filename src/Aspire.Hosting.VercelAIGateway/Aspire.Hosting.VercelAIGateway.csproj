@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>Agentics.Extensions.Aspire.VercelAIGateway</PackageId>
+    <!-- Named after the package, like Hetzner and Foundry, so an InternalsVisibleTo can name it. -->
+    <AssemblyName>Agentics.Extensions.Aspire.VercelAIGateway</AssemblyName>
+    <RootNamespace>Aspire.Hosting.VercelAIGateway</RootNamespace>
+    <Description>Aspire hosting and emulator for Vercel AI Gateway: AddVercelAIGateway(...) is the real gateway (ai-gateway.vercel.sh) with its key as a secret parameter, and RunAsEmulator() runs a local stand-in under aspire start — Chat Completions, Responses, Embeddings and Messages, the public model catalogue with prices and eligibility, credits, the spend report, and the gateway's measured awkward behaviour: model steering by header and fallback list, 402 on spent credit, the free tier's 5 requests a minute per model, plan-restricted models, gateway headers, billing fields and gen_ ids.</Description>
+    <PackageTags>$(PackageTags);vercel;ai-gateway;openai;anthropic;emulator</PackageTags>
+    <EnableAspireIntegrationAnalyzers>true</EnableAspireIntegrationAnalyzers>
+    <NoWarn>$(NoWarn);ASPIREEXPORT008</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Aspire.Hosting" Version="17.0.1" />
+    <PackageReference Include="Aspire.Hosting.Dotnet" Version="17.0.1" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="VercelAIGateway.Emulator.Tests" />
+  </ItemGroup>
+</Project>
