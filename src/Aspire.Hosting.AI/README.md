@@ -207,7 +207,8 @@ provider behind it.
 Some request members change where a request is processed, what the model service keeps, what it costs, how it is
 routed or who it is billed to. The platform checks them on every upstream and on both data planes, before the
 request leaves. **A caller who asks for something the platform does not allow gets the platform's `400` naming the
-member** (code `field_not_allowed`; `error.param` on the OpenAI surfaces, `"<member>: …"` in the message on both;
+member** (code `field_not_allowed`: `error.code` and `error.param` on the OpenAI surfaces, a message beginning
+`"field_not_allowed: <member>: …"` on the Anthropic surface;
 a ruled member named twice is `invalid_request`): the platform never quietly drops or rewrites what the caller
 explicitly asked for. It only fills in a member the caller left out, and removes an end-user id.
 

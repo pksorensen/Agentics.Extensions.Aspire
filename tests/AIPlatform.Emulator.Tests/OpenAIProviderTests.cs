@@ -214,6 +214,16 @@ public sealed class OpenAIProviderTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task An_operator_allow_rule_on_store_stops_the_platform_adding_it_but_still_refuses_true()
+    {
+        var (_, c) = Platform(WithPlane(Seed(), """{ "store": { "action": "allow", "values": [false], "protocols": ["openai.responses"] } }"""));
+        var (_, key, _) = await RegisterAllAsync(c);
+        Assert.Equal(HttpStatusCode.OK, (await Raw(c, key, """{"model":"chat","input":"Hej"}""", "/openai/v1/responses")).Status);
+        Assert.Null(LastSent["store"]);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Raw(c, key, """{"model":"chat","input":"Hej","store":true}""", "/openai/v1/responses")).Status);
+    }
+
+    [Fact]
     public void An_operator_may_not_relax_the_end_user_id_rule()
     {
         var failure = Assert.ThrowsAny<Exception>(() => Platform(WithPlane(Seed(), """{ "user": { "action": "forward" } }""")));
