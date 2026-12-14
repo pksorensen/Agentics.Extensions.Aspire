@@ -892,15 +892,14 @@ public sealed class HetznerProviderTests : IAsyncLifetime
     [Fact]
     public void A_label_key_hetzner_would_refuse_stops_the_platform_at_start()
     {
-        var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
+        var e = StartFailure(() => new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
         {
             b.UseSetting("AIP_EMULATOR_JSON", Seed("pool").Replace("purpose=aipp-test", "cost center=x"));
             b.UseSetting("AIP_DATA_DIR", NewDataDir());
             b.UseSetting("HETZNER_API_TOKEN", FakeHetznerState.AdminToken);
             b.ConfigureLogging(l => l.ClearProviders());
-        });
-        _platforms.Add(factory);
-        Assert.Contains("label key 'cost center'", Assert.ThrowsAny<Exception>(() => factory.CreateClient()).ToString());
+        }), _platforms);
+        Assert.Contains("label key 'cost center'", e.ToString());
     }
 
     // =========================================================================================
@@ -930,15 +929,13 @@ public sealed class HetznerProviderTests : IAsyncLifetime
     [Fact]
     public void A_mode_that_mints_without_an_api_token_stops_the_platform_at_start()
     {
-        var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
+        var e = StartFailure(() => new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
         {
             b.UseSetting("AIP_EMULATOR_JSON", Seed("pool"));
             b.UseSetting("AIP_DATA_DIR", NewDataDir());
             b.UseSetting("HETZNER_API_TOKEN", "");
             b.ConfigureLogging(l => l.ClearProviders());
-        });
-        _platforms.Add(factory);
-        var e = Assert.ThrowsAny<Exception>(() => factory.CreateClient());
+        }), _platforms);
         Assert.Contains("needs a Hetzner API token", e.ToString());
     }
 }

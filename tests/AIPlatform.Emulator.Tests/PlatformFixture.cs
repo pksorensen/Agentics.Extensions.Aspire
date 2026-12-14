@@ -82,6 +82,21 @@ public sealed class PlatformFixture : IAsyncLifetime
           "Keys":[{"Name":"key1","Value":"{{AccountKey}}"}]}]}
         """;
 
+    /// <summary>The exception a platform that must not start throws. The test host has a race of its own: when
+    /// starting fails, it sometimes reports an <see cref="ObjectDisposedException"/> for its service provider instead
+    /// of the start's own exception. That one is not the platform's answer, so a fresh platform is tried again.</summary>
+    public static Exception StartFailure(Func<WebApplicationFactory<Program>> make, List<IDisposable> owned)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            var factory = make();
+            owned.Add(factory);
+            var e = Assert.ThrowsAny<Exception>(() => factory.CreateClient());
+            if (e is ObjectDisposedException && attempt < 5) continue;
+            return e;
+        }
+    }
+
     public static string NewDataDir() => Path.Combine(AppContext.BaseDirectory, "aip-test-data", Guid.NewGuid().ToString("n"));
 
     public async ValueTask InitializeAsync()

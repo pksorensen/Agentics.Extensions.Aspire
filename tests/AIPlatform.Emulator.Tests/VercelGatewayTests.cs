@@ -130,9 +130,7 @@ public sealed class VercelGatewayTests : IAsyncLifetime
 
     private Exception StartFails(string seed, Dictionary<string, string>? extra = null)
     {
-        var factory = Factory(seed, Shared, extra);
-        _platforms.Add(factory);
-        return Assert.ThrowsAny<Exception>(() => factory.CreateClient());
+        return StartFailure(() => Factory(seed, Shared, extra), _platforms);
     }
 
     private static readonly object AllRoles = new

@@ -172,6 +172,10 @@ public sealed class OpenAIKeyModeTests : IAsyncLifetime
     /// <summary>No key the fake ever issued (in full or in OpenAI's masked form), no admin key, no shared key, and
     /// nothing <c>sk-</c>-shaped at all, in anything the platform answered or logged. Outside the admin-only report,
     /// no organisation or project id either.</summary>
+    /// <summary><c>sk-</c> at the start of a token. Not inside one: a signed access token is base64url, where
+    /// "sk-" turns up by chance in about one token response in a hundred (it failed the suite that way).</summary>
+    internal static readonly System.Text.RegularExpressions.Regex KeyShapedText = new(@"(?<![A-Za-z0-9_\-])sk-", System.Text.RegularExpressions.RegexOptions.Compiled);
+
     private void AssertNoKeyLeaked()
     {
         var keys = _oa.Projects.Values.SelectMany(p => p.Keys.Values.Concat(p.DeletedKeys.Values)).Select(k => k.Value).Append(AdminKey).Append(Shared).ToList();
@@ -183,7 +187,7 @@ public sealed class OpenAIKeyModeTests : IAsyncLifetime
         {
             foreach (var secret in secrets)
                 Assert.False(text.Contains(secret, StringComparison.Ordinal), $"{what} carries an OpenAI key or key fragment.");
-            Assert.False(text.Contains("sk-", StringComparison.Ordinal), $"{what} carries something key-shaped.");
+            Assert.False(KeyShapedText.IsMatch(text), $"{what} carries something key-shaped.");
             if (!what.Contains("/admin/", StringComparison.Ordinal))
             {
                 Assert.False(text.Contains(_oa.Organization, StringComparison.Ordinal), $"{what} names OpenAI's organisation.");
@@ -737,6 +741,29 @@ public sealed class OpenAIKeyModeTests : IAsyncLifetime
     // report
     // =========================================================================================
 
+    /// <summary>Two registrations' first mints (each under its own registration's lock), or a mint and the
+    /// maintenance loop, both create the platform project when it is missing; OpenAI happily makes a second one of
+    /// the same name. Only one may ever exist.</summary>
+    [Fact]
+    public async Task Racing_first_mints_make_one_platform_project()
+    {
+        // Every project create takes a while, so the two first mints overlap.
+        _oa.ProjectCreateDelay = TimeSpan.FromMilliseconds(500);
+        try
+        {
+            var (factory, c) = Platform(Seed("registration"));
+            var first = RegisterAllAsync(c, "oa", "app");
+            var second = RegisterAllAsync(c, "ob", "app");
+            var maintain = factory.Services.GetRequiredService<NativeKeys>().SyncAsync(Ct);
+            await Task.WhenAll(first, second, maintain);
+            foreach (var (_, key, _) in new[] { await first, await second })
+                Assert.Equal(HttpStatusCode.OK, (await Post(c, key, "/openai/v1/chat/completions", Chat())).Status);
+        }
+        finally { _oa.ProjectCreateDelay = TimeSpan.Zero; }
+        Assert.Single(_oa.Projects.Values, p => p.Name == "aipp-aip-test-openai" && p.ArchivedAt is null);
+        AssertNoKeyLeaked();
+    }
+
     [Fact]
     public async Task The_native_usage_report_maps_openai_usage_and_cost_to_pool_members_and_registrations_for_admins_only()
     {
@@ -771,16 +798,14 @@ public sealed class OpenAIKeyModeTests : IAsyncLifetime
     [InlineData("pool", ", \"spendLimitUsd\": \"-1\"", "positive amount")]
     public void A_misconfigured_upstream_fails_at_start(string mode, string settings, string message)
     {
-        var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
+        var e = StartFailure(() => new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
         {
             b.UseSetting("AIP_EMULATOR_JSON", Seed(mode, settings));
             b.UseSetting("AIP_DATA_DIR", NewDataDir());
             b.UseSetting("OPENAI_KEY", Shared);
             b.UseSetting("OPENAI_ADMIN_KEY", mode is "pool" or "registration" && settings.Length == 0 ? "" : AdminKey);
             b.ConfigureLogging(l => l.ClearProviders());
-        });
-        _platforms.Add(factory);
-        var e = Assert.ThrowsAny<Exception>(() => factory.CreateClient());
+        }), _platforms);
         Assert.Contains(message, e.ToString());
     }
 

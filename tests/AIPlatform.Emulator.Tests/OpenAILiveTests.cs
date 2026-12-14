@@ -212,7 +212,7 @@ public sealed class OpenAILiveTests
     {
         foreach (var key in keys.Where(k => k.Length > 12).Distinct())
             Assert.DoesNotContain(seen, s => s.Contains(key, StringComparison.Ordinal) || s.Contains(key[..12], StringComparison.Ordinal) || s.Contains(key[^8..], StringComparison.Ordinal));
-        Assert.DoesNotContain(seen, s => s.Contains("sk-", StringComparison.Ordinal));
+        Assert.DoesNotContain(seen, s => OpenAIKeyModeTests.KeyShapedText.IsMatch(s));
     }
 
     [Fact]
