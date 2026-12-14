@@ -348,14 +348,22 @@ internal static class DataPlane
             return;
         }
 
-        // 4. Limits.
+        // 4. Limits: checked and counted in one step (spec §9.7 [D9.7-4]). The ticket is released
+        // on every way out of here; a request the platform refuses before it goes upstream is not counted.
         var now = DateTimeOffset.UtcNow;
-        if (!countOnly && windows.Exceeded(reg.Key, reg.Limits, now) is { } hit)
+        LimitWindows.Ticket? admitted = null;
+        if (!countOnly)
         {
-            await Fail(Refuse(context, protocol, 429, "token_limit_exceeded", $"Token limit reached for {Name(holder)}: {hit.Limit}.", "rate_limit_error", null,
-                hit.RetryAfter, hit.Limit));
-            return;
+            var (ticket, hit) = windows.Admit(reg.Key, reg.Limits, 0, now);
+            if (hit is { } h)
+            {
+                await Fail(Refuse(context, protocol, 429, "token_limit_exceeded", $"Limit reached for {Name(holder)}: {h.Limit}.", "rate_limit_error", null,
+                    h.RetryAfter, h.Limit));
+                return;
+            }
+            admitted = ticket;
         }
+        using var admission = admitted;
 
         // 5. The upstream of this platform model (spec §10.1: the upstream model is the platform's configuration only).
         var upstream = config.FindUpstream(model.Upstream);
@@ -383,6 +391,7 @@ internal static class DataPlane
         }
         if (upstream.IsPassthrough)
         {
+            if (admission is not null) admission.Forwarded = true;
             await Native.Passthrough.ForwardAsync(context, upstream, model, holder, raw, peek, path, protocol, countOnly, now, verdict);
             return;
         }
@@ -437,6 +446,23 @@ internal static class DataPlane
         HttpResponseMessage response;
         byte[]? errorBody = null;
         string? presentedKey = null;
+        if (admission is not null) admission.Forwarded = true;
+
+        // The usage tee: the ledger, and the admission settled with what the request consumed.
+        void Meter(TokenCount? usage)
+        {
+            if (countOnly) return;
+            var record = new UsageRecord
+            {
+                Ts = now, Project = reg.Project, App = reg.App, Stage = reg.Stage, Developer = holder.Credential.Developer,
+                CredentialId = holder.Credential.Id, PlatformModel = model.Id, Geography = string.Join(",", model.Geography),
+                Requests = 1, InputTokens = usage?.Input ?? 0, OutputTokens = usage?.Output ?? 0, CachedInputTokens = usage?.Cached ?? 0,
+                UsageMissing = usage is null,
+            };
+            if (admission is not null) admission.Settle(record.InputTokens + record.OutputTokens, now);
+            else windows.Add(reg.Key, record.InputTokens + record.OutputTokens, now);
+            store.AppendUsage(record);
+        }
         if (upstream.IsFake)
         {
             response = countOnly ? FakeLlm.CountTokens(body) : FakeLlm.Respond(upstream, model, protocol, body, stream);
@@ -574,18 +600,7 @@ internal static class DataPlane
             }
 
             // 8. Usage tee. Counting tokens is not inference.
-            if (response.IsSuccessStatusCode && !countOnly)
-            {
-                var record = new UsageRecord
-                {
-                    Ts = now, Project = reg.Project, App = reg.App, Stage = reg.Stage, Developer = holder.Credential.Developer,
-                    CredentialId = holder.Credential.Id, PlatformModel = model.Id, Geography = string.Join(",", model.Geography),
-                    Requests = 1, InputTokens = usage?.Input ?? 0, OutputTokens = usage?.Output ?? 0, CachedInputTokens = usage?.Cached ?? 0,
-                    UsageMissing = usage is null,
-                };
-                windows.Add(reg.Key, record.InputTokens + record.OutputTokens, now);
-                store.AppendUsage(record);
-            }
+            if (response.IsSuccessStatusCode) Meter(usage);
         }
     }
 

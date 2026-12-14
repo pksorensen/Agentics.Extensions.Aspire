@@ -224,6 +224,7 @@ internal static partial class Usage
                     ["tokensPerMinute"] = tpm, ["tokensPerMonth"] = reg.Limits.TokensPerMonth,
                     ["windowTokens"] = tokens, ["windowRequests"] = requests, ["status"] = status,
                 };
+                if (reg.Limits.RequestsPerMinute > 0) row["requestsPerMinute"] = reg.Limits.RequestsPerMinute;
                 if (config.SeedProjects.FirstOrDefault(s => s.Id == reg.Project)?.Display?.LiveTokensPerMinute is { } live)
                     row["displayLiveTokensPerMinute"] = live;
                 list.Add(row);

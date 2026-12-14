@@ -3,46 +3,110 @@ using System.Text.Json.Nodes;
 
 namespace AIPlatform.Emulator;
 
-/// <summary>Sliding 60 s token windows per registration, plus month totals rebuilt from the ledger.</summary>
+/// <summary>
+/// The counts behind a registration's limits (spec §9.7), kept per <c>(project, app, stage)</c> so every key of the
+/// registration draws on one count, and a registration removed and created again in the same period continues it:
+/// a sliding 60 s token window, the month's tokens (rebuilt from the ledger), a sliding 60 s request window
+/// (<c>requestsPerMinute</c>, [D9.7-4]) and the token reservations of the requests in flight.
+/// <para><b>Overshoot</b> [D9.7-7]: a request is admitted while what is settled plus what is reserved is below the
+/// limit, and reserves the most it can consume until its answer settles it. Parallel
+/// requests just under a limit therefore exceed it by at most one request's reservation, never by their number.
+/// Admission is one check-and-reserve under the registration's lock.</para>
+/// </summary>
 public sealed class LimitWindows(PlatformStore store)
 {
-    private readonly ConcurrentDictionary<string, List<(DateTimeOffset At, long Tokens)>> _minute = new();
-    private readonly ConcurrentDictionary<string, (DateTimeOffset Month, long Tokens)> _month = new();
+    internal sealed class Counter
+    {
+        public readonly List<(DateTimeOffset At, long Tokens)> Tokens = [];
+        public readonly List<(long Id, DateTimeOffset At)> Requests = [];
+        public readonly Dictionary<long, (DateTimeOffset At, long Tokens)> InFlight = [];
+        public DateTimeOffset Month = DateTimeOffset.MinValue;
+        public long MonthTokens;
+        public long NextId;
 
+        public long Reserved => InFlight.Values.Sum(r => r.Tokens);
+
+        public void Prune(DateTimeOffset now)
+        {
+            Tokens.RemoveAll(e => e.At <= now.AddSeconds(-60));
+            Requests.RemoveAll(e => e.At <= now.AddSeconds(-60));
+        }
+    }
+
+    private readonly ConcurrentDictionary<string, Counter> _counters = new();
+
+    private Counter Of(string registration) => _counters.GetOrAdd(registration, _ => new Counter());
+
+    /// <summary>Loads the month's settled tokens from the ledger on the first look in a month. Called before the
+    /// counter's lock is taken: the ledger has its own lock (<see cref="PlatformStore.Gate"/>), which callers may hold
+    /// while they take a counter's, so the two are never taken the other way round.</summary>
+    private Counter Ready(string registration, DateTimeOffset now)
+    {
+        var c = Of(registration);
+        var month = Time.MonthStart(now);
+        bool stale;
+        lock (c) stale = c.Month != month;
+        if (!stale) return c;
+        var ledger = store.MonthTokens(registration, now);
+        lock (c) if (c.Month != month) (c.Month, c.MonthTokens) = (month, ledger);
+        return c;
+    }
+
+    /// <summary>The month's settled tokens. Call under the counter's lock, after <see cref="Ready"/>.</summary>
+    private static long MonthTokens(Counter c, DateTimeOffset now)
+    {
+        var month = Time.MonthStart(now);
+        if (c.Month != month) (c.Month, c.MonthTokens) = (month, 0);   // the month turned between Ready and here
+        return c.MonthTokens;
+    }
+
+    /// <summary>Settled tokens that did not pass through an admission (the usage an upstream reported late).</summary>
     public void Add(string registration, long tokens, DateTimeOffset now)
     {
-        var list = _minute.GetOrAdd(registration, _ => []);
-        lock (list) list.Add((now, tokens));
-        var month = Time.MonthStart(now);
-        _month.AddOrUpdate(registration, _ => (month, store.MonthTokens(registration, now) + tokens),
-            (_, old) => old.Month == month ? (month, old.Tokens + tokens) : (month, tokens));
+        var c = Ready(registration, now);
+        lock (c) Settle(c, tokens, now);
+    }
+
+    private static void Settle(Counter c, long tokens, DateTimeOffset now)
+    {
+        // The ledger write follows this call, so a month read from the ledger before it does not hold these tokens.
+        MonthTokens(c, now);
+        c.Tokens.Add((now, tokens));
+        c.MonthTokens += tokens;
     }
 
     /// <summary>Tokens and requests in the registration's current 60 s window (P§4.9 <c>limits</c>).</summary>
     public (long Tokens, long Requests) Window(string registration, DateTimeOffset now)
     {
-        if (!_minute.TryGetValue(registration, out var list)) return (0, 0);
-        lock (list)
+        if (!_counters.TryGetValue(registration, out var c)) return (0, 0);
+        lock (c)
         {
-            var live = list.Where(e => e.At > now.AddSeconds(-60)).ToList();
-            return (live.Sum(e => e.Tokens), live.Count);
+            c.Prune(now);
+            return (c.Tokens.Sum(e => e.Tokens), c.Requests.Count);
         }
     }
 
-    /// <summary>The limit that is already reached, with seconds until it clears, or null.</summary>
+    /// <summary>The limit that is already reached, with seconds until it clears, or null. Reads only.</summary>
     public (string Limit, int RetryAfter)? Exceeded(string registration, Limits limits, DateTimeOffset now)
     {
-        if (limits.TokensPerMinute > 0 && _minute.TryGetValue(registration, out var list))
+        var c = Ready(registration, now);
+        lock (c) return Check(c, limits, now);
+    }
+
+    private static (string Limit, int RetryAfter)? Check(Counter c, Limits limits, DateTimeOffset now)
+    {
+        c.Prune(now);
+        var reserved = c.Reserved;
+        if (limits.TokensPerMinute > 0)
         {
-            lock (list)
+            var total = c.Tokens.Sum(e => e.Tokens);
+            if (total + reserved >= limits.TokensPerMinute)
             {
-                list.RemoveAll(e => e.At <= now.AddSeconds(-60));
-                var total = list.Sum(e => e.Tokens);
+                // Settled tokens alone over the cap: seconds until enough of the oldest leave the window. Under it,
+                // the requests in flight hold the rest, and they settle within their answer.
+                var retry = 1;
                 if (total >= limits.TokensPerMinute)
-                {
-                    // Seconds until enough of the oldest entries leave the window to drop below the cap.
-                    var retry = 1;
-                    foreach (var e in list)
+                    foreach (var e in c.Tokens)
                     {
                         total -= e.Tokens;
                         if (total < limits.TokensPerMinute)
@@ -51,19 +115,91 @@ public sealed class LimitWindows(PlatformStore store)
                             break;
                         }
                     }
-                    return ("tokensPerMinute", retry);
-                }
+                return ("tokensPerMinute", retry);
             }
         }
         if (limits.TokensPerMonth > 0)
         {
-            var month = Time.MonthStart(now);
-            var used = _month.TryGetValue(registration, out var m) && m.Month == month ? m.Tokens : store.MonthTokens(registration, now);
-            _month[registration] = (month, used);
-            if (used >= limits.TokensPerMonth)
-                return ("tokensPerMonth", Math.Max(1, (int)Math.Ceiling((month.AddMonths(1) - now).TotalSeconds)));
+            var used = MonthTokens(c, now);
+            if (used + reserved >= limits.TokensPerMonth)
+            {
+                var month = Time.MonthStart(now);
+                return ("tokensPerMonth", used >= limits.TokensPerMonth ? Math.Max(1, (int)Math.Ceiling((month.AddMonths(1) - now).TotalSeconds)) : 1);
+            }
+        }
+        if (limits.RequestsPerMinute > 0 && c.Requests.Count >= limits.RequestsPerMinute)
+        {
+            var nth = c.Requests[c.Requests.Count - (int)Math.Min(limits.RequestsPerMinute, c.Requests.Count)];
+            return ("requestsPerMinute", Math.Max(1, (int)Math.Ceiling((nth.At.AddSeconds(60) - now).TotalSeconds)));
         }
         return null;
+    }
+
+    /// <summary>Checks every limit and, when none is reached, counts the request and reserves <paramref name="reserve"/>
+    /// tokens, in one step. Either a ticket or the limit that was hit.</summary>
+    public (Ticket? Ticket, (string Limit, int RetryAfter)? Hit) Admit(string registration, Limits limits, long reserve, DateTimeOffset now)
+    {
+        var c = Ready(registration, now);
+        lock (c)
+        {
+            if (Check(c, limits, now) is { } hit) return (null, hit);
+            var id = ++c.NextId;
+            c.Requests.Add((id, now));
+            c.InFlight[id] = (now, Math.Max(0, reserve));
+            return (new Ticket(this, c, registration, id), null);
+        }
+    }
+
+    /// <summary>When the oldest request still in flight started, or null: its tokens are not in the ledger yet.</summary>
+    public DateTimeOffset? OldestInFlight()
+    {
+        DateTimeOffset? oldest = null;
+        foreach (var c in _counters.Values)
+            lock (c)
+                foreach (var r in c.InFlight.Values)
+                    if (oldest is null || r.At < oldest) oldest = r.At;
+        return oldest;
+    }
+
+    /// <summary>An admitted request. <see cref="Settle"/> replaces its reservation with what it consumed; disposed
+    /// unsettled, the reservation is released, and a request never sent upstream (<see cref="Forwarded"/> false)
+    /// is taken out of the request window again: a refusal by the platform is not a request served.</summary>
+    public sealed class Ticket : IDisposable
+    {
+        private readonly LimitWindows _owner;
+        private readonly Counter _counter;
+        private readonly string _registration;
+        private readonly long _id;
+        private bool _done;
+
+        internal Ticket(LimitWindows owner, Counter counter, string registration, long id) =>
+            (_owner, _counter, _registration, _id) = (owner, counter, registration, id);
+
+        /// <summary>Set once the request goes upstream: from then on it counts as a request, whatever the answer.</summary>
+        public bool Forwarded { get; set; }
+
+        public void Settle(long tokens, DateTimeOffset now)
+        {
+            _owner.Ready(_registration, now);
+            lock (_counter)
+            {
+                if (_done) return;
+                _done = true;
+                _counter.InFlight.Remove(_id);
+                LimitWindows.Settle(_counter, tokens, now);
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (_counter)
+            {
+                if (_done) return;
+                _done = true;
+                _counter.InFlight.Remove(_id);
+                if (!Forwarded) _counter.Requests.RemoveAll(r => r.Id == _id);
+            }
+        }
     }
 }
 

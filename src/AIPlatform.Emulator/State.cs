@@ -121,6 +121,15 @@ public sealed class Limits
 {
     public long TokensPerMinute { get; set; }
     public long TokensPerMonth { get; set; }
+    /// <summary>0: none (spec §9.7 [D9.7-4]).</summary>
+    public long RequestsPerMinute { get; set; }
+    /// <summary>The grant's <c>limits</c>: <c>requestsPerMinute</c> only when set.</summary>
+    public JsonObject Render()
+    {
+        var o = new JsonObject { ["tokensPerMinute"] = TokensPerMinute, ["tokensPerMonth"] = TokensPerMonth };
+        if (RequestsPerMinute > 0) o["requestsPerMinute"] = RequestsPerMinute;
+        return o;
+    }
 }
 
 /// <summary>One (project, app, stage): the stored request and the grant computed from it.</summary>

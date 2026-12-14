@@ -499,6 +499,8 @@ public sealed class TierConfig
 {
     public long TokensPerMinute { get; set; }
     public long TokensPerMonth { get; set; }
+    /// <summary>0: no policy limit on requests per minute; a registration may still ask for one.</summary>
+    public long RequestsPerMinute { get; set; }
 }
 
 /// <summary>

@@ -188,7 +188,7 @@ internal static class ControlPlane
             ["tier"] = p.Tier,
             ["policy"] = new JsonObject
             {
-                ["limits"] = new JsonObject { ["tokensPerMinute"] = tier.TokensPerMinute, ["tokensPerMonth"] = tier.TokensPerMonth },
+                ["limits"] = new Limits { TokensPerMinute = tier.TokensPerMinute, TokensPerMonth = tier.TokensPerMonth, RequestsPerMinute = tier.RequestsPerMinute }.Render(),
                 ["dataBoundary"] = new JsonArray(policy.DataBoundary.Select(b => (JsonNode)b).ToArray()),
                 ["attestationFloor"] = policy.AttestationFloor,
                 ["recording"] = new JsonObject

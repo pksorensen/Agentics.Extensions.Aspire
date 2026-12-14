@@ -107,22 +107,20 @@ internal static class Grants
 
         // Limits: the tier's, lowered (never raised) by the request; a cap is a reason, not a denial.
         var tier = config.Tiers.GetValueOrDefault(project.Tier) ?? config.Tiers[config.DefaultTier];
-        var limits = new Limits { TokensPerMinute = tier.TokensPerMinute, TokensPerMonth = tier.TokensPerMonth };
+        var limits = new Limits { TokensPerMinute = tier.TokensPerMinute, TokensPerMonth = tier.TokensPerMonth, RequestsPerMinute = tier.RequestsPerMinute };
         if (body["requestedLimits"] is JsonObject rl)
         {
             void Cap(string member, long policy, Action<long> set)
             {
-                if (rl[member] is not JsonValue v || !v.TryGetValue<long>(out var asked)) return;
-                if (asked > policy)
+                if (rl[member] is not JsonValue v || !v.TryGetValue<long>(out var asked) || asked <= 0) return;
+                if (policy > 0 && asked > policy)
                     reasons.Add(new Reason { Code = "limits.capped", Message = $"{member} capped at {policy} by tier '{project.Tier}'" });
                 else set(asked);
             }
             Cap("tokensPerMinute", limits.TokensPerMinute, v => limits.TokensPerMinute = v);
             Cap("tokensPerMonth", limits.TokensPerMonth, v => limits.TokensPerMonth = v);
-            // Grant rule 1, never a silent downgrade: a requests-per-minute self-limit is not enforced
-            // by this emulator, so say so instead of dropping it (gap G-27).
-            if (rl["requestsPerMinute"] is JsonValue)
-                reasons.Add(new Reason { Code = "limits.capped", Message = "requestsPerMinute is not enforced by this platform" });
+            // Counted at admission on both data planes (LimitWindows), so a self-limit is always enforced [D9.7-4].
+            Cap("requestsPerMinute", limits.RequestsPerMinute, v => limits.RequestsPerMinute = v);
         }
 
         reg.Request = (JsonObject)body.DeepClone();
@@ -185,7 +183,7 @@ internal static class Grants
             ["approvalUrl"] = null,
             ["reasons"] = new JsonArray(reg.Reasons.Select(r => (JsonNode)new JsonObject { ["code"] = r.Code, ["message"] = r.Message }).ToArray()),
             ["roles"] = roles,
-            ["limits"] = new JsonObject { ["tokensPerMinute"] = reg.Limits.TokensPerMinute, ["tokensPerMonth"] = reg.Limits.TokensPerMonth },
+            ["limits"] = reg.Limits.Render(),
             ["credentialKinds"] = new JsonArray("key"),
             ["pendingRevision"] = null,
             ["suspended"] = reg.Suspended,
