@@ -240,15 +240,16 @@ sets it), so refusing it would refuse them.
 | Vercel | `providerOptions.*` (every vendor's options) | refused | per-vendor options include caching, retention and region switches the platform has not judged |
 | Vercel | `caching`, `cache_ttl` | only `auto` and `5m` | as Messages' one-hour cache below |
 | Chat, Responses | `prompt_cache_retention` | `in_memory`; at OpenAI sent when absent; `24h` only for a model that caches for a day only (`gpt-5.5`, `gpt-5.5-pro`), and that model is refused when its declared geography is not all EU or all US | a 24-hour cache keeps the prompt's key/value tensors at the service, possibly outside the region |
-| Chat, Responses | `prompt_cache_options.ttl`, `input[*].content[*].prompt_cache_breakpoint.ttl` | only `30m` | as above |
+| Chat, Responses | `prompt_cache_options.ttl`, `input[*].content[*].prompt_cache_breakpoint.ttl`, `input[*].output[*].prompt_cache_breakpoint.ttl` | only `30m` | as above |
 | Responses | `include[*]`, `context_management[*].type`, `access_programs.cyber` | the eight known `include` values; `compaction`; `standard` | an output, context edit or safety program the platform has not judged |
-| Responses | `input[*]` of type `item_reference`, `input[*].content[*].file_id`, `.video_id`, `prompt_cache_options.comparison_response_id`, `background_options`, `storage_routing` (always) | refused | state stored at the model service, or routed storage |
+| Responses | `input[*]` of type `item_reference`, an `input[*].id` on an element without a `type` (or with `type: null`: an item reference may leave its type out), `input[*].content[*].file_id`, `.video_id`, a tool call output's `input[*].output[*].file_id` and `input[*].output.file_id` (function, custom and computer call outputs), `prompt_cache_options.comparison_response_id`, `background_options`, `storage_routing` (always) | refused | state stored at the model service, or routed storage |
 | Responses | `tools[*]{type}` | client tools only (`function`, `custom`, `namespace`, `tool_search`, `apply_patch`, `local_shell`, `computer`, `computer_use_preview`, `clock`, and `shell` with `environment.type` `local`); `mcp` (always), `code_interpreter`, `file_search`, `web_search*`, `image_generation`, `programmatic_tool_calling` refused | a hosted tool runs and keeps data at the model service, often outside the region |
+| Responses | `input[*].tools[*]{type}` (the tools a `tool_search_output` item hands over) | the same list and families as `tools[*]`, judged on their own: an operator who allows a hosted family allows it on each | the model runs those tools like the request's own |
 | Chat | `web_search_options`, `audio`, `messages[*].audio.id`, `messages[*].content[*].file.file_id`; `modalities[*]` only `text`, `image`; `tools[*]{type}` only `function`, `custom` | refused | hosted search, stored audio and files |
-| Messages | `cache_control.ttl`, and the same below `system[*]`, `messages[*].content[*]`, `messages[*].content[*].content[*]`, `tools[*]` | only `5m` | the one-hour cache is priced 2× and keeps the prompt for an hour |
+| Messages | `cache_control.ttl`, and the same below `system[*]`, `tools[*]` and every content block: `messages[*].content[*]`; a block in a tool result, search result or MCP tool result (`….content[*]`); a block of a document whose source is `content`, at the top or in a tool result (`….source.content[*]`); the text of a search result in a tool result (`….content[*].content[*]`); the document of a web fetch result and its content source (`….content.content`, `….content.content.source.content[*]`) | only `5m` | the one-hour cache is priced 2× and keeps the prompt for an hour |
 | Messages | `container`, `mcp_servers` (always), `thread`, `fallbacks` (always), `fallback_credit_token`, `billing_policy` (always), `diagnostics.previous_message_id`, `messages[*].content[*]` of type `container_upload` | refused | state at the service, another account's billing, or another model |
 | Messages | `tools[*]{type}` | client tools (no type, `custom`, `bash_*`, `text_editor_*`, `memory_*`, `computer_*`, `tool_search_tool_*`…); server tools `web_search_*`, `web_fetch_*`, `code_execution_*`, `advisor_*`, `mcp_toolset` (always) refused; with `web_search_*` or `web_fetch_*` allowed by the operator, a version dated 2026-02-09 or later needs `allowed_callers: ["direct"]` | a server tool runs at Anthropic (web search: billed per search, possibly outside the region); code execution could call it otherwise |
-| Messages | `messages[*].content[*].source.type` (and one level deeper) | `base64`, `text`, `content`, `url` | a `file` source is stored state |
+| Messages | `source.type` on every content block listed in the `cache_control` row (an image or document at the top, in a tool result, in a content source, in a web fetch result) | `base64`, `text`, `content`, `url` | a `file` source is stored state |
 
 On the passthrough plane, which does not rewrite bodies, both are byte edits, as the model name is replaced: a
 removed member is deleted together with the comma that joined it, and every other byte reaches the upstream as the
@@ -290,10 +291,22 @@ ai.WithRequestField("anthropic", "speed", AIRequestFieldAction.Allow, ["standard
 
 `Refuse`, `Strip`, `Allow`, `Pin` and `Forward` (no rule) are the actions (`Strip` removes the member on both planes,
 so keep it to a member that changes nothing about processing, such as an end-user id the upstream reads); in the emulator config they are
-`upstreams[].requestFields.<member>: { "action", "values"?, "value"?, "protocols"?, "reason"? }`. Not checked yet,
-and worth an operator rule where it matters: `prompt_cache_retention` (OpenAI's default for non-ZDR organisations
-is `24h`), `metadata`, `include`, nested `cache_control.ttl`, hosted tools in `tools[]` (`web_search`, `mcp`,
-`code_interpreter`), `mcp_servers` and `container`.
+`upstreams[].requestFields.<member>: { "action", "values"?, "value"?, "protocols"?, "reason"? }`. An operator
+rule on a path replaces the baseline's rule of that path whole: a rule on `input[*].id`, for one, applies to every
+element of `input`, not only to those without a `type`.
+
+**Coding CLIs and hosted web search.** Hosted search is billed per call, so it is refused by default, and two
+coding CLIs send it:
+
+- **Codex CLI** (0.170.0) sends `{"type":"web_search","external_web_access":false}` in `tools` on every turn with
+  its default configuration, even to a custom `model_provider`. Every request is then refused (`tools[n].type`).
+  Each user can set `web_search = "disabled"` in `~/.codex/config.toml`, or pass `-c web_search=disabled`; the
+  request then passes unchanged.
+- **Claude Code**'s WebSearch tool is Anthropic's server tool `web_search_20250305`. Only the calls that use it are
+  refused.
+
+An operator who pays for search allows the family instead, for example `tools[*]{type=web_search*}` (Responses)
+or `tools[*]{type=web_search_*}` (Messages), with the action `allow`.
 
 ## Sign-in at an Entra tenant: `WithSignIn`
 

@@ -103,13 +103,15 @@ public static class AzureApimPolicy
 
     /// <summary>One rule as the fragment reads it: <c>p</c> path, <c>a</c> refuse/strip/allow, <c>r</c> reason,
     /// <c>v</c> allowed values, <c>i</c> the value added when absent, <c>c</c> a type list's conditions (<c>t</c>
-    /// pattern, <c>m</c> member, <c>v</c> value, <c>r</c> reason, <c>f</c> from date). Lock state is not written: an
+    /// pattern, <c>m</c> member, <c>v</c> value, <c>r</c> reason, <c>f</c> from date). <c>u</c>: the type member an element must lack for the rule
+    /// to apply (<see cref="FieldRule.Untyped"/>). Lock state is not written: an
     /// operator rule that would relax a locked one stops the platform at start, so what arrives here is final.</summary>
     public static JsonObject RuleJson(FieldRule rule)
     {
         var json = new JsonObject { ["p"] = rule.Path, ["a"] = rule.Action.ToString().ToLowerInvariant(), ["r"] = rule.Reason };
         if (rule.Action == FieldAction.Allow) json["v"] = new JsonArray(rule.Allowed.Select(v => v?.DeepClone()).ToArray());
         if (rule.Insert is not null) json["i"] = rule.Insert.DeepClone();
+        if (rule.Untyped is not null) json["u"] = rule.Untyped;
         if (rule.Conditions.Count > 0)
             json["c"] = new JsonArray(rule.Conditions.Select(c =>
             {

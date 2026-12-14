@@ -66,8 +66,9 @@ gate = r'''<!--
          Anything that is neither that nor GET models is 404: the gateway's identity can read every stored
          response, file and batch in the model service, so no path without a granted model may pass.
     9.5  the reserved caller-context headers are set, overriding what the application sent
-  The fragment "aip-request-fields", included right after this one, judges the body and makes the body edits
-  (the deployment name among them).
+  The fragment "aip-request-fields", included right after this one, admits only the exact protocol paths (a POST
+  with a granted model to any other path is 404 there), judges the body and makes the body edits (the deployment
+  name among them).
 
   Format: a well-formed XML document. Deploy it with format "xml" (not "rawxml").
   NOT RUN: written from Microsoft Learn, never loaded into an API Management instance.
@@ -223,9 +224,11 @@ fields = r'''<!--
 
   It does what the platform's own data plane does before a request reaches a model (RequestFields in the
   emulator, the same rules and the same interpreter):
-    - the protocol is read from the path: chat/completions, responses, embeddings, messages,
-      messages/count_tokens; any other path is 404 not_found, and a model the grant does not offer over that
-      protocol is 403 model_not_allowed
+    - the protocol is read from the exact path: /openai/v1/chat/completions, /openai/v1/responses,
+      /openai/v1/embeddings, /anthropic/v1/messages, /anthropic/v1/messages/count_tokens (one trailing slash
+      allowed); any other path is 404 not_found (the classic /openai/deployments/{name}/... serves the deployment
+      the path names, not the body's model, so it would reach one outside the grant), and a model the grant does
+      not offer over that protocol is 403 model_not_allowed
     - the body must be strict JSON with no member named twice in any object (400 invalid_request, "param" names
       the member); a member that changes region, retention, training, price or routing is refused with
       400 field_not_allowed naming the member by its path (messages[0].content[1].cache_control.ttl)

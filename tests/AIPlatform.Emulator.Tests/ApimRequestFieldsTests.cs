@@ -195,6 +195,22 @@ public sealed class ApimRequestFieldsTests
     [InlineData("operator", "anthropic.messages", """{"model":"m","metadata":{"user_id":"u"}}""")]
     [InlineData("operator", "anthropic.messages", """{"model":"m","metadata":{"user_id":null}}""")]
     [InlineData("operator", "anthropic.messages", """{"model":"m","metadata":{"a":1,"user_id":"u","b":2}}""")]
+    // Below the paths the first version ruled: untyped item references, tool-call outputs, tool search outputs,
+    // nested cache writes and file sources (see Nested_members_that_reach_stored_state_or_price_are_refused).
+    [InlineData("baseline", "openai.responses", """{"model":"m","input":[{"id":"msg_abc"}]}""")]
+    [InlineData("baseline", "openai.responses", """{"model":"m","input":[{"type":null,"id":"msg_abc"}]}""")]
+    [InlineData("baseline", "openai.responses", """{"model":"m","input":[{"role":"user","content":"x"},{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"y"}]}]}""")]
+    [InlineData("baseline", "openai.responses", """{"model":"m","input":[{"type":"function_call_output","call_id":"c","output":[{"type":"input_file","file_id":"file_1"}]}]}""")]
+    [InlineData("baseline", "openai.responses", """{"model":"m","input":[{"type":"computer_call_output","call_id":"c","output":{"type":"computer_screenshot","file_id":"file_1"}}]}""")]
+    [InlineData("baseline", "openai.responses", """{"model":"m","input":[{"type":"function_call_output","call_id":"c","output":"ok"}]}""")]
+    [InlineData("baseline", "openai.responses", """{"model":"m","input":[{"type":"tool_search_output","tools":[{"type":"function","name":"f"},{"type":"mcp","server_url":"https://x.test"}]}]}""")]
+    [InlineData("baseline", "openai.responses", """{"model":"m","input":"hi","tools":[{"type":"web_search","external_web_access":false}]}""")]
+    [InlineData("baseline", "anthropic.messages", """{"model":"m","max_tokens":8,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"content","content":[{"type":"text","text":"x","cache_control":{"type":"ephemeral","ttl":"1h"}}]}}]}]}""")]
+    [InlineData("baseline", "anthropic.messages", """{"model":"m","max_tokens":8,"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":[{"type":"search_result","source":"https://x.test","title":"t","content":[{"type":"text","text":"x","cache_control":{"type":"ephemeral","ttl":"1h"}}]}]}]}]}""")]
+    [InlineData("baseline", "anthropic.messages", """{"model":"m","max_tokens":8,"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":[{"type":"search_result","source":"https://x.test","title":"t","content":[{"type":"text","text":"x","cache_control":{"type":"ephemeral","ttl":"5m"}}]}]}]}]}""")]
+    [InlineData("baseline", "anthropic.messages", """{"model":"m","max_tokens":8,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"content","content":[{"type":"image","source":{"type":"file","file_id":"file_1"}}]}}]}]}""")]
+    [InlineData("baseline", "anthropic.messages", """{"model":"m","max_tokens":8,"messages":[{"role":"user","content":[{"type":"web_fetch_tool_result","tool_use_id":"t","content":{"type":"web_fetch_result","url":"https://x.test","content":{"type":"document","source":{"type":"text","media_type":"text/plain","data":"x"},"cache_control":{"type":"ephemeral","ttl":"1h"}}}}]}]}""")]
+    [InlineData("baseline", "anthropic.messages", """{"model":"m","max_tokens":8,"messages":[{"role":"user","content":"x"}],"tools":[{"type":"web_search_20250305","name":"web_search","max_uses":8}]}""")]
     // What no strict reader takes, and a member named twice on a ruled path.
     [InlineData("baseline", "openai.responses", """{"model":"m","input":"Hej","store":false,"store":true}""")]
     [InlineData("baseline", "openai.responses", """{"model":"m","input":"Hej","prompt_cache_options":{"ttl":"30m","ttl":"24h"}}""")]
@@ -259,6 +275,22 @@ public sealed class ApimRequestFieldsTests
     [InlineData("/openai/v1/responses", "openai.chat", 403, "model_not_allowed")]
     [InlineData("/openai/v1/messages", "openai.chat", 404, "not_found")]
     [InlineData("/openai/v1/chat/completions/", "openai.chat", 0, null)]
+    [InlineData("/openai/v1/chat/completions", "openai.chat", 0, null)]
+    [InlineData("/openai/v1/responses", "openai.responses", 0, null)]
+    [InlineData("/anthropic/v1/messages", "anthropic.messages", 0, null)]
+    [InlineData("/anthropic/v1/messages/count_tokens", "anthropic.messages", 0, null)]
+    // Azure OpenAI's classic paths serve the deployment the path names and ignore the body's model: a granted model
+    // in the body must not open a deployment outside the grant (a Global one, say).
+    [InlineData("/openai/deployments/other-global/chat/completions", "openai.chat", 404, "not_found")]
+    [InlineData("/openai/deployments/other-global/responses", "openai.responses", 404, "not_found")]
+    [InlineData("/openai/deployments/other-global/embeddings", "openai.chat", 404, "not_found")]
+    [InlineData("/openai/v1/deployments/other-global/chat/completions", "openai.chat", 404, "not_found")]
+    [InlineData("/openai/chat/completions", "openai.chat", 404, "not_found")]
+    [InlineData("/openai/v1/x/responses", "openai.responses", 404, "not_found")]
+    [InlineData("/openai/v1/chat/completions//", "openai.chat", 404, "not_found")]
+    [InlineData("/OpenAI/v1/chat/completions", "openai.chat", 404, "not_found")]
+    [InlineData("/anthropic/messages", "anthropic.messages", 404, "not_found")]
+    [InlineData("/anthropic/x/v1/messages", "anthropic.messages", 404, "not_found")]
     public void The_protocol_is_read_from_the_path_and_must_be_one_the_grant_offers(string path, string protocol, int status, string? code)
     {
         var verdict = Apim(protocol, Rules("baseline", protocol), """{"model":"m","messages":[]}""", path: path);
@@ -289,5 +321,108 @@ public sealed class ApimRequestFieldsTests
         Assert.Null(delta["drop"]);
         Assert.DoesNotContain("{{", changed);
         Assert.DoesNotContain("}}", changed);
+    }
+
+    // ---- nested members: refused by name on both, not merely alike ----
+
+    /// <summary>The emulator's check and the gateway's interpreter on one body: both refuse with field_not_allowed
+    /// naming <paramref name="param"/> (null: both let it through unchanged in what they judge).</summary>
+    private static void Both(string protocol, IReadOnlyList<FieldRule> rules, string body, string? param)
+    {
+        var emulator = RequestFields.Check(Encoding.UTF8.GetBytes(body), rules, passthrough: true, countOnly: false);
+        var full = RequestFields.Check(Encoding.UTF8.GetBytes(body), rules, passthrough: false, countOnly: false);
+        var apim = Apim(protocol, rules, body);
+        if (param is null)
+        {
+            Assert.False(emulator.Refused, emulator.Message);
+            Assert.False(full.Refused, full.Message);
+            Assert.Null((string?)apim["code"]);
+            return;
+        }
+        Assert.Equal(("field_not_allowed", param), (emulator.Code, emulator.Field));
+        Assert.Equal(("field_not_allowed", param), (full.Code, full.Field));
+        Assert.Equal("field_not_allowed", (string?)apim["code"]);
+        Assert.Equal(param, (string?)apim["param"]);
+        Assert.Equal(400, (int)apim["status"]!);
+    }
+
+    [Theory]
+    // An item reference with its type left out or null (the SDK's ItemReference: type?: 'item_reference' | null).
+    [InlineData("""{"model":"m","input":[{"id":"msg_abc"}]}""", "input[0].id")]
+    [InlineData("""{"model":"m","input":[{"type":null,"id":"msg_abc"}]}""", "input[0].id")]
+    [InlineData("""{"model":"m","input":[{"role":"user","content":"x"},{"role":"user","content":"y","id":"msg_abc"}]}""", "input[1].id")]
+    [InlineData("""{"model":"m","input":"hi"}""", null)]
+    [InlineData("""{"model":"m","input":[{"role":"user","content":"x"}]}""", null)]
+    [InlineData("""{"model":"m","input":[{"role":"user","content":"x","id":null}]}""", null)]
+    [InlineData("""{"model":"m","input":[{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"y"}]}]}""", null)]
+    [InlineData("""{"model":"m","input":[{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"e"}]}""", null)]
+    [InlineData("""{"model":"m","input":[{"type":"function_call","id":"fc_1","call_id":"c","name":"f","arguments":"{}"}]}""", null)]
+    // Uploaded files through a tool call's output (function_call_output, custom_tool_call_output: a list;
+    // computer_call_output: one screenshot).
+    [InlineData("""{"model":"m","input":[{"type":"function_call_output","call_id":"c","output":[{"type":"input_file","file_id":"file_1"}]}]}""", "input[0].output[0].file_id")]
+    [InlineData("""{"model":"m","input":[{"type":"custom_tool_call_output","call_id":"c","output":[{"type":"input_image","file_id":"file_1"}]}]}""", "input[0].output[0].file_id")]
+    [InlineData("""{"model":"m","input":[{"type":"computer_call_output","call_id":"c","output":{"type":"computer_screenshot","file_id":"file_1"}}]}""", "input[0].output.file_id")]
+    [InlineData("""{"model":"m","input":[{"type":"function_call_output","call_id":"c","output":[{"type":"input_text","text":"x","prompt_cache_breakpoint":{"ttl":"24h"}}]}]}""", "input[0].output[0].prompt_cache_breakpoint.ttl")]
+    [InlineData("""{"model":"m","input":[{"type":"function_call_output","call_id":"c","output":"ok"}]}""", null)]
+    [InlineData("""{"model":"m","input":[{"type":"function_call_output","call_id":"c","output":[{"type":"input_text","text":"x"},{"type":"input_image","image_url":"data:image/png;base64,AA=="}]}]}""", null)]
+    [InlineData("""{"model":"m","input":[{"type":"computer_call_output","call_id":"c","output":{"type":"computer_screenshot","image_url":"data:image/png;base64,AA=="}}]}""", null)]
+    // Tools handed over in a tool search output are tools of the request.
+    [InlineData("""{"model":"m","input":[{"type":"tool_search_output","tools":[{"type":"function","name":"f"},{"type":"web_search"}]}]}""", "input[0].tools[1].type")]
+    [InlineData("""{"model":"m","input":[{"type":"tool_search_output","tools":[{"type":"mcp","server_label":"s","server_url":"https://x.test"}]}]}""", "input[0].tools[0].type")]
+    [InlineData("""{"model":"m","input":[{"type":"tool_search_output","tools":[{"type":"namespace","name":"n","tools":[]},{"type":"function","name":"f"}]}]}""", null)]
+    public void Responses_members_that_reach_stored_state_or_price_are_refused(string body, string? param) =>
+        Both("openai.responses", Rules("baseline", "openai.responses"), body, param);
+
+    [Theory]
+    // (a) a document whose source is content; (b) tool_result → search_result → text; (c) tool_result → document →
+    // content source → text; the document a web fetch result holds.
+    [InlineData("""{"model":"m","max_tokens":8,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"content","content":[{"type":"text","text":"x","cache_control":{"type":"ephemeral","ttl":"1h"}}]}}]}]}""", "messages[0].content[0].source.content[0].cache_control.ttl")]
+    [InlineData("""{"model":"m","max_tokens":8,"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":[{"type":"search_result","source":"https://x.test","title":"t","content":[{"type":"text","text":"x","cache_control":{"type":"ephemeral","ttl":"1h"}}]}]}]}]}""", "messages[0].content[0].content[0].content[0].cache_control.ttl")]
+    [InlineData("""{"model":"m","max_tokens":8,"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":[{"type":"document","source":{"type":"content","content":[{"type":"text","text":"x","cache_control":{"type":"ephemeral","ttl":"1h"}}]}}]}]}]}""", "messages[0].content[0].content[0].source.content[0].cache_control.ttl")]
+    [InlineData("""{"model":"m","max_tokens":8,"messages":[{"role":"user","content":[{"type":"web_fetch_tool_result","tool_use_id":"t","content":{"type":"web_fetch_result","url":"https://x.test","content":{"type":"document","source":{"type":"text","media_type":"text/plain","data":"x"},"cache_control":{"type":"ephemeral","ttl":"1h"}}}}]}]}""", "messages[0].content[0].content.content.cache_control.ttl")]
+    [InlineData("""{"model":"m","max_tokens":8,"messages":[{"role":"user","content":[{"type":"web_fetch_tool_result","tool_use_id":"t","content":{"type":"web_fetch_result","url":"https://x.test","content":{"type":"document","source":{"type":"content","content":[{"type":"text","text":"x","cache_control":{"type":"ephemeral","ttl":"1h"}}]}}}}]}]}""", "messages[0].content[0].content.content.source.content[0].cache_control.ttl")]
+    // The control: the place the first version ruled.
+    [InlineData("""{"model":"m","max_tokens":8,"messages":[{"role":"user","content":[{"type":"text","text":"x","cache_control":{"type":"ephemeral","ttl":"1h"}}]}]}""", "messages[0].content[0].cache_control.ttl")]
+    // A file from the Files API in an image of a content source, at the top, in a tool result and in a web fetch.
+    [InlineData("""{"model":"m","max_tokens":8,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"content","content":[{"type":"image","source":{"type":"file","file_id":"file_1"}}]}}]}]}""", "messages[0].content[0].source.content[0].source.type")]
+    [InlineData("""{"model":"m","max_tokens":8,"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":[{"type":"document","source":{"type":"content","content":[{"type":"image","source":{"type":"file","file_id":"file_1"}}]}}]}]}]}""", "messages[0].content[0].content[0].source.content[0].source.type")]
+    [InlineData("""{"model":"m","max_tokens":8,"messages":[{"role":"user","content":[{"type":"web_fetch_tool_result","tool_use_id":"t","content":{"type":"web_fetch_result","url":"https://x.test","content":{"type":"document","source":{"type":"file","file_id":"file_1"}}}}]}]}""", "messages[0].content[0].content.content.source.type")]
+    // Five minutes, or no ttl, at every new place; a search result's source is a URL string, not ruled.
+    [InlineData("""{"model":"m","max_tokens":8,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"content","content":[{"type":"text","text":"x","cache_control":{"type":"ephemeral","ttl":"5m"}},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="},"cache_control":{"type":"ephemeral"}}]}}]}]}""", null)]
+    [InlineData("""{"model":"m","max_tokens":8,"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":[{"type":"search_result","source":"https://x.test","title":"t","content":[{"type":"text","text":"x","cache_control":{"type":"ephemeral","ttl":"5m"}}]}]}]}]}""", null)]
+    [InlineData("""{"model":"m","max_tokens":8,"messages":[{"role":"user","content":[{"type":"search_result","source":"https://x.test","title":"t","content":[{"type":"text","text":"x"}]}]}]}""", null)]
+    [InlineData("""{"model":"m","max_tokens":8,"messages":[{"role":"user","content":[{"type":"web_fetch_tool_result","tool_use_id":"t","content":{"type":"web_fetch_result","url":"https://x.test","content":{"type":"document","source":{"type":"text","media_type":"text/plain","data":"x"},"cache_control":{"type":"ephemeral","ttl":"5m"}}}}]}]}""", null)]
+    [InlineData("""{"model":"m","max_tokens":8,"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"Read","input":{"source":{"content":[{"cache_control":{"ttl":"1h"}}]}}}]}]}""", null)]
+    public void Messages_cache_writes_and_file_sources_below_a_block_are_refused(string body, string? param) =>
+        Both("anthropic.messages", Rules("baseline", "anthropic.messages"), body, param);
+
+    [Fact]
+    public void Hosted_web_search_from_the_coding_CLIs_is_refused_unless_the_operator_allows_it()
+    {
+        // Codex CLI (0.170.0, default config) sends the cached web search on every turn; the CLI's
+        // web_search = "disabled" leaves it out. Claude Code's WebSearch tool is Anthropic's server search.
+        // Hosted search is billed per call, so it is refused by default (spec §9.10); an operator who pays for it
+        // allows the family.
+        const string codex = """{"model":"m","input":"hi","tools":[{"type":"function","name":"shell"},{"type":"web_search","external_web_access":false}]}""";
+        const string codexDisabled = """{"model":"m","input":"hi","tools":[{"type":"function","name":"shell"}]}""";
+        const string claudeCode = """{"model":"m","max_tokens":8,"messages":[{"role":"user","content":"x"}],"tools":[{"type":"web_search_20250305","name":"web_search","max_uses":8}]}""";
+        Both("openai.responses", Rules("baseline", "openai.responses"), codex, "tools[1].type");
+        Both("openai.responses", Rules("baseline", "openai.responses"), codexDisabled, null);
+        Both("anthropic.messages", Rules("baseline", "anthropic.messages"), claudeCode, "tools[0].type");
+        var allowSearch = RequestFields.Merge(RequestFields.Baseline("openai.responses"), [],
+            [FieldRule.RefuseType("tools[*]", "type", "web_search*", Reason) with { Action = FieldAction.Allow }]);
+        Both("openai.responses", allowSearch, codex, null);
+        Both("anthropic.messages", Rules("operator", "anthropic.messages"), claudeCode, null);
+    }
+
+    [Fact]
+    public void An_untyped_rule_names_one_member_of_the_elements_of_an_array_and_reaches_the_gateway()
+    {
+        Assert.Throws<FormatException>(() => FieldRule.RefuseUntyped("input", "type", "id", Reason));
+        Assert.Throws<FormatException>(() => FieldRule.RefuseUntyped("input[*]", "type", "id[*]", Reason));
+        var rule = FieldRule.RefuseUntyped("input[*]", "type", "id", Reason);
+        Assert.Equal("input[*].id", rule.Path);
+        Assert.Equal("type", (string?)AzureApimPolicy.RuleJson(rule)["u"]);
+        Assert.Null(AzureApimPolicy.RuleJson(FieldRule.Refuse("input[*].content[*].file_id", Reason))["u"]);
     }
 }

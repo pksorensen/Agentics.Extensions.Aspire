@@ -46,16 +46,19 @@ namespace AIPlatform.ApimExpressions
                 // ---- the protocol, from the path ----
                 string protocol = null;
                 bool countOnly = false;
-                string trimmed = path.TrimEnd('/');
-                if (trimmed.EndsWith("/chat/completions", StringComparison.Ordinal)) { protocol = "openai.chat"; }
-                else if (trimmed.EndsWith("/responses", StringComparison.Ordinal)) { protocol = "openai.responses"; }
-                else if (trimmed.EndsWith("/embeddings", StringComparison.Ordinal)) { protocol = "openai.embeddings"; }
-                else if (trimmed.EndsWith("/messages/count_tokens", StringComparison.Ordinal)) { protocol = "anthropic.messages"; countOnly = true; }
-                else if (trimmed.EndsWith("/messages", StringComparison.Ordinal)) { protocol = "anthropic.messages"; }
+                // Exact paths only. Azure OpenAI's classic /openai/deployments/{name}/... serves the deployment the
+                // path names and ignores the body's model, so a suffix match would let a caller reach a deployment
+                // outside the grant. The v1 paths take the deployment from the body, which this fragment rewrites.
+                string trimmed = path.EndsWith("/", StringComparison.Ordinal) ? path.Substring(0, path.Length - 1) : path;
+                if (trimmed == "/openai/v1/chat/completions") { protocol = "openai.chat"; }
+                else if (trimmed == "/openai/v1/responses") { protocol = "openai.responses"; }
+                else if (trimmed == "/openai/v1/embeddings") { protocol = "openai.embeddings"; }
+                else if (trimmed == "/anthropic/v1/messages/count_tokens") { protocol = "anthropic.messages"; countOnly = true; }
+                else if (trimmed == "/anthropic/v1/messages") { protocol = "anthropic.messages"; }
                 if (protocol == null || protocol.StartsWith("anthropic.", StringComparison.Ordinal) != (surface == "anthropic"))
                 {
                     status = 404; code = "not_found";
-                    message = "This platform serves the protocol paths it lists (chat/completions, responses, embeddings, messages, messages/count_tokens) and GET models.";
+                    message = "This platform serves POST /openai/v1/chat/completions, /openai/v1/responses, /openai/v1/embeddings, /anthropic/v1/messages and /anthropic/v1/messages/count_tokens, and GET models.";
                     break;
                 }
                 JObject entry = JObject.Parse(route);
@@ -349,6 +352,11 @@ namespace AIPlatform.ApimExpressions
                     if (group != null && !groups.Add(group)) { continue; }
                     List<string> steps = (brace < 0 ? p : p.Substring(0, brace)).Split('.').ToList();
                     if (group != null) { steps[steps.Count - 1] = steps[steps.Count - 1].Substring(0, steps[steps.Count - 1].Length - 3); }
+                    // An untyped rule (input[*].id, "u": "type"): walk to the elements, then take the member only
+                    // from an element whose type member is absent or null.
+                    string untyped = rule["u"] != null && rule["u"].Type == JTokenType.String ? (string)rule["u"] : null;
+                    string untypedMember = null;
+                    if (untyped != null) { untypedMember = steps[steps.Count - 1]; steps.RemoveAt(steps.Count - 1); }
 
                     List<JToken> walk = new List<JToken>();
                     List<string> walkAt = new List<string>();
@@ -387,6 +395,21 @@ namespace AIPlatform.ApimExpressions
                         }
                     }
 
+                    if (untyped != null)
+                    {
+                        List<JToken> held = new List<JToken>();
+                        List<string> heldAt = new List<string>();
+                        for (int f = 0; f < found.Count; f++)
+                        {
+                            if (found[f].Type != JTokenType.Object) { continue; }
+                            JToken typed = found[f][untyped];
+                            if (typed != null && typed.Type != JTokenType.Null) { continue; }
+                            JToken member = found[f][untypedMember];
+                            if (member == null || member.Type == JTokenType.Null) { continue; }
+                            held.Add(member); heldAt.Add(foundAt[f] + "." + untypedMember);
+                        }
+                        found = held; foundAt = heldAt;
+                    }
                     if (group == null)
                     {
                         string action = (string)rule["a"];

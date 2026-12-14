@@ -68,6 +68,24 @@ public sealed record FieldRule(string Path, FieldAction Action, string Reason)
             Allowed = [.. allowed.Select(a => a is null ? null : (JsonNode)JsonValue.Create(a))], Conditions = conditions, Locked = true,
         };
 
+    /// <summary>For a rule on a member of the elements of an array (<c>input[*].id</c>): the type member
+    /// (<c>type</c>) that the element holding the member must lack, absent or null, for the rule to apply. An element
+    /// that has it is judged by the array's type rules instead. Null: the rule applies to every element.</summary>
+    public string? Untyped { get; init; }
+
+    /// <summary><paramref name="member"/> refused on an element of <paramref name="arrayPath"/> that has no
+    /// <paramref name="typeMember"/> (absent or null): an OpenAI <c>item_reference</c> may leave out its type, so an
+    /// untyped <c>{"id":"msg_1"}</c> in <c>input</c> is one, while an untyped <c>{"role":…,"content":…}</c> is a
+    /// message and carries no id.</summary>
+    public static FieldRule RefuseUntyped(string arrayPath, string typeMember, string member, string reason)
+    {
+        var rule = new FieldRule($"{arrayPath}.{member}", FieldAction.Refuse, reason) { Untyped = typeMember };
+        var steps = rule.Compiled.Steps;
+        if (rule.Compiled.Predicate is not null || steps.Count < 2 || !steps[^2].Each || steps[^1].Name is null || steps[^1].Each)
+            throw new FormatException($"'{rule.Path}': an untyped rule names one member of the elements of an array.");
+        return rule;
+    }
+
     /// <summary>One family of typed elements (<c>tools[*]{type=code_execution_*}</c>), refused.</summary>
     public static FieldRule RefuseType(string arrayPath, string member, string pattern, string reason, bool locked = false) =>
         new($"{arrayPath}{{{member}={pattern}}}", FieldAction.Refuse, reason) { Locked = locked };
@@ -224,15 +242,19 @@ public static class RequestFields
         "file_search_call.results", "message.input_image.image_url", "message.output_text.logprobs", "reasoning.encrypted_content",
     ];
 
-    /// <summary>OpenAI's hosted tools, by type family (Responses).</summary>
-    private static readonly FieldRule[] OpenAIHostedTools =
+    /// <summary>The tools a Responses request may offer at <paramref name="array"/>: client tools by a type list,
+    /// OpenAI's hosted tools as families, refused. <c>tools[*]</c>, and <c>input[*].tools[*]</c>: a
+    /// <c>tool_search_output</c> item hands the model more tools, which the service then runs like the request's own.</summary>
+    private static FieldRule[] OpenAITools(string array) =>
     [
-        FieldRule.RefuseType("tools[*]", "type", "mcp", ThirdParty + " (remote MCP servers and connectors)", locked: true),
-        FieldRule.RefuseType("tools[*]", "type", "code_interpreter", "a code interpreter container keeps files at the model service and runs in the US or the EU only"),
-        FieldRule.RefuseType("tools[*]", "type", "file_search", "vector stores are " + StoredState),
-        FieldRule.RefuseType("tools[*]", "type", "web_search*", "hosted web search is billed per call, and its location defaults to the US"),
-        FieldRule.RefuseType("tools[*]", "type", "image_generation", "image generation calls another model, at its own price"),
-        FieldRule.RefuseType("tools[*]", "type", "programmatic_tool_calling", "programmatic tool calling is not yet judged by this platform"),
+        FieldRule.Types(array, "type", "hosted tools run at the model service; client-side tools are allowed", OpenAIClientTools,
+            new TypeCondition("shell", "environment.type", "local", "a hosted shell runs in a container at the model service")),
+        FieldRule.RefuseType(array, "type", "mcp", ThirdParty + " (remote MCP servers and connectors)", locked: true),
+        FieldRule.RefuseType(array, "type", "code_interpreter", "a code interpreter container keeps files at the model service and runs in the US or the EU only"),
+        FieldRule.RefuseType(array, "type", "file_search", "vector stores are " + StoredState),
+        FieldRule.RefuseType(array, "type", "web_search*", "hosted web search is billed per call, and its location defaults to the US"),
+        FieldRule.RefuseType(array, "type", "image_generation", "image generation calls another model, at its own price"),
+        FieldRule.RefuseType(array, "type", "programmatic_tool_calling", "programmatic tool calling is not yet judged by this platform"),
     ];
 
     private static readonly FieldRule[] Responses =
@@ -257,11 +279,17 @@ public static class RequestFields
         FieldRule.Allow("include[*]", "it is not an output this platform knows", [.. Includable.Select(v => (JsonNode?)v)]),
         FieldRule.Allow("context_management[*].type", "it is not a context edit this platform knows", "compaction"),
         FieldRule.RefuseType("input[*]", "type", "item_reference", "it names an item stored at the model service"),
+        // An item reference may leave out its type ({"id":"msg_1"}); an untyped message has a role and no id.
+        FieldRule.RefuseUntyped("input[*]", "type", "id", "an item without a type that names an id is a reference to an item stored at the model service"),
         FieldRule.Refuse("input[*].content[*].file_id", "a file uploaded to the model service is " + StoredState),
         FieldRule.Refuse("input[*].content[*].video_id", "a video uploaded to the model service is " + StoredState),
-        FieldRule.Types("tools[*]", "type", "hosted tools run at the model service; client-side tools are allowed", OpenAIClientTools,
-            new TypeCondition("shell", "environment.type", "local", "a hosted shell runs in a container at the model service")),
-        .. OpenAIHostedTools,
+        // A tool call's output: a list of input_text/input_image/input_file (function_call_output,
+        // custom_tool_call_output), or one screenshot (computer_call_output).
+        FieldRule.Refuse("input[*].output[*].file_id", "a file uploaded to the model service is " + StoredState),
+        FieldRule.Refuse("input[*].output.file_id", "a file uploaded to the model service is " + StoredState),
+        FieldRule.Allow("input[*].output[*].prompt_cache_breakpoint.ttl", CacheWrite, "30m"),
+        .. OpenAITools("tools[*]"),
+        .. OpenAITools("input[*].tools[*]"),
     ];
 
     private static readonly FieldRule[] Chat =
@@ -290,12 +318,26 @@ public static class RequestFields
         "tool_search_tool_*", "wait_*",
     ];
 
+    /// <summary>Every place a Messages request carries a content block (each may hold a <c>cache_control</c>, and an
+    /// image or a document a <c>source</c>): a message's block; a block in a tool result, a search result or an MCP
+    /// tool result; a block of a document whose source is <c>content</c>, at the top or in a tool result; the text
+    /// of a search result in a tool result; and the document a web fetch result holds, with its content source.</summary>
+    private static readonly string[] ContentBlocks =
+    [
+        "messages[*].content[*]",
+        "messages[*].content[*].content[*]",
+        "messages[*].content[*].source.content[*]",
+        "messages[*].content[*].content[*].content[*]",
+        "messages[*].content[*].content[*].source.content[*]",
+        "messages[*].content[*].content.content",
+        "messages[*].content[*].content.content.source.content[*]",
+    ];
+
     /// <summary>Where a Messages request carries a <c>cache_control</c>: at the top (automatic caching), on a system
-    /// block, a content block, a block inside a tool result, and a tool.</summary>
+    /// block, on every content block (<see cref="ContentBlocks"/>), and on a tool.</summary>
     private static readonly string[] CacheControlTtl =
     [
-        "cache_control.ttl", "system[*].cache_control.ttl", "messages[*].content[*].cache_control.ttl",
-        "messages[*].content[*].content[*].cache_control.ttl", "tools[*].cache_control.ttl",
+        "cache_control.ttl", "system[*].cache_control.ttl", .. ContentBlocks.Select(b => b + ".cache_control.ttl"), "tools[*].cache_control.ttl",
     ];
 
     private static readonly FieldRule[] Messages =
@@ -324,8 +366,7 @@ public static class RequestFields
         FieldRule.RefuseType("tools[*]", "type", "mcp_toolset", ThirdParty, locked: true),
         FieldRule.Allow("tools[*].allowed_callers", "a tool called from code execution keeps its container at the model service for 30 days; " + NotZdr, new JsonArray("direct")),
         // A source the model service reads: inline data, or (url) one it fetches. A file is the Files API.
-        FieldRule.Allow("messages[*].content[*].source.type", "a file uploaded to the model service is " + StoredState, "base64", "text", "content", "url"),
-        FieldRule.Allow("messages[*].content[*].content[*].source.type", "a file uploaded to the model service is " + StoredState, "base64", "text", "content", "url"),
+        .. ContentBlocks.Select(b => FieldRule.Allow(b + ".source.type", "a file uploaded to the model service is " + StoredState, "base64", "text", "content", "url")),
         FieldRule.RefuseType("messages[*].content[*]", "type", "container_upload", "it puts a file uploaded to the model service into a container; " + StoredState),
     ];
 
@@ -492,7 +533,8 @@ public static class RequestFields
                         continue;
                     }
                     var found = new List<(JsonElement Value, string At)>();
-                    Walk(root, path.Steps, 0, "", found);
+                    if (rule.Untyped is { } typeMember) Untyped(root, path.Steps, typeMember, found);
+                    else Walk(root, path.Steps, 0, "", found);
                     foreach (var (value, at) in found)
                     {
                         switch (rule.Action)
@@ -542,6 +584,20 @@ public static class RequestFields
         if (child.ValueKind != JsonValueKind.Array) return;
         var k = 0;
         foreach (var element in child.EnumerateArray()) Walk(element, steps, i + 1, $"{here}[{k++}]", found);
+    }
+
+    /// <summary>The values of the last step of <paramref name="steps"/> on the elements (the step before, an array)
+    /// that have no <paramref name="typeMember"/> or have it null; a non-null value only, as <see cref="Walk"/>.</summary>
+    private static void Untyped(JsonElement root, IReadOnlyList<PathStep> steps, string typeMember, List<(JsonElement, string)> found)
+    {
+        var elements = new List<(JsonElement Value, string At)>();
+        Walk(root, [.. steps.Take(steps.Count - 1)], 0, "", elements);
+        foreach (var (element, at) in elements)
+        {
+            if (element.ValueKind != JsonValueKind.Object) continue;
+            if (Single(element, typeMember, at) is { ValueKind: not JsonValueKind.Null }) continue;
+            if (Single(element, steps[^1].Name!, at) is { ValueKind: not JsonValueKind.Null } value) found.Add((value, Join(at, steps[^1].Name!)));
+        }
     }
 
     /// <summary>The one member <paramref name="name"/> of an object, or null; named twice throws.</summary>
