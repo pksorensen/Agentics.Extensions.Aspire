@@ -74,6 +74,8 @@ public sealed class FakeOpenAIState
     /// <summary>A project key outside any service account (mode A). Null: only service-account keys work.</summary>
     public string? SharedKey { get; set; }
     public string Organization { get; set; } = "org-fake0tangkraft";
+    /// <summary>How long <c>POST /organization/projects</c> takes: a window for concurrent creators.</summary>
+    public TimeSpan ProjectCreateDelay { get; set; } = TimeSpan.Zero;
     /// <summary>How long a request takes to show in the usage API. The real figure is not published.</summary>
     public TimeSpan UsageLag { get; set; } = TimeSpan.Zero;
     /// <summary>Cached input tokens reported per request (at most the request's input).</summary>
@@ -162,6 +164,7 @@ public static class FakeOpenAIApp
         {
             var body = await Body(http);
             if ((string?)body["name"] is not { Length: > 0 } name) return Error(http, state, 400, "missing_required_parameter", "Missing required parameter: 'name'.", "name");
+            if (state.ProjectCreateDelay > TimeSpan.Zero) await Task.Delay(state.ProjectCreateDelay);
             var project = new FakeOpenAIProject { Id = NewId("proj_"), Name = name, CreatedAt = state.Clock().ToUnixTimeSeconds(), Residency = (string?)body["residency"] };
             // A new project starts at the organisation's limits.
             foreach (var (id, model) in state.Models) project.RateLimits[id] = [model.TokensPerMinute, model.RequestsPerMinute];

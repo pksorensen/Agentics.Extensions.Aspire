@@ -742,6 +742,17 @@ public sealed partial class OpenAIProvider : INativeKeyProvider, INativeKeyAdmin
     {
         var s = S(upstream);
         if (s.ProjectId is { } given) return given;
+        if (!create) return await FindOrCreateProjectAsync(upstream, s, false, ct);
+        // One creator at a time: the maintenance loop and a registration's first mint (another lock) both get here,
+        // and OpenAI does not refuse a second project of the same name.
+        var gate = _locks.GetOrAdd(upstream.Id + "\n#project", _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try { return await FindOrCreateProjectAsync(upstream, s, true, ct); }
+        finally { gate.Release(); }
+    }
+
+    private async Task<string?> FindOrCreateProjectAsync(UpstreamConfig upstream, Settings s, bool create, CancellationToken ct)
+    {
         NativeObjectRecord? record;
         lock (_store.Gate) record = Objects(upstream).FirstOrDefault(o => o is { Kind: "project", Gone: false, Registration: null } && o.Name == s.ProjectName);
         if (record is not null)
