@@ -38,6 +38,20 @@ public sealed class SurfaceTests
     }
 
     [Fact]
+    public async Task Chat_without_messages_is_a_400_naming_the_messages_param_ahead_of_the_rate_limit()
+    {
+        await using var e = await StartAsync();
+        for (var i = 0; i < 7; i++)   // past the free tier's 5 a minute: validation comes first, as measured
+        {
+            var (response, json) = await e.SendJson(Post("/v1/chat/completions", new JsonObject { ["model"] = "openai/gpt-5-mini" }));
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Equal("Invalid input: expected array, received undefined", json["error"]!["message"]!.GetValue<string>());
+            Assert.Equal("invalid_request_error", json["error"]!["type"]!.GetValue<string>());
+            Assert.Equal("messages", json["error"]!["param"]!.GetValue<string>());
+        }
+    }
+
+    [Fact]
     public async Task Chat_stream_is_role_then_content_then_a_finish_chunk_with_usage_then_done_with_X_Generation_Id()
     {
         await using var e = await StartAsync();

@@ -269,6 +269,23 @@ internal static class VercelAIGatewayInference
                 return false;
             }
 
+            // Measured on chat (probe D9.8-7, free tier and all): a request without messages is refused by input
+            // validation, ahead of the rate limit, as 400 with param "messages". The code was only seen truncated
+            // ("invalid_re…"); invalid_request_error is inferred.
+            if (path == "/v1/chat/completions" && body["messages"] is not JsonArray)
+            {
+                var received = body["messages"] is null ? "undefined" : body["messages"]!.GetValueKind().ToString().ToLowerInvariant();
+                await Results.Json(new JsonObject
+                {
+                    ["error"] = new JsonObject
+                    {
+                        ["message"] = $"Invalid input: expected array, received {received}",
+                        ["type"] = "invalid_request_error", ["param"] = "messages", ["code"] = "invalid_request_error",
+                    },
+                }, Web, statusCode: 400).ExecuteAsync(http);
+                return false;
+            }
+
             if (path == "/v1/messages/count_tokens")
             {
                 await Results.Json(new JsonObject { ["input_tokens"] = Tokens(InputText(body)) }, Web).ExecuteAsync(http);
