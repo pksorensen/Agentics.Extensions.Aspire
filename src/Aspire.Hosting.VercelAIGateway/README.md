@@ -85,13 +85,15 @@ All on `RunAsEmulator(e => …)`. The defaults are a free-tier (hobby) team as m
 - Body triggers for platform tests: `[[vercel:402]]`, `[[vercel:402-budget]]`, `[[vercel:429]]`, `[[vercel:500]]`,
   `[[vercel:other-model]]` (the gateway answers with another model than the one asked for).
 
-Spend, key budgets, revocations and per-user spend persist in `state.json` in the data directory unless
-`WithInMemoryState()` is used.
+Spend (team and per key) and per-user spend persist in `state.json` in the data directory unless
+`WithInMemoryState()` is used. Budgets come from the AppHost at every start, and a key revoked through
+`/_emulator/keys` is valid again after a restart. `credentials.json` remembers each key name's value so a copied
+key stays the same between runs; only the keys the AppHost declares now (`default` plus `AddKey`) are accepted.
 
 ## What is emulated, what is measured, what is not
 
 Sources: the live measurements against the real gateway on a hobby team, 2026-12-13/14, written up in the
-workspace notes `vercel-findings.md` (§3 "Measurements this round", §5 "Remaining fails and limits") and
+workspace notes (not part of this repository) `vercel-findings.md` (§3 "Measurements this round", §5 "Remaining fails and limits") and
 `vercel-live-measurements.md` ("Measurements", "Findings"), with the raw captures beside them. "Measured" means
 seen live; "documented" means taken from Vercel's documentation or the platform's own fake gateway because a
 hobby team could not show it.
@@ -100,7 +102,7 @@ hobby team could not show it.
 | --- | --- | --- |
 | `GET /v1/models`: public, `creator/model` ids, `pricing`, `type`, `context_window`, `max_tokens`, `zdr`, `no_training`; `tags`/`regions` left out when absent | yes, 7 real ids with their measured values | measured (534 models listed) |
 | `GET /v1/models?include_availability` with a key: `model_eligibility` per model | yes; plan-restricted models `ineligible`/`plan_restricted` | measured (271 eligible / 263 ineligible); reason string from the fake |
-| `POST /v1/chat/completions`, plain and streamed: `gen_` id, `logprobs: null`, `system_fingerprint`, usage with `cost`, `market_cost`, `gateway_cost`, `is_byok`, `cost_details`, token details | yes | measured |
+| `POST /v1/chat/completions`, plain and streamed: `gen_` id (also top-level `generationId`), `provider_metadata.gateway` (routing, cost) on the message, `logprobs: null`, `system_fingerprint`, usage with `cost`, `market_cost`, `gateway_cost`, `is_byok`, `cost_details`, token details | yes | measured |
 | Chat stream: role chunk, content chunks, finish chunk with usage, `[DONE]`; `X-Generation-Id` header | yes | measured |
 | `POST /v1/responses`: usage without cost fields; stream event sequence | yes | measured |
 | `previous_response_id` accepted and not recalled | yes | measured |
@@ -110,8 +112,8 @@ hobby team could not show it.
 | `ai-model-id` header wins over the body's model; the answer names the steered model | yes | measured |
 | Top-level `models` fallback when the primary does not exist | yes | measured |
 | `providerOptions.gateway.models` fallback | yes, same rule | documented |
-| 403 `no_providers_available` "Free tier users do not have access to this model…" | yes, configurable list | measured (chat and Messages) |
-| Free tier: 5 requests a minute per model, then 429 | yes, team-wide sliding window, `Retry-After` computed from it; configurable, 0 = off | measured limit (Retry-After 4–44 s seen); the raw 429 body was never captured, the body here is the fake's `rate_limit_exceeded` |
+| 403 `no_providers_available` / `RestrictedModelsError` "Free tier users do not have access to this model…", with the failed routing attempt in `providerMetadata` | yes, configurable list | measured (chat, Messages, embeddings) |
+| Free tier: 5 requests a minute per model, then 429 `rate_limit_exceeded` / `RateLimitExceededError` with `Retry-After` and the failed routing attempt in `providerMetadata` | yes, team-wide sliding window, `Retry-After` computed from it; configurable, 0 = off | measured (body and header); whether the window is per key or per team was not measured |
 | 402 `insufficient_funds` (no credit) and 402 `quota_for_entity_exceeded` (key budget) | yes | documented; never seen live |
 | Gateway headers on every answer: `Server: Vercel`, `x-vercel-id`, `x-vercel-cache`, `x-matched-path`, `cache-control`, CORS lists, HSTS | yes | measured |
 | `ai-reporting-user`/`ai-reporting-tags`: recorded per request, `surcharge_cost` and `reporting_tag_write_cost` 0.000075 added | yes | measured |
@@ -119,7 +121,7 @@ hobby team could not show it.
 | `GET /v1/report`: 403 "Spend report access requires a paid plan…" | yes, default | measured |
 | `GET /v1/report` success, grouped by user | yes when `WithSpendReport()` | documented; never seen live |
 | `GET /v1/generation?id=`: 404 "Usage event not found" right after the call, then the record | yes, delay configurable | measured |
-| ZDR on the free tier: 403 `permission_denied`; region the model lacks: 400 `NoInferenceEndpointProvidersError` | yes | from the platform's fake; not seen live |
+| ZDR on the free tier: 403 `permission_denied` / `ZdrUnauthorizedError`; a region the model lacks: 400 `NoInferenceEndpointProvidersError` | yes | measured (refusals only; ZDR or region success never seen) |
 | Pool failover between keys | the emulator's keys are independent (budget, revocation), so a platform's failover can be exercised | never seen live |
 
 **Not emulated:**
@@ -131,6 +133,10 @@ hobby team could not show it.
   "Emulated reply from {model}." On the real gateway, gpt-5-mini on `/v1/messages` answers with a `thinking`
   block whose signature names the serving cloud; the emulator does not reproduce it.
 - Scenario playback (the Foundry/Hetzner emulators' YAML scenarios).
+- The routing block is a simplified copy of the measured one: one model attempt, no `clientSessionId`, timings
+  or status codes per provider attempt, and the serving provider's own metadata (for example the reasoning
+  context of the cloud that served it) is left out. A fallback shows only the model that answered.
+- Billing fields on chat usage only, as measured; Responses, Messages and embeddings usage carry token counts.
 - Image models and other surfaces (`/v1/images`, video, the AI SDK's `/v3/ai` protocol).
 - The other 527 catalogue entries, `input_tiers`/`output_tiers` pricing, `released` dates per model.
 - Provider routing options other than fallbacks (`order`, `only`, BYOK credentials): accepted and ignored.

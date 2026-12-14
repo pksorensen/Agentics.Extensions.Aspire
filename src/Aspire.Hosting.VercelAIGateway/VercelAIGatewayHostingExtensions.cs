@@ -138,7 +138,7 @@ public static class VercelAIGatewayHostingExtensions
                 .WithEnvironment("DOTNET_hostBuilder__reloadConfigOnChange", "false");
             runner = project;
             emulator = new VercelAIGatewayEmulator(runner, settings, dataDir, container: false);
-            Common(project, emulator);
+            Common(project, emulator, resource);
         }
         else
         {
@@ -153,17 +153,15 @@ public static class VercelAIGatewayHostingExtensions
                 .WithBindMount(dataDir, ContainerData);
             runner = container;
             emulator = new VercelAIGatewayEmulator(runner, settings, dataDir, container: true);
-            Common(container, emulator);
+            Common(container, emulator, resource);
         }
         runner.WithParentRelationship(resource);
 
-        // The keys this run seeds: kept in the data directory, so a key a developer copied yesterday still works today.
+        // credentials.json is a cache of name -> key, so a key a developer copied yesterday still works today. Only the
+        // keys the AppHost declares now are seeded (ConfigureEmulator): a key whose AddKey was removed stops working.
         emulator.Credentials = LoadCredentials(dataDir);
         emulator.Credentials[DefaultKeyName] = KeyFor(emulator, DefaultKeyName);
         foreach (var keyName in resource.ExtraKeys.Keys) emulator.Credentials[keyName] = KeyFor(emulator, keyName);
-        foreach (var budgeted in settings.Budgets.Keys)
-            if (!emulator.Credentials.ContainsKey(budgeted) && budgeted != DefaultKeyName)
-                throw new InvalidOperationException($"Vercel AI Gateway '{resource.Name}': WithKeyBudget names '{budgeted}', which is not a key (AddKey it first).");
         SaveCredentials(emulator);
 
         // The real gateway's parameters would show "value missing" under aspire start: replace them with the seeded ones.
@@ -214,23 +212,27 @@ public static class VercelAIGatewayHostingExtensions
 
     // ------------------------------------------------------------------
 
-    private static void Common<T>(IResourceBuilder<T> runner, VercelAIGatewayEmulator emulator)
+    private static void Common<T>(IResourceBuilder<T> runner, VercelAIGatewayEmulator emulator, VercelAIGatewayResource resource)
         where T : IResourceWithEnvironment, IResourceWithEndpoints
     {
         runner
             .WithHttpHealthCheck("/healthz", endpointName: VercelAIGatewayResource.HttpEndpointName)
-            .WithEnvironment(ctx => ConfigureEmulator(emulator, ctx))
+            .WithEnvironment(ctx => ConfigureEmulator(resource, emulator, ctx))
             .WithUrlForEndpoint(VercelAIGatewayResource.HttpEndpointName, u => u.DisplayText = "Gateway")
             .ExcludeFromManifest();
     }
 
-    internal static Task ConfigureEmulator(VercelAIGatewayEmulator emulator, EnvironmentCallbackContext ctx)
+    internal static Task ConfigureEmulator(VercelAIGatewayResource resource, VercelAIGatewayEmulator emulator, EnvironmentCallbackContext ctx)
     {
         var env = ctx.EnvironmentVariables;
         var settings = emulator.Settings;
+        // Checked here, not in RunAsEmulator, so a budget may name a key AddKey declares after RunAsEmulator.
+        var declared = new[] { DefaultKeyName }.Concat(resource.ExtraKeys.Keys.Order(StringComparer.Ordinal)).ToList();
+        foreach (var budgeted in settings.Budgets.Keys)
+            if (!declared.Contains(budgeted, StringComparer.Ordinal))
+                throw new InvalidOperationException($"Vercel AI Gateway '{resource.Name}': WithKeyBudget names '{budgeted}', which is not a key (AddKey it).");
         var seed = new VercelAIGatewaySeed(
-            Keys: emulator.Credentials.OrderBy(c => c.Key == DefaultKeyName ? 0 : 1).ThenBy(c => c.Key, StringComparer.Ordinal)
-                .Select(c => new VercelAIGatewayKeySeed(c.Key, c.Value, settings.Budgets.TryGetValue(c.Key, out var b) ? b : null)).ToList(),
+            Keys: declared.Select(name => new VercelAIGatewayKeySeed(name, emulator.Credentials[name], settings.Budgets.TryGetValue(name, out var b) ? b : null)).ToList(),
             Behaviour: new VercelAIGatewayBehaviour(
                 BalanceUsd: settings.Balance,
                 FreeTier: settings.FreeTier,

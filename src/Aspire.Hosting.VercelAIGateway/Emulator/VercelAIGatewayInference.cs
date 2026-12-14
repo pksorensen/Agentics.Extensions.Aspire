@@ -13,7 +13,7 @@ namespace Aspire.Hosting.VercelAIGateway.Emulator;
 /// <summary>
 /// The gateway's public surface at <c>/v1</c>: the catalogue, credits, the spend report, the generation lookup and the
 /// four inference routes. Shapes and the awkward parts are from the measurements of 2026-12-13/14 on a free-tier
-/// account (data/tmp/aipp-thin/vercel-findings.md and vercel-live-measurements.md); where a shape was not seen live it is
+/// account (the Vercel findings and live-measurement notes the README cites); where a shape was not seen live it is
 /// the documented one, and the README says which.
 /// </summary>
 internal static class VercelAIGatewayInference
@@ -58,13 +58,35 @@ internal static class VercelAIGatewayInference
 
     /// <summary><c>{"error":{"message","type","param"}}</c> on every path, Messages included (measured). A gated model's
     /// <c>param</c> repeats the error as an object (measured); others carry null.</summary>
-    internal static IResult Error(int status, string type, string message, string? name = null, int? retryAfter = null, HttpContext? http = null)
+    internal static IResult Error(int status, string type, string message, string? name = null, int? retryAfter = null, HttpContext? http = null,
+        VercelAIGatewayModelSeed? routedTo = null)
     {
         if (retryAfter is not null && http is not null) http.Response.Headers.RetryAfter = retryAfter.Value.ToString(CultureInfo.InvariantCulture);
         var error = new JsonObject { ["message"] = message, ["type"] = type };
         error["param"] = name is null ? null : new JsonObject { ["error"] = message, ["type"] = type, ["statusCode"] = status, ["name"] = name, ["message"] = message };
-        return Results.Json(new JsonObject { ["error"] = error }, Web, statusCode: status);
+        var answer = new JsonObject { ["error"] = error };
+        // Measured on 403 (gated model), 429, ZDR and region refusals: the failed routing attempt rides along, top level.
+        if (routedTo is not null) answer["providerMetadata"] = FailedRouting(routedTo);
+        return Results.Json(answer, Web, statusCode: status);
     }
+
+    private static JsonObject FailedRouting(VercelAIGatewayModelSeed model) => new()
+    {
+        ["gateway"] = new JsonObject
+        {
+            ["routing"] = new JsonObject
+            {
+                ["originalModelId"] = model.Id, ["resolvedProvider"] = VercelAIGatewayCatalog.ProviderOf(model), ["fallbacksAvailable"] = new JsonArray(),
+                ["canonicalSlug"] = model.Id, ["modelAttemptCount"] = 1,
+                ["modelAttempts"] = new JsonArray(new JsonObject
+                {
+                    ["canonicalSlug"] = model.Id, ["success"] = false, ["providerAttemptCount"] = 0, ["providerAttempts"] = new JsonArray(),
+                }),
+                ["totalProviderAttemptCount"] = 0,
+            },
+            ["generationId"] = VercelAIGatewayState.NewGenerationId(),
+        },
+    };
 
     private static string Presented(HttpContext http, bool messages)
     {
@@ -226,8 +248,8 @@ internal static class VercelAIGatewayInference
                 {
                     // Measured on chat and Messages.
                     await Error(403, "no_providers_available",
-                        $"Free tier users do not have access to this model. Buy AI Gateway Credit to use it (pricing: https://vercel.com/ai-gateway/models/{primary.Id}), or switch to a model available on the free tier: https://vercel.com/ai-gateway/models?freeTier=true.",
-                        "RestrictedModelsError").ExecuteAsync(http);
+                        $"Free tier users do not have access to this model. Buy AI Gateway Credit at https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway%3Fmodal%3Dtop-up to use it (pricing: https://vercel.com/ai-gateway/models/{primary.Id}), or switch to a model available on the free tier: https://vercel.com/ai-gateway/models?freeTier=true.",
+                        "RestrictedModelsError", routedTo: primary).ExecuteAsync(http);
                     return false;
                 }
                 await Error(404, "model_not_found", $"Model '{requested}' not found").ExecuteAsync(http);
@@ -272,8 +294,8 @@ internal static class VercelAIGatewayInference
             if (wait is not null)
             {
                 await Error(429, "rate_limit_exceeded",
-                    $"Rate limit exceeded for {model.Id}: limit of {state.Behaviour.RequestsPerMinutePerModel} requests per minute reached. Retry after {wait}s.",
-                    "RateLimitExceededError", retryAfter: wait, http: http).ExecuteAsync(http);
+                    $"Rate limit exceeded for {model.Id} on {VercelAIGatewayCatalog.ProviderOf(model)}: limit of {(state.Behaviour.RequestsPerMinutePerModel is > 0 and var rpm ? rpm : 5)} requests per minute reached. Retry after {wait}s. To request a higher limit, contact your Vercel account team or https://vercel.com/contact/sales.",
+                    "RateLimitExceededError", retryAfter: wait, http: http, routedTo: model).ExecuteAsync(http);
                 return false;
             }
 
@@ -281,7 +303,7 @@ internal static class VercelAIGatewayInference
             {
                 if (state.Behaviour.FreeTier)
                 {
-                    await Error(403, "permission_denied", "Zero Data Retention (ZDR) requires a paid account. Current plan: hobby.", "ZdrUnauthorizedError").ExecuteAsync(http);
+                    await Error(403, "permission_denied", "Zero Data Retention (ZDR) requires a paid account. Current plan: hobby.", "ZdrUnauthorizedError", routedTo: model).ExecuteAsync(http);
                     return false;
                 }
                 if (model.Zdr == "none")
@@ -294,8 +316,8 @@ internal static class VercelAIGatewayInference
                 && !(model.Regions ?? []).Contains(region.GetValue<string>()))
             {
                 await Error(400, "invalid_request_error",
-                    $"No provider for {model.Id} supports the requested inference region. Choose a different model or relax the inference region constraint.",
-                    "NoInferenceEndpointProvidersError").ExecuteAsync(http);
+                    $"No provider for {model.Id} supports the requested inference region. Providers considered: {VercelAIGatewayCatalog.ProviderOf(model)}. Choose a different model or relax the inference region constraint.",
+                    "NoInferenceEndpointProvidersError", routedTo: model).ExecuteAsync(http);
                 return false;
             }
             if (text.Contains("[[vercel:500]]", StringComparison.Ordinal))
@@ -426,6 +448,7 @@ internal static class VercelAIGatewayInference
                         ["logprobs"] = null, ["finish_reason"] = "stop",
                     }),
                     ["usage"] = ChatUsage(), ["system_fingerprint"] = fingerprint,
+                    ["generationId"] = id,   // measured: the id again, top level, beside the choices
                 }, Web).ExecuteAsync(http);
                 return;
             case "/v1/chat/completions":

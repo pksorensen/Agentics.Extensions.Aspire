@@ -92,6 +92,12 @@ public sealed class GatewayBehaviourTests
         Assert.Equal("rate_limit_exceeded", json["error"]!["type"]!.GetValue<string>());
         Assert.Equal("RateLimitExceededError", json["error"]!["param"]!["name"]!.GetValue<string>());
         Assert.Equal(TimeSpan.FromSeconds(10), limited.Headers.RetryAfter!.Delta);
+        Assert.StartsWith("Rate limit exceeded for openai/gpt-5-mini on azure: limit of 5 requests per minute reached. Retry after 10s.",
+            json["error"]!["message"]!.GetValue<string>());
+        var routing = json["providerMetadata"]!["gateway"]!["routing"]!;
+        Assert.Equal(("openai/gpt-5-mini", false, 0), (routing["originalModelId"]!.GetValue<string>(),
+            routing["modelAttempts"]![0]!["success"]!.GetValue<bool>(), routing["totalProviderAttemptCount"]!.GetValue<int>()));
+        Assert.StartsWith("gen_01", json["providerMetadata"]!["gateway"]!["generationId"]!.GetValue<string>());
 
         // Per model: another model is not limited.
         Assert.Equal(HttpStatusCode.OK, (await e.Send(Post("/v1/chat/completions", Chat(model: "openai/gpt-5-nano")))).Response.StatusCode);

@@ -102,13 +102,73 @@ public sealed class HostingTests
     }
 
     [Fact]
-    public void A_budget_on_a_key_that_does_not_exist_fails_at_build_time()
+    public async Task A_budget_on_a_key_that_does_not_exist_fails_when_the_emulator_is_configured()
     {
         var dir = TempDir();
         try
         {
             var builder = DistributedApplication.CreateBuilder();
-            Assert.Throws<InvalidOperationException>(() => builder.AddVercelAIGateway("vercel").RunAsEmulator(e => e.WithKeyBudget("nope", 1).WithDataDir(dir)));
+            builder.AddVercelAIGateway("vercel").RunAsEmulator(e => e.WithKeyBudget("nope", 1).WithDataDir(dir));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Environment(builder.Resources.Single(r => r.Name == "vercel-emulator")));
+        }
+        finally { Clean(dir); }
+    }
+
+    [Fact]
+    public async Task A_key_whose_AddKey_was_removed_is_no_longer_seeded_though_credentials_json_remembers_it()
+    {
+        var dir = TempDir();
+        try
+        {
+            var first = DistributedApplication.CreateBuilder();
+            var gateway = first.AddVercelAIGateway("vercel");
+            gateway.AddKey("retired");
+            gateway.RunAsEmulator(e => e.WithDataDir(dir));
+            var defaultKey = await gateway.Resource.ApiKey.GetValueAsync(Ct);
+
+            var second = DistributedApplication.CreateBuilder();
+            var again = second.AddVercelAIGateway("vercel").RunAsEmulator(e => e.WithDataDir(dir));
+            Assert.Equal(defaultKey, await again.Resource.ApiKey.GetValueAsync(Ct));   // the cache keeps the default key stable
+            var seed = JsonSerializer.Deserialize<VercelAIGatewaySeed>((string)(await Environment(second.Resources.Single(r => r.Name == "vercel-emulator")))["VERCEL_AI_GATEWAY_EMULATOR_JSON"])!;
+            Assert.Equal(["default"], seed.Keys!.Select(k => k.Name));
+        }
+        finally { Clean(dir); }
+    }
+
+    [Fact]
+    public async Task FromSource_runs_the_thin_host_as_a_project_with_the_host_data_directory()
+    {
+        var dir = TempDir();
+        try
+        {
+            Directory.CreateDirectory(dir);
+            var csproj = Path.Combine(dir, "VercelAIGateway.Emulator.csproj");
+            File.WriteAllText(csproj, "<Project Sdk=\"Microsoft.NET.Sdk.Web\" />");
+            var builder = DistributedApplication.CreateBuilder();
+            builder.AddVercelAIGateway("vercel").RunAsEmulator(e => e.FromSource(csproj).WithDataDir(Path.Combine(dir, "data")));
+            var runner = builder.Resources.Single(r => r.Name == "vercel-emulator");
+            Assert.IsType<Aspire.Hosting.Dotnet.DotnetProjectResource>(runner, exactMatch: false);
+            var env = await Environment(runner);
+            Assert.Equal(Path.Combine(dir, "data"), env["VERCEL_AI_GATEWAY_DATA_DIR"]);
+        }
+        finally { Clean(dir); }
+    }
+
+    [Fact]
+    public async Task FromDockerfile_builds_the_emulator_image_from_the_repository_and_mounts_data()
+    {
+        var dir = TempDir();
+        try
+        {
+            Directory.CreateDirectory(dir);
+            var builder = DistributedApplication.CreateBuilder();
+            builder.AddVercelAIGateway("vercel").RunAsEmulator(e => e.FromDockerfile(dir).WithDataDir(Path.Combine(dir, "data")));
+            var container = Assert.IsType<ContainerResource>(builder.Resources.Single(r => r.Name == "vercel-emulator"), exactMatch: false);
+            var build = container.Annotations.OfType<DockerfileBuildAnnotation>().Single();
+            Assert.Equal(Path.GetFullPath(dir), Path.GetFullPath(build.ContextPath));
+            Assert.EndsWith(Path.Combine("src", "VercelAIGateway.Emulator", "Dockerfile"), build.DockerfilePath);
+            Assert.Contains(container.Annotations.OfType<ContainerMountAnnotation>(), m => m.Target == "/data");
+            Assert.Equal("/data", (await Environment(container))["VERCEL_AI_GATEWAY_DATA_DIR"]);
         }
         finally { Clean(dir); }
     }
