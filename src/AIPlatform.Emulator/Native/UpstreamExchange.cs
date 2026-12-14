@@ -31,11 +31,22 @@ internal static class UpstreamExchange
         }
         var client = context.RequestServices.GetRequiredService<IHttpClientFactory>().CreateClient(UpstreamMirror.ClientName);
         var provider = native.ProviderOf(upstream);
+        var extra = await ExtraHeadersAsync(context, protocol, provider, upstream, credential, ct);
+        if (extra is null) return null;
         for (var attempt = 0; ; attempt++)
         {
             HttpResponseMessage response;
             using (var message = build(key))
+            {
+                // The provider's own headers replace any of the same name the caller sent (e.g. an attribution id:
+                // taken from the platform's record of the registration, never from the caller).
+                foreach (var (name, value) in extra)
+                {
+                    message.Headers.Remove(name);
+                    if (value is not null) message.Headers.TryAddWithoutValidation(name, value);
+                }
                 response = await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, ct);
+            }
             if (response.IsSuccessStatusCode) return new Outcome(response, null, null, key);
 
             var body = await ReadCappedAsync(response, ct);
@@ -43,11 +54,22 @@ internal static class UpstreamExchange
             if (response.StatusCode == HttpStatusCode.Unauthorized && refusal is null) refusal = new UpstreamRefusal(UpstreamRefusalKind.KeyRejected);
             // The upstream's own Retry-After, when the provider did not know better: a pool skips the key that long.
             if (refusal is { RetryAfterSeconds: null } && RetryAfter(response) is { } wait) refusal = refusal with { RetryAfterSeconds = wait };
-            if (refusal is null || refusal.Kind == UpstreamRefusalKind.ModelNotServed || attempt > 0
+            // Only the platform's own attribution: the exact id sent on this attempt, named in the answer. Anything
+            // else (the caller's own field of a similar name) is the caller's 400 and is relayed as one.
+            if (refusal?.Kind == UpstreamRefusalKind.AttributionRejected && !NamesSentAttribution(provider, extra, body)) refusal = null;
+            if (refusal?.Kind == UpstreamRefusalKind.AttributionRejected && attempt == 0 && await provider.AttributionRefusedAsync(upstream, credential, ct))
+            {
+                response.Dispose();
+                extra = await ExtraHeadersAsync(context, protocol, provider, upstream, credential, ct);
+                if (extra is null) return null;
+                continue;
+            }
+            if (refusal is null || refusal.Kind is UpstreamRefusalKind.ModelNotServed or UpstreamRefusalKind.AttributionRejected || attempt > 0
                 || !await native.RefusedAsync(upstream, credential, key, refusal, ct))
             {
                 // A 401/403 body never reaches the caller (Map answers 502), so it is not kept.
-                var relayed = response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden ? null : Scrub(body, key, upstreamModel, callerModel);
+                var relayed = response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden ? null
+                    : ScrubFor(provider, upstream, Scrub(body, key, upstreamModel, callerModel));
                 return new Outcome(response, relayed, refusal, key);
             }
 
@@ -61,6 +83,46 @@ internal static class UpstreamExchange
         }
     }
 
+    /// <summary>Whether the error body names the attribution value the platform sent on this attempt.</summary>
+    internal static bool NamesSentAttribution(INativeKeyProvider provider, IReadOnlyList<KeyValuePair<string, string?>> sent, byte[] body)
+    {
+        if (provider.AttributionHeader is not { } header) return false;
+        var value = sent.LastOrDefault(h => string.Equals(h.Key, header, StringComparison.OrdinalIgnoreCase)).Value;
+        return !string.IsNullOrEmpty(value) && Encoding.UTF8.GetString(body).Contains(value, StringComparison.Ordinal);
+    }
+
+    /// <summary>The provider's headers for this request, or null after writing the refusal (the provider could not
+    /// make what it must send, e.g. a required attribution id).</summary>
+    private static async Task<IReadOnlyList<KeyValuePair<string, string?>>?> ExtraHeadersAsync(HttpContext context, string protocol,
+        INativeKeyProvider provider, UpstreamConfig upstream, CredentialRecord credential, CancellationToken ct)
+    {
+        try { return await provider.RequestHeadersAsync(upstream, credential, context.Request.Headers, ct) ?? []; }
+        catch (NativeKeyUnavailableException e)
+        {
+            await DataPlane.Refuse(context, protocol, 502, null, e.Message, "api_error").ExecuteAsync(context);
+            return null;
+        }
+        catch (NativeRequestRefusedException e)
+        {
+            await DataPlane.Refuse(context, protocol, 400, null, e.Message, "invalid_request_error").ExecuteAsync(context);
+            return null;
+        }
+    }
+
+    /// <summary>The provider's own scrub (<see cref="INativeKeyProvider.ScrubText"/>) over an error body.</summary>
+    public static byte[] ScrubFor(INativeKeyProvider provider, UpstreamConfig upstream, byte[] body)
+    {
+        if (body.Length == 0) return body;
+        var text = Encoding.UTF8.GetString(body);
+        var scrubbed = provider.ScrubText(upstream, text);
+        return scrubbed == text ? body : Encoding.UTF8.GetBytes(scrubbed);
+    }
+
+    /// <summary>A response header that is not relayed: its value carries the presented key or its prefix, or the
+    /// provider's scrub would change it.</summary>
+    public static bool Leaks(INativeKeyProvider provider, UpstreamConfig upstream, IEnumerable<string> values, string? key) =>
+        CarriesKey(values, key) || values.Any(v => provider.ScrubText(upstream, v) != v);
+
     /// <summary>The platform's own answer for an upstream error it understands, or null to relay the (scrubbed) one.</summary>
     public static IResult? Map(HttpContext context, string protocol, Outcome outcome, ILogger log, UpstreamConfig upstream, string registration)
     {
@@ -70,6 +132,12 @@ internal static class UpstreamExchange
             // Granted by the platform, but the upstream does not serve that id (a retired or misdeclared deployment).
             log.LogWarning("Upstream {Upstream} does not serve the model it was asked for ({Registration}): check the platform's catalogue", upstream.Id, registration);
             return DataPlane.Refuse(context, protocol, 502, null, "The model service does not serve this model right now.", "api_error");
+        }
+        if (outcome.Refusal?.Kind == UpstreamRefusalKind.AttributionRejected)
+        {
+            // The caller sent nothing wrong: the id is the platform's. Its body names the id, so it is not relayed.
+            log.LogWarning("Upstream {Upstream} refused the platform's attribution for {Registration} after a repair", upstream.Id, registration);
+            return DataPlane.Refuse(context, protocol, 502, null, "The model service refused the platform's attribution for this registration.", "api_error");
         }
         if (status is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
         {

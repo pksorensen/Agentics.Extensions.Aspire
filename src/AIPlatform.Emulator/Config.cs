@@ -586,7 +586,14 @@ public sealed class NativeConfig
     /// <summary>Provider-specific settings, as strings. Each provider documents its own.</summary>
     public Dictionary<string, string> Settings { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Further upstream keys the operator made by hand (e.g. a pool of console-made keys), each in its own
+    /// environment variable. Never the keys themselves. A variable that is unset or empty is left out.</summary>
+    public List<string>? PoolKeyVariables { get; set; }
+
     [JsonIgnore] public string? AdminKey { get; private set; }
+
+    /// <summary>The values of <see cref="PoolKeyVariables"/> that are set, in order.</summary>
+    [JsonIgnore] public IReadOnlyList<string> PoolKeys { get; private set; } = [];
     [JsonIgnore] public bool IsCaller => Keys == Caller;
 
     internal void Normalise(string upstream, IConfiguration configuration)
@@ -598,6 +605,8 @@ public sealed class NativeConfig
         AdminUrl = string.IsNullOrWhiteSpace(AdminUrl) ? null : AdminUrl.Trim().TrimEnd('/');
         if (AdminKeyVariable is { Length: > 0 } name) AdminKey = configuration[name] is { Length: > 0 } v ? v : null;
         Settings = new Dictionary<string, string>(Settings ?? [], StringComparer.OrdinalIgnoreCase);
+        PoolKeys = (PoolKeyVariables ?? []).Where(v => !string.IsNullOrWhiteSpace(v))
+            .Select(v => configuration[v.Trim()]).Where(v => !string.IsNullOrEmpty(v)).Select(v => v!).ToList();
     }
 }
 

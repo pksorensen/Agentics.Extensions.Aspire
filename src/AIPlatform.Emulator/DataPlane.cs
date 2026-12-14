@@ -433,7 +433,7 @@ internal static class DataPlane
             foreach (var (name, values) in response.Headers.Concat(response.Content.Headers))
             {
                 if (HopByHop.Contains(name) || UpstreamOnly(name) || native.UpstreamOnly(upstream, name) || name.StartsWith(ContextPrefix, StringComparison.OrdinalIgnoreCase)) continue;
-                if (Native.UpstreamExchange.CarriesKey(values, presentedKey)) continue;
+                if (Native.UpstreamExchange.Leaks(native.ProviderOf(upstream), upstream, values, presentedKey)) continue;
                 context.Response.Headers[name] = values.ToArray();
             }
             context.Response.Headers[GeographyHeader] = string.Join(",", model.Geography);
@@ -584,6 +584,11 @@ internal sealed record TokenCount(long Input, long Output, long Cached)
         static long N(JsonNode? n) => n is JsonValue v && v.TryGetValue<long>(out var x) ? x : 0;
         if (usage.ContainsKey("prompt_tokens") || usage.ContainsKey("completion_tokens"))
             return new(N(usage["prompt_tokens"]), N(usage["completion_tokens"]), N(usage["prompt_tokens_details"]?["cached_tokens"]));
+        // Messages: input_tokens leaves out the tokens read from and written to the prompt cache, which are billed
+        // input all the same; they are counted in, as prompt_tokens counts its cached ones (spec §14.1).
+        if (usage.ContainsKey("cache_read_input_tokens") || usage.ContainsKey("cache_creation_input_tokens"))
+            return new(N(usage["input_tokens"]) + N(usage["cache_read_input_tokens"]) + N(usage["cache_creation_input_tokens"]),
+                N(usage["output_tokens"]), N(usage["cache_read_input_tokens"]));
         if (usage.ContainsKey("input_tokens") || usage.ContainsKey("output_tokens"))
             return new(N(usage["input_tokens"]), N(usage["output_tokens"]), N(usage["input_tokens_details"]?["cached_tokens"]));
         return null;

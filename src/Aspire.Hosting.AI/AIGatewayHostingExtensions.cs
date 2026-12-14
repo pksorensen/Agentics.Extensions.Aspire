@@ -531,6 +531,7 @@ public static class AIGatewayHostingExtensions
     /// Upstream URLs stay endpoint expressions, so Aspire resolves them for the runner's network.</summary>
     internal static string UpstreamKeyVariable(int index) => $"AIP_UPSTREAM_KEY_{index}";
     internal static string UpstreamAdminKeyVariable(int index) => $"AIP_UPSTREAM_ADMIN_KEY_{index}";
+    internal static string UpstreamPoolKeyVariable(int index, int member) => $"AIP_UPSTREAM_POOL_KEY_{index}_{member}";
 
     internal static async Task ConfigureEmulatorEnvironmentAsync(AIGatewayResource gateway, EnvironmentCallbackContext ctx,
         string dataDir, bool container)
@@ -578,13 +579,17 @@ public static class AIGatewayHostingExtensions
                     var adminKey = u.Native is null ? null : bound is not null ? bound.AdminKey() : u.Native.AdminKey;
                     var adminVariable = adminKey is not null ? UpstreamAdminKeyVariable(i) : null;
                     if (adminVariable is not null) ctx.EnvironmentVariables[adminVariable] = adminKey!;
+                    // A pool's further keys, each in its own variable; the JSON names the variables only.
+                    var poolVariables = u.Native?.PoolKeys is { Count: > 0 } pool
+                        ? pool.Select((p, j) => { var name = UpstreamPoolKeyVariable(i, j + 1); ctx.EnvironmentVariables[name] = p; return name; }).ToList()
+                        : null;
                     var baseUrl = bound is null ? u.BaseUrl! : Url(bound.BaseUrl(), $"__AIP_UPSTREAM_{i}_BASE__")!;
                     var anthropicBaseUrl = bound is null ? u.AnthropicBaseUrl : Url(bound.AnthropicBaseUrl(), $"__AIP_UPSTREAM_{i}_ANTHROPIC__");
                     var adminUrl = bound is null ? u.Native?.AdminUrl : Url(bound.AdminUrl(), $"__AIP_UPSTREAM_{i}_ADMIN__");
                     return new AIPlatformUpstream(u.Id, u.Kind, baseUrl, "", "", ApiKeyVariable: variable, AnthropicBaseUrl: anthropicBaseUrl)
                     {
                         DataPlane = u.DataPlane == AIDataPlaneModes.Full ? null : u.DataPlane,
-                        Native = u.Native is { } n ? new AIPlatformNativeKeys(n.Kind, n.Keys, adminUrl, adminVariable, n.Settings) : null,
+                        Native = u.Native is { } n ? new AIPlatformNativeKeys(n.Kind, n.Keys, adminUrl, adminVariable, n.Settings) { PoolKeyVariables = poolVariables } : null,
                         UpstreamOnlyHeaders = u.UpstreamOnlyHeaders,
                         CallerContext = u.CallerContext,
                     };
@@ -634,11 +639,26 @@ public static class AIGatewayHostingExtensions
             SeedActivity = gateway.SeedActivity.Count == 0 ? null : gateway.SeedActivity.ToList(),
             ToolCatalog = ToolCatalogConfig(gateway, tokens),
         };
+        WarnOutsideBoundary(ctx.Logger, gateway.Name, config.ProjectPolicy.DataBoundary, neutral.Models.Select(m => (m.PlatformModel, (IReadOnlyList<string>)m.Geography)));
         var json = JsonSerializer.Serialize(config, AIPlatformEmulatorConfig.JsonOptions);
         ctx.EnvironmentVariables[EnvConfig] = tokens.Count == 0 ? json : Splice(json, tokens);
         // The shared key: an env var bound to the secret parameter, never in the JSON above (T§10.2).
         if (gateway.ToolCatalog is { } catalog) ctx.EnvironmentVariables[AIToolCatalogExtensions.KeyVariable] = catalog.Catalog.PlatformKey;
         await AIGatewayGitExtensions.AddEmulatorEnvironmentAsync(gateway, ctx, container).ConfigureAwait(false);
+    }
+
+    /// <summary>A model declared <c>global</c> (e.g. every Anthropic model by default) lies outside any boundary that
+    /// does not itself include <c>global</c> (spec §12; the default boundary is EU), so every grant naming it is
+    /// refused for its boundary. Legitimate in a multi-provider catalogue, so a warning at start, not a build error.</summary>
+    internal static IReadOnlyList<string> WarnOutsideBoundary(ILogger logger, string gateway, IReadOnlyList<string> boundary,
+        IEnumerable<(string Model, IReadOnlyList<string> Geography)> models)
+    {
+        if (boundary.Any(b => string.Equals(b, "global", StringComparison.OrdinalIgnoreCase))) return [];
+        var outside = models.Where(m => m.Geography.Any(g => string.Equals(g, "global", StringComparison.OrdinalIgnoreCase))).Select(m => m.Model).ToList();
+        if (outside.Count > 0)
+            logger.LogWarning("AI gateway '{Gateway}': model(s) {Models} are declared global, outside the data boundary {Boundary}; grants for them are refused until the boundary includes global (WithDataBoundary(\"global\")).",
+                gateway, string.Join(", ", outside), string.Join(", ", boundary));
+        return outside;
     }
 
     private static AIPlatformToolCatalog? ToolCatalogConfig(AIGatewayResource gateway, List<(string Token, object Value)> tokens)

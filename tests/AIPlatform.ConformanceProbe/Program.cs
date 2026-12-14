@@ -204,8 +204,12 @@ sealed class Probe(Options o)
         model.Chat ? Send(HttpMethod.Post, $"{_openai}/chat/completions", ChatBody(sent, stream), key, tweak)
             : Send(HttpMethod.Post, $"{_openai}/responses", ResponsesBody(sent), key, tweak);
 
+    /// <summary>On <c>count_tokens</c> the body is the request without <c>max_tokens</c> and <c>stream</c>: Anthropic's own
+    /// endpoint refuses them (400 "Extra inputs are not permitted", measured 2026-12-13).</summary>
     private Task<Answer> Messages(string sent, string key, bool stream = false, Action<HttpRequestMessage>? tweak = null, string path = "/v1/messages") =>
-        Send(HttpMethod.Post, _anthropic + path, ChatBody(sent, stream, messagesApi: true), null, r =>
+        Send(HttpMethod.Post, _anthropic + path, path.EndsWith("/count_tokens", StringComparison.Ordinal)
+            ? new JsonObject { ["model"] = sent, ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "Say hello." }) }
+            : ChatBody(sent, stream, messagesApi: true), null, r =>
         {
             r.Headers.TryAddWithoutValidation("x-api-key", key);
             r.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
