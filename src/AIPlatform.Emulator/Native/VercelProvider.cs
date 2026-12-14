@@ -422,14 +422,14 @@ public sealed class VercelProvider : INativeKeyProvider, INativeKeyAdmin, IHoste
         return served;
     }
 
-    /// <summary>The routing block's <c>originalModelId</c>/<c>canonicalSlug</c>: the model the gateway served.</summary>
+    /// <summary>The routing block's <c>originalModelId</c>: the model the gateway served. <c>canonicalSlug</c> is left out: an alias id may have another canonical slug.</summary>
     private static void CollectRouted(JsonNode? node, HashSet<string> into, int depth)
     {
         if (depth > 12 || node is null) return;
         if (node is JsonObject o)
         {
             if (o["routing"] is JsonObject routing)
-                foreach (var key in new[] { "originalModelId", "canonicalSlug" })
+                foreach (var key in new[] { "originalModelId" })
                     if (routing[key] is JsonValue v && v.TryGetValue<string>(out var id) && id.Contains('/')) into.Add(id);
             foreach (var (_, value) in o) CollectRouted(value, into, depth + 1);
         }
