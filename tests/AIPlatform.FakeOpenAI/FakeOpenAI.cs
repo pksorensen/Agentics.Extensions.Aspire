@@ -101,6 +101,8 @@ public sealed class FakeOpenAIState
     public ConcurrentQueue<FakeOpenAIUsage> Usage { get; } = new();
     public ConcurrentQueue<FakeOpenAISeen> Seen { get; } = new();
     public ConcurrentQueue<string> AdminCalls { get; } = new();
+    /// <summary>Service accounts the list does not show yet (measured: OpenAI's lists lag a create by seconds).</summary>
+    public ConcurrentDictionary<string, bool> ListLag { get; } = new(StringComparer.Ordinal);
     public FakeOpenAISeen? Last => Seen.LastOrDefault();
 
     public IEnumerable<FakeOpenAIProject> Active => Projects.Values.Where(p => p.ArchivedAt is null);
@@ -257,7 +259,7 @@ public static class FakeOpenAIApp
         }));
         // Measured 2026-12-13: listing the service accounts of an archived project is 400 project_archived; reading one is taken to be the same.
         org.MapGet("/projects/{p}/service_accounts", (HttpContext http, string p) => Project(http, p, true, out var project) is { } no ? no
-            : Page(http, project!.ServiceAccounts.Values.OrderBy(a => a.CreatedAt).ThenBy(a => a.Id, StringComparer.Ordinal).ToList(), a => a.Id, AccountJson, 20));
+            : Page(http, project!.ServiceAccounts.Values.Where(a => !state.ListLag.ContainsKey(a.Id)).OrderBy(a => a.CreatedAt).ThenBy(a => a.Id, StringComparer.Ordinal).ToList(), a => a.Id, AccountJson, 20));
         org.MapGet("/projects/{p}/service_accounts/{sa}", (HttpContext http, string p, string sa) =>
             Project(http, p, true, out var project) is { } no ? no
             : project!.ServiceAccounts.TryGetValue(sa, out var account) ? Results.Json(AccountJson(account), Web) : Error(http, state, 404, "not_found", $"Service account '{sa}' not found."));

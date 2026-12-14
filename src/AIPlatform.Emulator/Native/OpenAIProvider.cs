@@ -50,9 +50,10 @@ namespace AIPlatform.Emulator.Native;
 /// <b>Ownership.</b> OpenAI projects and service accounts carry no labels. The platform therefore records every
 /// object it creates in its own state (<see cref="StateDocument.NativeObjects"/>) and names it
 /// <c>{projectName}…</c> / <c>aipp-{instance}-{upstream}-…</c>, where the instance id is derived from the platform's
-/// data directory. It changes or deletes a project only when it is recorded AND its name still matches, and a service
-/// account only when it is recorded, or carries this instance's name prefix inside a project the platform itself
-/// created (the crash between a create and the save). It never adopts an object by name alone, never touches users,
+/// data directory. It changes or deletes a project only when it is recorded AND its name still matches (and archives
+/// one only when it created it, not when it adopted it from older state), and a service account only when it is
+/// recorded, carries this instance's name prefix inside a project the platform itself created (the crash between a
+/// create and the save), or is named by a credential's own key reference (the platform minted that account and key). It never adopts an object by name alone, never touches users,
 /// invites, admin keys or organisation settings, and in an operator's project (<c>projectId</c>) it never changes the
 /// model permissions or rate limits.
 /// </para>

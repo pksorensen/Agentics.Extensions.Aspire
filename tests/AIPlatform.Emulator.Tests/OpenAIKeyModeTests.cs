@@ -588,6 +588,43 @@ public sealed class OpenAIKeyModeTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Switching_from_project_to_registration_revokes_the_project_key_and_mints_a_registration_key()
+    {
+        var dir = NewDataDir();
+        var (project, c) = Platform(Seed("project"), dir);
+        var (_, key, _) = await RegisterAllAsync(c);
+        Assert.Equal(HttpStatusCode.OK, (await Post(c, key, "/openai/v1/chat/completions", Chat())).Status);
+        var mine = _oa.Projects.Values.Single(p => p.Name == RegistrationProjectName);
+        var old = Assert.Single(mine.Keys.Values).Value;
+        project.Dispose();
+
+        var (registration, c2) = Platform(Seed("registration"), dir);
+        await registration.Services.GetRequiredService<NativeKeys>().SyncAsync(Ct);
+        Assert.NotNull(mine.ArchivedAt);
+        Assert.Contains(_oa.AdminCalls, call => call.StartsWith($"DELETE /v1/organization/projects/{mine.Id}/service_accounts/", StringComparison.Ordinal));
+        Assert.Equal(HttpStatusCode.OK, (await Post(c2, key, "/openai/v1/chat/completions", Chat())).Status);
+        var account = Assert.Single(Ours(PlatformProject!));
+        Assert.EndsWith("-reg-oa.app.dev", account.Name);
+        Assert.Contains(PlatformProject!.Keys.Values, k => k.Value == Presented);
+        AssertNoKeyLeaked([old]);
+    }
+
+    [Fact]
+    public async Task A_pool_key_the_list_does_not_show_yet_is_kept_while_it_is_young()
+    {
+        var (factory, c) = Platform(Seed("pool", ", \"reconcileSeconds\": \"0\""));
+        var (_, key, _) = await RegisterAllAsync(c);
+        Assert.Equal(HttpStatusCode.OK, (await Post(c, key, "/openai/v1/chat/completions", Chat())).Status);
+        var project = PlatformProject!;
+        var accounts = Ours(project).Select(a => a.Id).ToHashSet();
+        foreach (var a in accounts) _oa.ListLag[a] = true;   // freshly made: not in the list yet
+        await factory.Services.GetRequiredService<NativeKeys>().SyncAsync(Ct);
+        _oa.ListLag.Clear();
+        Assert.Equal(accounts, Ours(project).Select(a => a.Id).ToHashSet());   // no churn: nothing dropped, nothing minted
+        Assert.Equal(HttpStatusCode.OK, (await Post(c, key, "/openai/v1/chat/completions", Chat())).Status);
+    }
+
+    [Fact]
     public async Task A_platform_project_archived_outside_the_platform_is_replaced_and_its_accounts_are_not_touched_again()
     {
         var (_, c) = Platform(Seed("registration"));

@@ -107,17 +107,18 @@ ai.WithOpenAI(openAiKey, o =>                       // null instead of openAiKey
 | `ProjectPerRegistration(usdPerMillionTokens?, spendLimitUsd?)` | One OpenAI project per registration, its model allowlist the grant and its rate limits the registration's; one service account per credential. A spend limit only from price × `tokensPerMonth` or an explicit `spendLimitUsd`, else none. Projects can only be archived, never deleted: each registration leaves one behind. This is what `WithOpenAIProjects` declares. |
 
 **Flipping the toggle** on the same data directory strands nothing, but only while the platform runs. Its first
-maintenance pass deletes the service accounts an earlier mode left in the platform project (at once when they are
-recorded for that mode; an unrecorded one with the platform's prefix once it is two minutes old, and the pass is
-repeated as soon as it is), revokes every credential's project-mode key (and archives that project when the platform
+maintenance pass (the key loop starts it at once, beside the first requests; until it has run, a credential's old
+key, still valid at OpenAI, may carry a request, which the platform's own grant check still covers) deletes the
+service accounts an earlier mode left in the platform project (at once when they are recorded for that mode; an
+unrecorded one with the platform's prefix once it is two minutes old, on the first loop turn after that), revokes every credential's project-mode key (and archives that project when the platform
 created it), and clears the credentials' old keys so the current mode mints its own. Projects adopted from state
 written before the platform recorded what it creates are managed but never archived.
 
 Pool and per-registration keys live in one project the platform creates (`aipp-{instance}-{upstream}`, allowlisted to
 the catalogue's models), or in an operator's project (`o.ProjectId = "proj_…"`), whose model permissions and rate
 limits the platform then never changes. **OpenAI projects and service accounts carry no labels**, so ownership is the
-platform's own record: it changes or deletes only what it created and recorded in its data directory, re-reads the
-name first, never adopts a project by name, and never touches users, invites, admin keys or organisation settings.
+platform's own record: it changes or deletes only what it created, as recorded in its data directory or named by a
+credential's own key reference, re-reads the name first, never adopts a project by name, and never touches users, invites, admin keys or organisation settings.
 A platform whose data directory was lost cannot see its old service accounts: delete them in the OpenAI dashboard.
 The admin key itself is organisation-wide, so give the platform an organisation of its own where that matters.
 
