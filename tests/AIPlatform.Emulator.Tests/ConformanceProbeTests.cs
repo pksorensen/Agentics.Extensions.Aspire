@@ -23,7 +23,7 @@ public sealed class ConformanceProbeTests(ITestOutputHelper output) : IAsyncLife
     private WebApplication? _fixture;
     private WebApplicationFactory<Program>? _platform;
 
-    private static string Seed() => $$"""
+    private static string Seed(bool callerContext) => $$"""
         {
           "publicUrl": "{{PlatformUrl}}",
           "platform": { "name": "Tangkraft AI", "operator": "Tangkraft IT", "instance": "twin" },
@@ -34,7 +34,7 @@ public sealed class ConformanceProbeTests(ITestOutputHelper output) : IAsyncLife
           "projectPolicy": { "dataBoundary": ["EU"] },
           "upstreams": [
             { "id": "fixture", "kind": "openai-compatible", "baseUrl": "http://fixture.test/v1", "anthropicBaseUrl": "http://fixture.test",
-              "apiKeyVariable": "FIXTURE_KEY" }
+              "apiKeyVariable": "FIXTURE_KEY", "callerContext": {{(callerContext ? "true" : "false")}} }
           ],
           "models": [
             { "id": "chat-eu", "family": "fixture", "kinds": ["chat"], "protocols": ["openai.chat", "openai.responses", "anthropic.messages"], "geography": ["SE"],
@@ -43,7 +43,9 @@ public sealed class ConformanceProbeTests(ITestOutputHelper output) : IAsyncLife
         }
         """;
 
-    public async ValueTask InitializeAsync()
+    public ValueTask InitializeAsync() => ValueTask.CompletedTask;
+
+    private async Task StartAsync(bool callerContext)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -53,7 +55,7 @@ public sealed class ConformanceProbeTests(ITestOutputHelper output) : IAsyncLife
         await _fixture.StartAsync();
         _platform = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
         {
-            b.UseSetting("AIP_EMULATOR_JSON", Seed());
+            b.UseSetting("AIP_EMULATOR_JSON", Seed(callerContext));
             b.UseSetting("AIP_DATA_DIR", NewDataDir());
             b.UseSetting("FIXTURE_KEY", FixtureKey);
             b.ConfigureTestServices(s => s.AddHttpClient("upstream").ConfigurePrimaryHttpMessageHandler(() => _fixture!.GetTestServer().CreateHandler()));
@@ -68,9 +70,9 @@ public sealed class ConformanceProbeTests(ITestOutputHelper output) : IAsyncLife
         if (_fixture is not null) await _fixture.DisposeAsync();
     }
 
-    [Fact]
-    public async Task Probe_against_the_fixture_upstream_fails_no_must()
+    private async Task<Dictionary<string, ProbeRow>> RunAsync(bool callerContext)
     {
+        await StartAsync(callerContext);
         var options = Options.Parse([PlatformUrl, "--admin-user", Anders, "--inspect", "http://fixture.test/_fake/requests/last",
             "--inspect-header", $"x-admin-key={FixtureAdmin}", "--fixture", "--project", "probe-fixture"])!;
         var probe = new Probe(options, _platform!.Server.CreateHandler(), _fixture!.GetTestServer().CreateHandler());
@@ -78,8 +80,23 @@ public sealed class ConformanceProbeTests(ITestOutputHelper output) : IAsyncLife
         catch (Exception e) { probe.Stopped = e.Message; }
         output.WriteLine(probe.Table());
         Assert.Null(probe.Stopped);
-        var rows = probe.Rows.ToDictionary(r => r.Id);
-        Assert.DoesNotContain(rows.Values, r => r is { Level: "MUST", Result: "FAIL" });
+        Assert.DoesNotContain(probe.Rows, r => r is { Level: "MUST", Result: "FAIL" });
+        return probe.Rows.ToDictionary(r => r.Id);
+    }
+
+    [Fact]
+    public async Task Probe_against_a_context_receiving_fixture_upstream_judges_the_context_rows()
+    {
+        var rows = await RunAsync(callerContext: true);
+        foreach (var id in new[] { "D9.5-1", "D9.5-2", "D9.5-3" })
+            Assert.True(rows[id].Result == "PASS", $"{id}: {rows[id].Result} {rows[id].Detail}");
+    }
+
+    [Fact]
+    public async Task Probe_against_the_fixture_upstream_fails_no_must()
+    {
+        var rows = await RunAsync(callerContext: false);
+        Assert.True(rows["D9.5-4"].Result == "PASS", rows["D9.5-4"].Detail);
         // The rows only a fixture upstream can judge are judged here, not left N-A.
         foreach (var id in new[] { "D9.7-5", "D9.7-6", "D9.8-12", "D9.8-13", "D10.5-1", "D9.2-6", "D9.1-6", "D9.4-6", "D9.8-15", "D6.3-1", "D6.3-2" })
             Assert.True(rows[id].Result == "PASS", $"{id}: {rows[id].Result} {rows[id].Detail}");
