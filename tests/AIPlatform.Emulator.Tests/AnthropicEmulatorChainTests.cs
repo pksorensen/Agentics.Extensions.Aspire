@@ -167,8 +167,10 @@ public sealed class AnthropicEmulatorChainTests : IAsyncLifetime
         {
             var byKey = Assert.Single(report.Body["usageByKey"]!.AsArray())!;
             Assert.Equal(KeyId(_shared), byKey["apiKeyId"]!.GetValue<string>());
-            Assert.Equal(1, byKey["requests"]!.GetValue<long>());
-            Assert.Equal(0.15m, decimal.Parse(byKey["costUsd"]!.GetValue<string>(), CultureInfo.InvariantCulture));
+            // At least: the live requests fall inside the window too when the hour turns between them and the report.
+            Assert.True(byKey["requests"]!.GetValue<long>() >= 1);
+            var cost = decimal.Parse(byKey["costUsd"]!.GetValue<string>(), CultureInfo.InvariantCulture);
+            Assert.InRange(cost, 0.15m, 0.16m);
             var byRegistration = Assert.Single(report.Body["usageByRegistration"]!.AsArray())!;
             Assert.Equal("an/app/dev", byRegistration["registration"]!.GetValue<string>());
         }
