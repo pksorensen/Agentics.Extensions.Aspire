@@ -700,12 +700,17 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
         var limited = await Messages(c, key, Body("chat-fast", "[[fake:429]]"));
         Assert.Equal((HttpStatusCode)429, limited.Status);
         Assert.Equal("17", limited.Response.Headers.GetValues("Retry-After").Single());
+        // The upstream throttles the platform, not the registration (spec §9.7): its own code, the Messages way.
+        Assert.Equal("rate_limit_error", limited.Body!["error"]!["type"]!.GetValue<string>());
+        Assert.StartsWith("upstream_rate_limited:", limited.Body["error"]!["message"]!.GetValue<string>());
+        Assert.False(limited.Response.Headers.Contains("ai-platform-limit"));
 
         // The organisation's monthly cap is no registration's limit (Anthropic has no per-key cap): 503 with
         // Retry-After to the access date, and no protocol limit named (spec §9.7 limits are per registration).
         var capped = await Messages(c, key, Body("chat-fast", "[[fake:spend-cap]]"));
         Assert.Equal(HttpStatusCode.ServiceUnavailable, capped.Status);
-        Assert.Equal("overloaded_error", capped.Body!["error"]!["type"]!.GetValue<string>());   // §9.8: upstream_budget_exhausted
+        Assert.Equal("overloaded_error", capped.Body!["error"]!["type"]!.GetValue<string>());   // spec §9.8 table
+        Assert.StartsWith("upstream_budget_exhausted:", capped.Body["error"]!["message"]!.GetValue<string>());
         Assert.DoesNotContain("token_limit_exceeded", capped.Body!["error"]!["message"]!.GetValue<string>());
         Assert.False(capped.Response.Headers.Contains("ai-platform-limit"));
         Assert.True(int.Parse(capped.Response.Headers.GetValues("Retry-After").Single()) > 0);
@@ -719,6 +724,7 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
         var (_, key2) = await RegisterAllAsync(wrong);
         var refused = await Messages(wrong, key2, Body("chat-fast"));
         Assert.Equal(HttpStatusCode.BadGateway, refused.Status);
+        Assert.StartsWith("upstream_unavailable:", refused.Body!["error"]!["message"]!.GetValue<string>());
         Assert.DoesNotContain("invalid_credential", refused.Body!.ToJsonString());
         AssertNoKeyLeaked();
     }
@@ -738,6 +744,7 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
 
         var gone = await Messages(c, key, Body("chat-gone"));
         Assert.Equal(HttpStatusCode.BadGateway, gone.Status);
+        Assert.StartsWith("model_unavailable:", gone.Body!["error"]!["message"]!.GetValue<string>());
         Assert.DoesNotContain("claude-fake-retired", gone.Body!.ToJsonString());
         AssertNoKeyLeaked();
     }

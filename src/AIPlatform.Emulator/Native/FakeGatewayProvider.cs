@@ -22,6 +22,15 @@ public sealed class FakeGatewayProvider(IHttpClientFactory http) : INativeKeyPro
         PerCredentialKeys: true, CallerChosenKey: true, ModelScope: true, Limits: true, Suspend: true, Usage: true,
         DerivedKeyPrefix: "fgw_", UpstreamOnlyHeaderPrefixes: ["x-fakegw-"]);
 
+    /// <summary>The key carries the registration's <c>tokensPerMinute</c> (<see cref="EnsureAsync"/>), so the gateway
+    /// is a mirror of that limit: its refusal for it is the registration's limit reached by the gateway's count
+    /// (spec §9.7: <c>429 token_limit_exceeded</c>, <c>{prefix}limit: tokensPerMinute</c>). Any other refusal is left to
+    /// the platform's reading by meaning (a plain 429 is throttling).</summary>
+    public UpstreamRefusal? Classify(UpstreamConfig upstream, int status, string body) =>
+        status == 429 && body.Contains("over its tokens per minute", StringComparison.Ordinal)
+            ? new UpstreamRefusal(UpstreamRefusalKind.LimitReached, Limit: "tokensPerMinute")
+            : null;
+
     private static string Admin(UpstreamConfig upstream) =>
         upstream.Native?.AdminUrl ?? new Uri(new Uri(upstream.BaseUrl), "/").ToString().TrimEnd('/');
 

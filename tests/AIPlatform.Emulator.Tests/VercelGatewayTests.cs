@@ -372,7 +372,7 @@ public sealed class VercelGatewayTests : IAsyncLifetime
         // A key budget (402 quota_for_entity_exceeded): the operator's, not this registration's monthly limit (§9.7).
         var broke = await Post(c, key, "/openai/v1/chat/completions", Chat("chat-fast", "[[vercel:402]]"));
         Assert.Equal(HttpStatusCode.ServiceUnavailable, broke.Status);
-        Assert.Equal("upstream_budget_exhausted", broke.Body!["error"]!["code"]?.GetValue<string>());   // §9.8 [D9.7-6]
+        Assert.Equal("upstream_budget_exhausted", broke.Body!["error"]!["code"]?.GetValue<string>());
         Assert.Equal("server_error", broke.Body["error"]!["type"]!.GetValue<string>());
         Assert.Equal("120", broke.Response.Headers.GetValues("Retry-After").Single());
         Assert.False(broke.Response.Headers.Contains("ai-platform-limit"));
@@ -381,14 +381,15 @@ public sealed class VercelGatewayTests : IAsyncLifetime
         _gw.Keys[Shared].Balance = 0;
         var empty = await Post(c, key, "/anthropic/v1/messages", new { model = "chat-fast", max_tokens = 16, messages = new[] { new { role = "user", content = "Hej" } } }, anthropicStyle: true);
         Assert.Equal(HttpStatusCode.ServiceUnavailable, empty.Status);
-        Assert.Equal("overloaded_error", empty.Body!["error"]!["type"]!.GetValue<string>());   // §9.8: upstream_budget_exhausted on Messages
-        Assert.DoesNotContain("token_limit_exceeded", empty.Body["error"]!["message"]!.GetValue<string>());
+        Assert.Equal("overloaded_error", empty.Body!["error"]!["type"]!.GetValue<string>());   // spec §9.8 table
+        Assert.StartsWith("upstream_budget_exhausted:", empty.Body["error"]!["message"]!.GetValue<string>());
         Assert.False(empty.Response.Headers.Contains("ai-platform-limit"));
         _gw.Keys[Shared].Balance = 5;
 
         var limited = await Post(c, key, "/openai/v1/chat/completions", Chat("chat-fast", "[[vercel:429]]"));
         Assert.Equal((HttpStatusCode)429, limited.Status);
         Assert.Equal("12", limited.Response.Headers.GetValues("Retry-After").Single());
+        Assert.Equal("upstream_rate_limited", limited.Body!["error"]!["code"]!.GetValue<string>());
         Assert.DoesNotContain(limited.Response.Headers, h => h.Key.StartsWith("x-ratelimit-", StringComparison.OrdinalIgnoreCase));
         AssertNoLeak();
     }

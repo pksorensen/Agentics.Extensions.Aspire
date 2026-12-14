@@ -73,6 +73,27 @@ public sealed class AzureApimProvider : INativeKeyProvider
 
     public string Kind => ProviderKind;
 
+    /// <summary>
+    /// The product's <c>llm-token-limit</c> carries the registration's own limits (<see cref="AzureApimPolicy"/>), so
+    /// its refusals are a mirror's (spec §9.7: <c>429 token_limit_exceeded</c> with <c>{prefix}limit</c>): per
+    /// Microsoft Learn a token rate over its limit is a <c>429</c> and a token quota over its limit a <c>403</c>.
+    /// The gateway's own answer is told from the backend's by its shape (<c>{"statusCode": …, "message": …}</c>,
+    /// not an <c>error</c> object); not captured live. Anything else is left to the platform's reading by meaning.
+    /// </summary>
+    public UpstreamRefusal? Classify(UpstreamConfig upstream, int status, string body)
+    {
+        if (status is not (429 or 403)) return null;
+        JsonObject? answer = null;
+        try { answer = JsonNode.Parse(body) as JsonObject; }
+        catch (System.Text.Json.JsonException) { }
+        if (answer is null || answer["error"] is not null || answer["statusCode"] is null) return null;
+        var message = answer["message"] is JsonValue m && m.TryGetValue<string>(out var text) ? text : "";
+        if (status == 429) return new UpstreamRefusal(UpstreamRefusalKind.LimitReached, Limit: "tokensPerMinute");
+        return message.Contains("quota", StringComparison.OrdinalIgnoreCase)
+            ? new UpstreamRefusal(UpstreamRefusalKind.LimitReached, Limit: "tokensPerMonth")
+            : null;
+    }
+
     public NativeCapabilities Capabilities { get; }
 
     // ---- settings ----

@@ -343,13 +343,14 @@ public sealed class HetznerProviderTests : IAsyncLifetime
         // Granted, but the deployment is not served: Hetzner says 401. The caller's key was fine: 502, not 401.
         var gone = await Post(c, key, "/openai/v1/chat/completions", Chat("chat-gone"));
         Assert.Equal(HttpStatusCode.BadGateway, gone.Status);
-        Assert.NotEqual("invalid_credential", (string?)gone.Body!["error"]!["code"]);
+        Assert.Equal("model_unavailable", (string?)gone.Body!["error"]!["code"]);
 
-        // Rate limit: a native 429 with Retry-After, no protocol code.
+        // Rate limit: the upstream throttles the platform, 429 upstream_rate_limited with its Retry-After (spec §9.7).
         var rate = await Post(c, key, "/openai/v1/chat/completions", Chat("chat", "[[fake:429]]"));
         Assert.Equal((HttpStatusCode)429, rate.Status);
         Assert.Equal("rate_limit_error", rate.Body!["error"]!["type"]!.GetValue<string>());
-        Assert.Null((string?)rate.Body["error"]!["code"]);
+        Assert.Equal("upstream_rate_limited", (string?)rate.Body["error"]!["code"]);
+        Assert.False(rate.Response.Headers.Contains("ai-platform-limit"));
         Assert.Equal("7", rate.Response.Headers.GetValues("Retry-After").Single());
 
         // Cost cap of the operator's shared token: no registration's limit (spec §9.7 limits are per registration),
@@ -357,11 +358,14 @@ public sealed class HetznerProviderTests : IAsyncLifetime
         var cap = await Post(c, key, "/openai/v1/chat/completions", Chat("chat", "[[fake:cap]]"));
         Assert.Equal(HttpStatusCode.ServiceUnavailable, cap.Status);
         Assert.Equal("upstream_budget_exhausted", (string?)cap.Body!["error"]!["code"]);
+        Assert.Equal("server_error", (string?)cap.Body["error"]!["type"]);
         Assert.False(cap.Response.Headers.Contains("ai-platform-limit"));
         Assert.InRange(int.Parse(cap.Response.Headers.GetValues("Retry-After").Single(), CultureInfo.InvariantCulture), 1, 31 * 86400);
         var capMessages = await Post(c, key, "/anthropic/v1/messages", new { model = "chat-de", max_tokens = 8, messages = new[] { new { role = "user", content = "x" } } }, anthropicStyle: true);
         Assert.Equal(HttpStatusCode.ServiceUnavailable, capMessages.Status);
         Assert.DoesNotContain("token_limit_exceeded", capMessages.Body!["error"]!["message"]!.GetValue<string>());
+        Assert.StartsWith("upstream_budget_exhausted:", capMessages.Body["error"]!["message"]!.GetValue<string>());
+        Assert.Equal("overloaded_error", capMessages.Body["error"]!["type"]!.GetValue<string>());
         _operatorToken.Capped = false;
 
         // Any other error is relayed, scrubbed: the fake repeats the key in it.
@@ -669,10 +673,11 @@ public sealed class HetznerProviderTests : IAsyncLifetime
         var refused = await Post(c, key, "/openai/v1/chat/completions", Chat("chat"));
         Assert.Equal(HttpStatusCode.BadGateway, refused.Status);
         Assert.Contains("as many keys as it may", refused.Body!["error"]!["message"]!.GetValue<string>());
-        Assert.Null((string?)refused.Body["error"]!["code"]);
+        Assert.Equal("upstream_unavailable", (string?)refused.Body["error"]!["code"]);
         var messages = await Post(c, key, "/anthropic/v1/messages", new { model = "chat-de", max_tokens = 8, messages = new[] { new { role = "user", content = "x" } } }, anthropicStyle: true);
         Assert.Equal(HttpStatusCode.BadGateway, messages.Status);
         Assert.Equal("api_error", messages.Body!["error"]!["type"]!.GetValue<string>());
+        Assert.StartsWith("upstream_unavailable:", messages.Body["error"]!["message"]!.GetValue<string>());
 
         _hz.MaxTokens = 20;   // a support request raised the limit
         Assert.Equal(HttpStatusCode.OK, (await Post(c, key, "/openai/v1/chat/completions", Chat("chat"))).Status);

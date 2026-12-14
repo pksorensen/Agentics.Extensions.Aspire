@@ -89,8 +89,8 @@ internal static class DataPlane
 
     // ---- errors (spec §9.8) ----
 
-    // `code` is a §19.3 protocol code, or null for native OpenAI errors the registry does not cover
-    // (malformed body, unknown path, upstream failure), as the OpenAI API itself answers them.
+    // `code` is a §19.3 protocol code, or null for native OpenAI errors the registry does not cover (an unknown
+    // path), as the OpenAI API itself answers them. Every case of the §9.8 table carries its code: null is not one.
     private static IResult OpenAIError(HttpContext context, int status, string? code, string message, string type, string? param, int? retryAfter = null, string? limit = null)
     {
         if (retryAfter is not null) context.Response.Headers.RetryAfter = retryAfter.Value.ToString();
@@ -129,6 +129,25 @@ internal static class DataPlane
         protocol == Anthropic
             ? AnthropicError(c, status, code, message, retryAfter, limit)
             : OpenAIError(c, status, code, message, openAIType, param, retryAfter, limit);
+
+    /// <summary>The status of each upstream-side code of the §9.8 table.</summary>
+    internal static int StatusOf(string code) => code switch
+    {
+        "upstream_rate_limited" => 429,
+        "upstream_unavailable" or "model_unavailable" => 502,
+        "upstream_budget_exhausted" or "credential_not_ready" => 503,
+        _ => throw new ArgumentOutOfRangeException(nameof(code), code, "Not an upstream-side code of spec §9.8."),
+    };
+
+    /// <summary>A refusal that is about the upstream or the platform, not the caller (spec §9.7, §9.8, §9.11): the
+    /// code's status, OpenAI <c>type</c> and Anthropic <c>error.type</c> from the §9.8 table. A <c>503</c> always
+    /// carries <c>Retry-After</c> [D9.7-6, D9.8-14].</summary>
+    internal static IResult Upstream(HttpContext c, string protocol, string code, string message, int? retryAfter = null)
+    {
+        var status = StatusOf(code);
+        if (status == 503) retryAfter ??= 30;
+        return Refuse(c, protocol, status, code, message, status == 429 ? "rate_limit_error" : "server_error", null, retryAfter);
+    }
 
     private static IResult Invalid(HttpContext c, string protocol = "openai.chat") =>
         Refuse(c, protocol, 401, "invalid_credential", "Missing, unknown, expired or revoked key.", "invalid_request_error");
@@ -341,7 +360,7 @@ internal static class DataPlane
         };
         if (!reachable)
         {
-            await Fail(Refuse(context, protocol, 502, null, $"No model service is configured for '{callerModel}'.", "api_error"));
+            await Fail(Upstream(context, protocol, "upstream_unavailable", $"No model service is configured for '{callerModel}'."));
             return;
         }
         // Members that change where the request is processed, what the service keeps, what it costs, how it is routed
@@ -431,6 +450,19 @@ internal static class DataPlane
                         using var second = Build(null);
                         response = await client.SendAsync(second, HttpCompletionOption.ResponseHeadersRead, context.RequestAborted);
                     }
+                    if (!response.IsSuccessStatusCode)
+                    {
+                        // Its refusals mean what any upstream's do (spec §9.11): the mirrored key holds none of the
+                        // registration's limits, so a 429 is throttling and a 401/403 the platform's own key.
+                        var outcome = await Native.UpstreamExchange.ErrorAsync(response, mirror.UpstreamKey(holder.Credential.Id), context.RequestAborted);
+                        if (Native.UpstreamExchange.Map(context, protocol, outcome, log, upstream, reg.Key) is { } mapped)
+                        {
+                            response.Dispose();
+                            await Fail(mapped);
+                            return;
+                        }
+                        errorBody = outcome.ErrorBody ?? [];
+                    }
                 }
                 else
                 {
@@ -448,7 +480,7 @@ internal static class DataPlane
             catch (Exception e) when (e is HttpRequestException or InvalidOperationException or JsonException)
             {
                 log.LogWarning("Upstream {Upstream} unreachable for {Registration}: {Message}", upstream.Id, reg.Key, e.Message);
-                await Fail(Refuse(context, protocol, 502, null, "The model service is not reachable.", "api_error"));
+                await Fail(Upstream(context, protocol, "upstream_unavailable", "The model service is not reachable."));
                 return;
             }
         }
@@ -501,7 +533,7 @@ internal static class DataPlane
                                 // provider did not know to remove): the answer is not the grant's, so it is not relayed.
                                 log.LogWarning("Upstream {Upstream} answered from model {Served} for {Registration}, which was granted {Model}; refused", upstream.Id, other, reg.Key, model.Id);
                                 context.Response.Headers.Clear();
-                                await Refuse(context, protocol, 502, null, "The model service answered from a model other than the one granted.", "api_error").ExecuteAsync(context);
+                                await Upstream(context, protocol, "model_unavailable", "The model service answered from a model other than the one granted.").ExecuteAsync(context);
                                 return;
                             }
                             usage = TokenCount.From(json["usage"] as JsonObject);

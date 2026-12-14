@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace AIPlatform.Emulator.Native;
 
@@ -33,7 +34,7 @@ internal static class UpstreamExchange
         var (key, why) = await native.ResolveAsync(upstream, credential, ct);
         if (why is not null)
         {
-            await DataPlane.Refuse(context, protocol, 502, null, why, "api_error").ExecuteAsync(context);
+            await DataPlane.Upstream(context, protocol, "upstream_unavailable", why).ExecuteAsync(context);
             return null;
         }
         var client = context.RequestServices.GetRequiredService<IHttpClientFactory>().CreateClient(UpstreamMirror.ClientName);
@@ -77,14 +78,16 @@ internal static class UpstreamExchange
                 // A 401/403 body never reaches the caller (Map answers 502), so it is not kept.
                 var relayed = response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden ? null
                     : ScrubFor(provider, upstream, Scrub(body, key, upstreamModel, callerModel));
-                return new Outcome(response, relayed, refusal, key);
+                // What the answer means when the provider did not say (spec §9.7, §9.11), for Map only: a pool's
+                // repair above saw the provider's own reading.
+                return new Outcome(response, relayed, refusal ?? ByMeaning((int)response.StatusCode, body), key);
             }
 
             response.Dispose();
             (key, why) = await native.ResolveAsync(upstream, credential, ct);
             if (why is not null)
             {
-                await DataPlane.Refuse(context, protocol, 502, null, why, "api_error").ExecuteAsync(context);
+                await DataPlane.Upstream(context, protocol, "upstream_unavailable", why).ExecuteAsync(context);
                 return null;
             }
         }
@@ -106,7 +109,7 @@ internal static class UpstreamExchange
         try { return await provider.RequestHeadersAsync(upstream, credential, context.Request.Headers, ct) ?? []; }
         catch (NativeKeyUnavailableException e)
         {
-            await DataPlane.Refuse(context, protocol, 502, null, e.Message, "api_error").ExecuteAsync(context);
+            await DataPlane.Upstream(context, protocol, "upstream_unavailable", e.Message).ExecuteAsync(context);
             return null;
         }
         catch (NativeRequestRefusedException e)
@@ -130,49 +133,89 @@ internal static class UpstreamExchange
     public static bool Leaks(INativeKeyProvider provider, UpstreamConfig upstream, IEnumerable<string> values, string? key) =>
         CarriesKey(values, key) || values.Any(v => provider.ScrubText(upstream, v) != v);
 
-    /// <summary>The platform's own answer for an upstream error it understands, or null to relay the (scrubbed) one.</summary>
+    /// <summary>The platform's own answer for an upstream error it understands, or null to relay the (scrubbed) one.
+    /// Keyed on what the answer means, not on its status (spec §9.11), each with its protocol code (§9.8: null is not
+    /// a code): a model the upstream does not serve is <c>502 model_unavailable</c>; a mirror's limit is
+    /// <c>429 token_limit_exceeded</c> with <c>{prefix}limit</c>; the operator's credit or budget is
+    /// <c>503 upstream_budget_exhausted</c>; throttling is <c>429 upstream_rate_limited</c>; a refused platform
+    /// credential or attribution is <c>502 upstream_unavailable</c>.</summary>
     public static IResult? Map(HttpContext context, string protocol, Outcome outcome, ILogger log, UpstreamConfig upstream, string registration)
     {
         var status = outcome.Response.StatusCode;
-        if (outcome.Refusal?.Kind == UpstreamRefusalKind.ModelNotServed)
+        var refusal = outcome.Refusal;
+        switch (refusal?.Kind)
         {
-            // Granted by the platform, but the upstream does not serve that id (a retired or misdeclared deployment).
-            log.LogWarning("Upstream {Upstream} does not serve the model it was asked for ({Registration}): check the platform's catalogue", upstream.Id, registration);
-            return DataPlane.Refuse(context, protocol, 502, null, "The model service does not serve this model right now.", "api_error");
-        }
-        if (outcome.Refusal?.Kind == UpstreamRefusalKind.AttributionRejected)
-        {
-            // The caller sent nothing wrong: the id is the platform's. Its body names the id, so it is not relayed.
-            log.LogWarning("Upstream {Upstream} refused the platform's attribution for {Registration} after a repair", upstream.Id, registration);
-            return DataPlane.Refuse(context, protocol, 502, null, "The model service refused the platform's attribution for this registration.", "api_error");
-        }
-        if (status is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
-        {
-            // The platform accepted this caller, so the upstream refusing the key is the platform's problem, and the
-            // upstream's body may name the key. Never invalid_credential: the caller's key was good (spec §9.8).
-            log.LogWarning("Upstream {Upstream} refused the platform's key for {Registration}: {Status}", upstream.Id, registration, (int)status);
-            return DataPlane.Refuse(context, protocol, 502, null, "The model service refused the platform's credentials.", "api_error");
-        }
-        switch (outcome.Refusal?.Kind)
-        {
-            case UpstreamRefusalKind.CostCap when outcome.Refusal.AccountWide:
+            case UpstreamRefusalKind.ModelNotServed:
+                // Granted by the platform, but the upstream does not serve that id (a retired or misdeclared deployment).
+                log.LogWarning("Upstream {Upstream} does not serve the model it was asked for ({Registration}): check the platform's catalogue", upstream.Id, registration);
+                return DataPlane.Upstream(context, protocol, "model_unavailable", "The model service does not serve this model right now.");
+            case UpstreamRefusalKind.AttributionRejected:
+                // The caller sent nothing wrong: the id is the platform's. Its body names the id, so it is not relayed.
+                log.LogWarning("Upstream {Upstream} refused the platform's attribution for {Registration} after a repair", upstream.Id, registration);
+                return DataPlane.Upstream(context, protocol, "upstream_unavailable", "The model service refused the platform's attribution for this registration.");
+            case UpstreamRefusalKind.LimitReached:
+                // A mirror of one of the registration's own limits refused (spec §9.7): that limit is reached, by the
+                // upstream's count, whatever status the upstream used.
+                var limit = refusal.Limit ?? "tokensPerMonth";
+                return DataPlane.Refuse(context, protocol, 429, "token_limit_exceeded", $"Token limit reached: {limit}.", "rate_limit_error", null,
+                    refusal.RetryAfterSeconds ?? RetryAfter(outcome.Response) ?? (limit == "tokensPerMonth" ? SecondsToMonthEnd(DateTimeOffset.UtcNow) : 60), limit);
+            case UpstreamRefusalKind.CostCap when refusal.AccountWide:
                 // The upstream account's credit or an operator's budget: no registration reached a limit of its own, so
                 // not token_limit_exceeded and no {prefix}limit (spec §9.7 limits are per registration). The operator's
                 // fault to fix; Retry-After says when the platform tries again.
                 log.LogWarning("Upstream {Upstream} has no credit or budget left ({Registration}): top it up or raise the budget", upstream.Id, registration);
-                return DataPlane.Refuse(context, protocol, 503, "upstream_budget_exhausted", "The model service is out of credit. Retry later.", "server_error", null,
-                    outcome.Refusal.RetryAfterSeconds ?? RetryAfter(outcome.Response) ?? 300);
+                return DataPlane.Upstream(context, protocol, "upstream_budget_exhausted", "The model service is out of credit or budget. Retry later.",
+                    refusal.RetryAfterSeconds ?? RetryAfter(outcome.Response) ?? 300);
             case UpstreamRefusalKind.CostCap:
-                // The upstream's spending cap is a monthly budget: the protocol's monthly limit (spec §9.7).
+                // A spending cap held for this registration alone mirrors its monthly limit (spec §9.7).
                 return DataPlane.Refuse(context, protocol, 429, "token_limit_exceeded",
                     "Token limit reached: the monthly budget for this model service is used up.", "rate_limit_error", null,
-                    outcome.Refusal.RetryAfterSeconds ?? SecondsToMonthEnd(DateTimeOffset.UtcNow), "tokensPerMonth");
+                    refusal.RetryAfterSeconds ?? SecondsToMonthEnd(DateTimeOffset.UtcNow), refusal.Limit ?? "tokensPerMonth");
             case UpstreamRefusalKind.RateLimit:
-                return DataPlane.Refuse(context, protocol, 429, null, "The model service's request rate limit was reached. Retry later.", "rate_limit_error", null,
-                    outcome.Refusal.RetryAfterSeconds ?? RetryAfter(outcome.Response) ?? 1);
-            default:
-                return null;
+                // The upstream throttles the platform, not the registration: never token_limit_exceeded (spec §9.7).
+                return DataPlane.Upstream(context, protocol, "upstream_rate_limited", "The model service is throttling this platform. Retry later.",
+                    refusal.RetryAfterSeconds ?? RetryAfter(outcome.Response) ?? 1);
         }
+        if (status is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+        {
+            // The platform accepted this caller, so the upstream refusing the key is the platform's problem, and the
+            // upstream's body may name the key. Never invalid_credential: the caller's key was good (spec §9.11).
+            log.LogWarning("Upstream {Upstream} refused the platform's key for {Registration}: {Status}", upstream.Id, registration, (int)status);
+            return DataPlane.Upstream(context, protocol, "upstream_unavailable", "The model service refused the platform's credentials.");
+        }
+        return null;
+    }
+
+    private static readonly Regex Url = new(@"https?://\S+", RegexOptions.Compiled);
+    private static readonly Regex NamesBudget = new(
+        @"quota|spend(ing)?[ _-]?limit|budget|credit|billing|usage[ _-]?limit|payment[ _-]?required",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// What an upstream error means when its provider did not classify it (spec §9.7, §9.11), for any upstream: a
+    /// <c>402</c>, or a <c>429</c>, <c>403</c> or <c>422</c> whose body names a quota, a spend limit, a budget, credit
+    /// or billing (e.g. <c>insufficient_quota</c>, <c>credit_balance_exhausted</c>), is the operator's account out of
+    /// budget; any other <c>429</c> is throttling. A link in the message is not read, so a throttling answer that
+    /// points at a "quotaincrease" page stays throttling. Null: not a refusal this table covers.
+    /// </summary>
+    public static UpstreamRefusal? ByMeaning(int status, ReadOnlySpan<byte> body)
+    {
+        if (status == 402) return new UpstreamRefusal(UpstreamRefusalKind.CostCap, AccountWide: true);
+        if (status is not (429 or 403 or 422)) return null;
+        var text = Url.Replace(Encoding.UTF8.GetString(body), "");
+        if (NamesBudget.IsMatch(text)) return new UpstreamRefusal(UpstreamRefusalKind.CostCap, AccountWide: true);
+        return status == 429 ? new UpstreamRefusal(UpstreamRefusalKind.RateLimit) : null;
+    }
+
+    /// <summary>An error answer of an upstream that is not an <c>openai-compatible</c> one (a Foundry mirror), read
+    /// (capped) and classified as <see cref="SendAsync"/> does, so <see cref="Map"/> can answer it.</summary>
+    public static async Task<Outcome> ErrorAsync(HttpResponseMessage response, string? key, CancellationToken ct)
+    {
+        var body = await ReadCappedAsync(response, ct);
+        var refusal = ByMeaning((int)response.StatusCode, body)
+            ?? (response.StatusCode == HttpStatusCode.Unauthorized ? new UpstreamRefusal(UpstreamRefusalKind.KeyRejected) : null);
+        var relayed = response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden ? null : Redact(body, key);
+        return new Outcome(response, relayed, refusal, key);
     }
 
     /// <summary>Seconds until the next UTC month starts, when a monthly cap resets.</summary>

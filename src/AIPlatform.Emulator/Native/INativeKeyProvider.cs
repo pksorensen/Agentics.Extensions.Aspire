@@ -152,23 +152,33 @@ public interface INativeKeyProvider
 /// <param name="AccountWide">For <see cref="UpstreamRefusalKind.CostCap"/>: the cap is the upstream account's credit or
 /// a budget the operator set, not a monthly cap per registration. The platform then answers <c>503</c> with
 /// <c>Retry-After</c> and names no protocol limit (spec §9.7 limits are per registration).</param>
-public sealed record UpstreamRefusal(UpstreamRefusalKind Kind, int? RetryAfterSeconds = null, bool AccountWide = false);
+/// <param name="Limit">For <see cref="UpstreamRefusalKind.LimitReached"/> (and a per-registration
+/// <see cref="UpstreamRefusalKind.CostCap"/>): the registration's limit the upstream mirrors, as <c>{prefix}limit</c>
+/// names it (<c>tokensPerMinute</c>, <c>tokensPerMonth</c>, <c>requestsPerMinute</c>). Default <c>tokensPerMonth</c>.</param>
+public sealed record UpstreamRefusal(UpstreamRefusalKind Kind, int? RetryAfterSeconds = null, bool AccountWide = false, string? Limit = null);
 
 public enum UpstreamRefusalKind
 {
     /// <summary>The key is unknown or revoked at the upstream.</summary>
     KeyRejected,
-    /// <summary>The key's spending cap is used up: the platform answers <c>429 token_limit_exceeded</c>
-    /// (<c>tokensPerMonth</c>, spec §9.7), with <c>Retry-After</c> until the cap resets.</summary>
+    /// <summary>A spending cap is used up. A cap held for one registration alone mirrors its monthly limit: the
+    /// platform answers <c>429 token_limit_exceeded</c> (<c>tokensPerMonth</c>, spec §9.7), with <c>Retry-After</c>
+    /// until the cap resets. The operator's (<see cref="UpstreamRefusal.AccountWide"/>): <c>503 upstream_budget_exhausted</c>.</summary>
     CostCap,
-    /// <summary>The upstream's own request rate limit: relayed as a native 429.</summary>
+    /// <summary>The upstream throttles the platform: <c>429 upstream_rate_limited</c> with the upstream's
+    /// <c>Retry-After</c> (spec §9.7), never <c>token_limit_exceeded</c>.</summary>
     RateLimit,
     /// <summary>The upstream does not serve the requested model under this key (an unknown or retired model id).
-    /// The key is fine: no key repair, no retry; the platform answers 502.</summary>
+    /// The key is fine: no key repair, no retry; the platform answers <c>502 model_unavailable</c>.</summary>
     ModelNotServed,
     /// <summary>The upstream refused an attribution header the provider added (<see cref="INativeKeyProvider.RequestHeadersAsync"/>),
-    /// e.g. an id it does not know. Not the caller's fault: the provider repairs it once, else the platform answers 502.</summary>
+    /// e.g. an id it does not know. Not the caller's fault: the provider repairs it once, else the platform answers
+    /// <c>502 upstream_unavailable</c>.</summary>
     AttributionRejected,
+    /// <summary>A mirror of one of the registration's own limits refused (an upstream credential configured with
+    /// that limit, e.g. a per-registration token rate or quota): <c>429 token_limit_exceeded</c> with
+    /// <c>{prefix}limit</c> = <see cref="UpstreamRefusal.Limit"/>, whatever status the upstream used (spec §9.7).</summary>
+    LimitReached,
 }
 
 /// <summary>A provider could not make a native key and knows why: the platform then refuses on the data plane with

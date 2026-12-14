@@ -490,7 +490,10 @@ public sealed class ThinPlatformTests : IAsyncLifetime
         // The platform has not read any usage yet, so its own window is empty and the gateway's limit answers.
         var limited = await ChatAsync(c, key, "gw-chat");
         Assert.Equal((HttpStatusCode)429, limited.Status);
-        Assert.Equal("429", limited.Body!["error"]!["code"]!.GetValue<string>());   // not token_limit_exceeded (spec §9.7)
+        // The gateway's key holds this registration's tokensPerMinute: a mirror, so its refusal is the registration's
+        // limit reached by the gateway's count (spec Draft 3 §9.7), whatever words the gateway used.
+        Assert.Equal("token_limit_exceeded", limited.Body!["error"]!["code"]!.GetValue<string>());
+        Assert.Equal("tokensPerMinute", limited.Response.Headers.GetValues("ai-platform-limit").Single());
         Assert.True(limited.Response.Headers.Contains("Retry-After"));
     }
 

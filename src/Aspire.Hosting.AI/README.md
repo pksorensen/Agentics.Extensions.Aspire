@@ -320,6 +320,24 @@ restarting it signs everybody out (`pks ai logout --url <platform>` and `pks ai 
 `pks ai` pins a platform's issuer, so switching an existing platform from `WithUser` to
 `WithSignIn` also needs a logout first.
 
+## When the upstream refuses
+
+Whatever the model source, an upstream's refusal is answered by what it means (spec Draft 3 §9.7, §9.11), in
+the surface's own error shape and always with the protocol code (on `/anthropic` the code begins
+`error.message`):
+
+| The upstream answers | The caller gets |
+| --- | --- |
+| a limit held for this registration alone is reached (a per-registration key's spend cap or token limit) | `429 token_limit_exceeded` with `ai-platform-limit` |
+| the operator's account has no credit or budget left (`402`; a `429`, `403` or `422` naming a quota, spend limit, budget or credit) | `503 upstream_budget_exhausted` with `Retry-After`, no `ai-platform-limit` |
+| any other `429` | `429 upstream_rate_limited` with the upstream's `Retry-After` |
+| `401` or `403` about the platform's own key, or a refused attribution | `502 upstream_unavailable`, the body not relayed |
+| a model it does not serve, or an answer from another model | `502 model_unavailable`; on a stream that already started, the surface's error event |
+| nothing (unreachable) | `502 upstream_unavailable` |
+| a `5xx`, or a `4xx` about the request body | relayed, scrubbed of keys and upstream ids |
+
+A key whose `readyAt` is still ahead is `503 credential_not_ready` with `Retry-After`.
+
 ## What `WithAIPlatform` does
 
 It adds a child resource `{app}-ai` (`AIRegistration`) and makes the app wait for it. The

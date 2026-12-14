@@ -18,10 +18,11 @@ namespace AIPlatform.Emulator.Native;
 /// the upstream's name (§9.4 SHOULD); usage is not read from the answer (§14.1), so it must come from the
 /// upstream (<see cref="INativeKeyProvider.UsageAsync"/>) or stays a request count; the platform's token limits
 /// (§9.7) therefore lag or do not bite; and <c>stream_options.include_usage</c> is not added to a streamed chat
-/// request. Upstream refusals are handled as in <c>full</c> (<see cref="UpstreamExchange"/>): a refusal the
-/// upstream's provider classifies (a cost cap, a rate limit, a model it does not serve) is answered in the
-/// protocol's terms, e.g. <c>429 token_limit_exceeded</c> for a used-up cost cap; a 401/403 is a 502; any other
-/// error is relayed with the key and the upstream's model id scrubbed out.</para>
+/// request. Upstream refusals are handled as in <c>full</c> (<see cref="UpstreamExchange"/>): a refusal is answered
+/// by its meaning in the protocol's terms (spec §9.7, §9.11), e.g. <c>429 token_limit_exceeded</c> for a mirror's
+/// used-up cap, <c>503 upstream_budget_exhausted</c> for the operator's, <c>429 upstream_rate_limited</c> for
+/// throttling, <c>502 model_unavailable</c> or <c>502 upstream_unavailable</c> (a 401/403); any other error is
+/// relayed with the key and the upstream's model id scrubbed out.</para>
 /// </summary>
 internal static class Passthrough
 {
@@ -34,7 +35,6 @@ internal static class Passthrough
         var log = services.GetRequiredService<ILoggerFactory>().CreateLogger("AIPlatform.Emulator.Passthrough");
         var reg = holder.Registration;
         var ct = context.RequestAborted;
-        Task Fail(int status, string message, string type) => DataPlane.Refuse(context, protocol, status, null, message, type).ExecuteAsync(context);
 
         // Two `model` members were refused before the plane was chosen (DataPlane.Inference).
 
@@ -85,7 +85,7 @@ internal static class Passthrough
         catch (Exception e) when (e is HttpRequestException or InvalidOperationException or JsonException)
         {
             log.LogWarning("Upstream {Upstream} unreachable for {Registration}: {Message}", upstream.Id, reg.Key, e.Message);
-            await Fail(502, "The model service is not reachable.", "api_error");
+            await DataPlane.Upstream(context, protocol, "upstream_unavailable", "The model service is not reachable.").ExecuteAsync(context);
             return;
         }
 

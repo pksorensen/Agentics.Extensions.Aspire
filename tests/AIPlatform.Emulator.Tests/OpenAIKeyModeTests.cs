@@ -320,7 +320,7 @@ public sealed class OpenAIKeyModeTests : IAsyncLifetime
         // per registration), so 503 with Retry-After and no protocol limit named.
         var spent = await Post(c, key, "/openai/v1/chat/completions", Chat());
         Assert.Equal(HttpStatusCode.ServiceUnavailable, spent.Status);
-        Assert.Equal("upstream_budget_exhausted", (string?)spent.Body!["error"]!["code"]);   // §9.8 [D9.7-6]
+        Assert.Equal("upstream_budget_exhausted", (string?)spent.Body!["error"]!["code"]);
         Assert.False(spent.Response.Headers.Contains("ai-platform-limit"));
         Assert.NotNull(spent.Response.Headers.RetryAfter);
         AssertNoKeyLeaked();
@@ -337,6 +337,7 @@ public sealed class OpenAIKeyModeTests : IAsyncLifetime
         var refused = await Post(c, key, "/openai/v1/chat/completions", Chat());
         Assert.Equal(HttpStatusCode.ServiceUnavailable, refused.Status);   // the organisation's credit: no registration's limit
         Assert.Equal("upstream_budget_exhausted", (string?)refused.Body!["error"]!["code"]);
+        Assert.NotNull(refused.Response.Headers.RetryAfter);
         Assert.False(refused.Response.Headers.Contains("ai-platform-limit"));
         // Not the keys' own limit (enforcement is not "enforcing"), so none is parked until the month ends.
         var pool = factory.Services.GetRequiredService<PlatformStore>().Doc.NativePools!["openai"];

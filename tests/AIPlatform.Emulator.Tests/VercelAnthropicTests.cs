@@ -180,24 +180,27 @@ public sealed class VercelAnthropicTests : IAsyncLifetime
     [Theory]
     [InlineData("full")]
     [InlineData("passthrough")]
-    public async Task The_gateways_own_402_and_429_reach_the_caller_as_they_are(string mode)
+    public async Task The_gateways_own_402_and_429_are_answered_by_their_meaning(string mode)
     {
-        // Measurement. 402: the PLATFORM's account at the gateway is out of budget, and the caller is told to pay.
-        // 429: the gateway's own limit, in its own words, without the protocol code or {prefix}limit (§9.7).
+        // Measured: 402 means the PLATFORM's account at the gateway is out of budget; 429 is the gateway's own
+        // limit. Spec Draft 3 §9.7/§9.11: neither is relayed as it came. The budget is the operator's, so 503
+        // upstream_budget_exhausted; the throttling is 429 upstream_rate_limited with the gateway's Retry-After.
+        // Neither names a registration's limit.
         var c = Platform(Seed(mode));
         var (_, key) = await RegisterAsync(c);
 
         var broke = await Call(c, key, Chat, Body("gw-claude", "[[fake:402]]"));
-        Assert.Equal(HttpStatusCode.PaymentRequired, broke.Status);
-        Assert.Equal("quota_for_entity_exceeded", broke.Json!["error"]!["code"]!.GetValue<string>());
-        Assert.Contains("budget for this team", broke.Json["error"]!["message"]!.GetValue<string>());
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, broke.Status);
+        Assert.Equal("upstream_budget_exhausted", broke.Json!["error"]!["code"]!.GetValue<string>());
+        Assert.DoesNotContain("budget for this team", broke.Json["error"]!["message"]!.GetValue<string>());
+        Assert.NotNull(Header(broke.Response, "Retry-After"));
+        Assert.Null(Header(broke.Response, "ai-platform-limit"));
 
         var limited = await Call(c, key, Chat, Body("gw-claude", "[[fake:429]]"));
         Assert.Equal((HttpStatusCode)429, limited.Status);
-        Assert.Equal("rate_limit_exceeded", limited.Json!["error"]!["code"]!.GetValue<string>());
+        Assert.Equal("upstream_rate_limited", limited.Json!["error"]!["code"]!.GetValue<string>());
         Assert.Equal("9", Header(limited.Response, "Retry-After"));
         Assert.Null(Header(limited.Response, "ai-platform-limit"));
-        Assert.Equal("EU", Header(limited.Response, "ai-platform-geography"));   // a relayed error is stamped like an answer (§9.6 asks it of successes only)
     }
 
     [Theory]
@@ -213,9 +216,10 @@ public sealed class VercelAnthropicTests : IAsyncLifetime
         Assert.Equal("/v1/messages", seen.Path);
         Assert.Equal(("Bearer " + VercelKey, VercelKey), (seen.Headers["authorization"], seen.Headers["x-api-key"]));
         Assert.Equal(("2023-06-01", "test-beta-2026-01-01"), (seen.Headers["anthropic-version"], seen.Headers["anthropic-beta"]));   // §9.1
-        // The gateway's Messages errors are in the Messages shape, so §9.8's native shape survives either way.
+        // The platform's answer to the gateway's throttling is in the Messages shape (§9.8), with the protocol code first.
         var limited = await Call(c, key, Messages, Body("gw-claude", "[[fake:429]]"));
-        Assert.Equal(("error", "rate_limit_exceeded"), (limited.Json!["type"]!.GetValue<string>(), limited.Json["error"]!["type"]!.GetValue<string>()));
+        Assert.Equal(("error", "rate_limit_error"), (limited.Json!["type"]!.GetValue<string>(), limited.Json["error"]!["type"]!.GetValue<string>()));
+        Assert.StartsWith("upstream_rate_limited:", limited.Json["error"]!["message"]!.GetValue<string>());
     }
 
     // ---- the Anthropic API ----
@@ -307,13 +311,14 @@ public sealed class VercelAnthropicTests : IAsyncLifetime
 
         // The tier's monthly cap (429 without Retry-After), a spend limit the organisation set itself (a 400 at this
         // provider) and an organisation out of credit (402) are the organisation's, not a registration's limit
-        // (§9.7 limits are per registration): 503 api_error, no protocol limit named, with a Retry-After that runs
+        // (§9.7 limits are per registration): 503 upstream_budget_exhausted, no protocol limit named, with a Retry-After that runs
         // to the access date the provider names.
         foreach (var trigger in new[] { "spend-cap", "spend-limit" })
         {
             var capped = await Call(c, key, Messages, Body("claude", $"[[fake:{trigger}]]"));
             Assert.Equal(HttpStatusCode.ServiceUnavailable, capped.Status);
-            Assert.DoesNotContain("token_limit_exceeded", capped.Json!["error"]!["message"]!.GetValue<string>());
+            Assert.StartsWith("upstream_budget_exhausted:", capped.Json!["error"]!["message"]!.GetValue<string>());
+            Assert.Equal("overloaded_error", capped.Json["error"]!["type"]!.GetValue<string>());
             Assert.Null(Header(capped.Response, "ai-platform-limit"));
             var wait = int.Parse(Header(capped.Response, "Retry-After")!);
             Assert.InRange(wait, 1, (int)(new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero) - DateTimeOffset.UtcNow).TotalSeconds + 1);

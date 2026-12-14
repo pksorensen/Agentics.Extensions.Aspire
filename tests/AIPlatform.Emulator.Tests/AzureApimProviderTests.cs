@@ -311,6 +311,24 @@ public sealed class AzureApimProviderTests : IAsyncLifetime
     }
 
     [Fact]
+    public void The_gateways_own_token_limit_refusals_are_the_registrations_limits_and_the_backends_are_not()
+    {
+        // The product's llm-token-limit mirrors the registration's limits (spec Draft 3 §9.7): a rate over its
+        // limit is a 429, a quota a 403 (Microsoft Learn). The backend's answers, relayed by the gateway, carry an
+        // `error` object and are left to the platform's reading by meaning.
+        var (factory, _) = Platform(Seed());
+        var provider = factory.Services.GetServices<INativeKeyProvider>().Single(p => p.Kind == "azure-apim");
+        var apim = factory.Services.GetRequiredService<EmulatorConfig>().FindUpstream("apim")!;
+        var rate = provider.Classify(apim, 429, """{ "statusCode": 429, "message": "Token limit is exceeded. Try again in 12 seconds." }""");
+        Assert.Equal((UpstreamRefusalKind.LimitReached, "tokensPerMinute"), (rate!.Kind, rate.Limit));
+        var quota = provider.Classify(apim, 403, """{ "statusCode": 403, "message": "Token quota is exceeded. Try again in 3:00:00:00." }""");
+        Assert.Equal((UpstreamRefusalKind.LimitReached, "tokensPerMonth"), (quota!.Kind, quota.Limit));
+        Assert.Null(provider.Classify(apim, 429, """{ "error": { "code": "429", "message": "Requests have exceeded the token rate limit of your pricing tier." } }"""));
+        Assert.Null(provider.Classify(apim, 403, """{ "statusCode": 403, "message": "Forbidden" }"""));
+        Assert.Null(provider.Classify(apim, 401, """{ "statusCode": 401, "message": "Access denied due to invalid subscription key." }"""));
+    }
+
+    [Fact]
     public void Without_a_log_workspace_the_provider_does_not_claim_usage()
     {
         var (factory, _) = Platform(Seed());
