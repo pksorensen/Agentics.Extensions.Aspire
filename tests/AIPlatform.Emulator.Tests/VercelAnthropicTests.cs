@@ -122,7 +122,7 @@ public sealed class VercelAnthropicTests : IAsyncLifetime
         {
             request.Headers.TryAddWithoutValidation("x-api-key", key);
             request.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
-            request.Headers.TryAddWithoutValidation("anthropic-beta", "test-beta-2026-01-01");
+            request.Headers.TryAddWithoutValidation("anthropic-beta", "fine-grained-tool-streaming-2025-05-14");
         }
         else request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
         var response = await c.SendAsync(request, Ct);
@@ -215,7 +215,7 @@ public sealed class VercelAnthropicTests : IAsyncLifetime
         var seen = _vercel.Last!;
         Assert.Equal("/v1/messages", seen.Path);
         Assert.Equal(("Bearer " + VercelKey, VercelKey), (seen.Headers["authorization"], seen.Headers["x-api-key"]));
-        Assert.Equal(("2023-06-01", "test-beta-2026-01-01"), (seen.Headers["anthropic-version"], seen.Headers["anthropic-beta"]));   // §9.1
+        Assert.Equal(("2023-06-01", "fine-grained-tool-streaming-2025-05-14"), (seen.Headers["anthropic-version"], seen.Headers["anthropic-beta"]));   // §9.1
         // The platform's answer to the gateway's throttling is in the Messages shape (§9.8), with the protocol code first.
         var limited = await Call(c, key, Messages, Body("gw-claude", "[[fake:429]]"));
         Assert.Equal(("error", "rate_limit_error"), (limited.Json!["type"]!.GetValue<string>(), limited.Json["error"]!["type"]!.GetValue<string>()));
@@ -239,7 +239,7 @@ public sealed class VercelAnthropicTests : IAsyncLifetime
         Assert.Equal(AnthropicKey, seen.Headers["x-api-key"]);
         Assert.False(seen.Headers.ContainsKey("authorization"));                                 // the provider's KeyHeader
         Assert.DoesNotContain(seen.Headers.Values, v => v.Contains(key));                        // §9.2
-        Assert.Equal(("2023-06-01", "test-beta-2026-01-01"), (seen.Headers["anthropic-version"], seen.Headers["anthropic-beta"]));   // §9.1
+        Assert.Equal(("2023-06-01", "fine-grained-tool-streaming-2025-05-14"), (seen.Headers["anthropic-version"], seen.Headers["anthropic-beta"]));   // §9.1
         Assert.DoesNotContain(seen.Headers.Keys, h => h.StartsWith("ai-platform-"));
 
         Assert.Null(Header(message.Response, "anthropic-organization-id"));                      // §9.8

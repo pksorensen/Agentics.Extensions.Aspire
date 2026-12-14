@@ -138,9 +138,10 @@ public sealed class AnthropicOptions
     [AspireExportIgnore(Reason = "Set with passthrough().")]
     public AIDataPlane DataPlane { get; set; } = AIDataPlane.Full;
 
-    /// <summary>Only these <c>anthropic-beta</c> values are offered; empty: all a caller sends. A request naming any
-    /// other value is refused whole (400 <c>invalid_request_error</c>, nothing sent to Anthropic): the header itself
-    /// is never edited, because spec §9.1 says it travels unchanged.</summary>
+    /// <summary>Only these <c>anthropic-beta</c> values are offered for this upstream's models, in place of the
+    /// platform's list (<c>WithAnthropicBetas</c>, or its default); empty: the platform's list. A request naming any
+    /// other value is refused whole (400 <c>field_not_allowed</c>, nothing sent to Anthropic): the header itself is
+    /// never edited, because spec §9.1 says an allowed list travels unchanged.</summary>
     [AspireExportIgnore(Reason = "Set with allowBeta(...).")]
     public List<string> AllowedBetas { get; } = [];
 

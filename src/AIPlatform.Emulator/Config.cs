@@ -25,6 +25,10 @@ public sealed class EmulatorConfig
     public Dictionary<string, TierConfig> Tiers { get; set; } = [];
     public List<UpstreamConfig> Upstreams { get; set; } = [];
     public List<ModelConfig> Models { get; set; } = [];
+
+    /// <summary>The <c>anthropic-beta</c> values the platform allows (spec §9.1); null: the default list of
+    /// <c>AIPlatform.Emulator.AnthropicBetas.Default</c>, empty: none.</summary>
+    public List<string>? AnthropicBetas { get; set; }
     public Dictionary<string, string> TierDefaults { get; set; } = [];
     public ProjectPolicyConfig ProjectPolicy { get; set; } = new();
     public List<SeedProjectConfig> SeedProjects { get; set; } = [];
@@ -140,6 +144,7 @@ public sealed class EmulatorConfig
         if (MirrorIntervalSeconds <= 0) MirrorIntervalSeconds = 10;
         if (string.IsNullOrWhiteSpace(KeyPrefix)) KeyPrefix = "aip_";
         DataBoundaryMax ??= ["EU", "global"];
+        if (AnthropicBetas is not null) AnthropicBetas = global::AIPlatform.Emulator.AnthropicBetas.Normalise(AnthropicBetas);
         Git.Normalise(configuration, Platform.Name);
         NormaliseToolCatalog(configuration);
     }

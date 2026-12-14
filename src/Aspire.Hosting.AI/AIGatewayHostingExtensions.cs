@@ -219,6 +219,22 @@ public static class AIGatewayHostingExtensions
         return gateway;
     }
 
+    /// <summary>The platform's <c>anthropic-beta</c> allow-list (spec §9.1), replacing the default one (see
+    /// <see cref="AIGatewayEmulatorOptions.AnthropicBetas"/>); no values: none allowed. Each value is one beta name,
+    /// without ',' or spaces. Call after <see cref="RunAsEmulator"/>.</summary>
+    [AspireExport]
+    public static IResourceBuilder<AIGatewayResource> WithAnthropicBetas(this IResourceBuilder<AIGatewayResource> gateway, params string[] betas)
+    {
+        ArgumentNullException.ThrowIfNull(gateway);
+        ArgumentNullException.ThrowIfNull(betas);
+        foreach (var beta in betas)
+            if (string.IsNullOrWhiteSpace(beta) || beta.Contains(',') || beta.Any(char.IsWhiteSpace))
+                throw new ArgumentException($"Beta '{beta}' must be one value, without ',' or spaces.", nameof(betas));
+        var options = gateway.Resource.Options ?? throw new InvalidOperationException($"Call RunAsEmulator on '{gateway.Resource.Name}' before WithAnthropicBetas.");
+        options.AnthropicBetas = [.. betas.Distinct(StringComparer.Ordinal)];
+        return gateway;
+    }
+
     /// <summary>
     /// The model source: a scripted fake LLM inside the platform. No network, no key, and every protocol spoken
     /// natively (models default to <c>openai.chat</c>, <c>openai.responses</c> and <c>anthropic.messages</c>).
@@ -660,6 +676,7 @@ public static class AIGatewayHostingExtensions
                 m.Geography, m.Attestation, m.Upstream, m.UpstreamModel)).ToList(),
             TierDefaults = new Dictionary<string, string>(neutral.TierDefaults),
             ProjectPolicy = new AIPlatformProjectPolicy { DataBoundary = options.DataBoundary.Length == 0 ? ["EU"] : options.DataBoundary },
+            AnthropicBetas = options.AnthropicBetas,
             SeedProjects = gateway.SeedProjects.ToList(),
             // A platform in a container reaches the tenant by its container address; the issuer stays public.
             SignIn = gateway.SignIn is { } bound && container

@@ -761,7 +761,7 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
             tweak: r => r.Headers.TryAddWithoutValidation("anthropic-beta", "allowed-one-2026-01-01,not-allowed"));
         Assert.Equal(HttpStatusCode.BadRequest, refused.Status);
         Assert.Equal("invalid_request_error", refused.Body!["error"]!["type"]!.GetValue<string>());
-        Assert.Contains("not-allowed", refused.Body!["error"]!["message"]!.GetValue<string>());
+        Assert.StartsWith("field_not_allowed: anthropic-beta: 'not-allowed'", refused.Body!["error"]!["message"]!.GetValue<string>());
         Assert.Equal(before, (Inferences, _org.ProfileCreates));
 
         // All on the list: the header travels byte for byte, spacing included.
@@ -778,13 +778,21 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Without_an_allow_list_every_beta_travels_unchanged()
+    public async Task Without_an_upstream_list_the_platforms_default_list_applies()
     {
         var (_, c) = Platform(Seed(), adminKey: false);
         var (_, key) = await RegisterAllAsync(c);
+        // Spec §9.1 [D9.1-3]: no longer "empty means every value".
+        var before = Inferences;
+        var refused = await Messages(c, key, Body("chat-fast"),
+            tweak: r => r.Headers.TryAddWithoutValidation("anthropic-beta", "claude-code-20250219, any-two"));
+        Assert.Equal(HttpStatusCode.BadRequest, refused.Status);
+        Assert.StartsWith("field_not_allowed: anthropic-beta: 'any-two'", refused.Body!["error"]!["message"]!.GetValue<string>());
+        Assert.Equal(before, Inferences);
+
         Assert.Equal(HttpStatusCode.OK, (await Messages(c, key, Body("chat-fast"),
-            tweak: r => r.Headers.TryAddWithoutValidation("anthropic-beta", "any-one-2026-01-01, any-two"))).Status);
-        Assert.Equal("any-one-2026-01-01, any-two", LastInference.Headers["anthropic-beta"]);
+            tweak: r => r.Headers.TryAddWithoutValidation("anthropic-beta", "claude-code-20250219,interleaved-thinking-2025-05-14"))).Status);
+        Assert.Equal("claude-code-20250219,interleaved-thinking-2025-05-14", LastInference.Headers["anthropic-beta"]);
     }
 
     [Fact]

@@ -170,6 +170,13 @@ public sealed class AIGatewayEmulatorOptions
     /// where (a routing gateway: <c>global</c>), must widen it, or those models are denied with a reason.</summary>
     public string[] DataBoundary { get; set; } = ["EU"];
 
+    /// <summary>The <c>anthropic-beta</c> values the platform allows on <c>/anthropic</c> (spec §9.1). Null: the
+    /// platform's default list (Claude Code's marker, interleaved thinking, fine-grained tool streaming,
+    /// token-efficient tools: values that touch no location, retention, price or data access). Empty: none. A request
+    /// naming any other value is refused whole with <c>400 field_not_allowed</c>; an allowed list travels unchanged.
+    /// An Anthropic upstream's own <c>AllowBeta</c> list replaces this one for that upstream's models.</summary>
+    public string[]? AnthropicBetas { get; set; }
+
     /// <summary>One line under every page the platform serves itself (device code, callback, picker),
     /// e.g. "Fictional demo". With <c>WithSignIn</c> those pages also take the tenant's company branding
     /// (accent, wordmark, background), so the person sees one look from the code page to the sign-in.</summary>

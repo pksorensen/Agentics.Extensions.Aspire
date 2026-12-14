@@ -88,7 +88,7 @@ sealed class Probe(Options o)
     [
         ("D9.1-1", "MUST", "§9.1 no data-plane path redirects"),
         ("D9.1-2", "MUST", "§9.1 POST {anthropic}/v1/messages/count_tokens is served"),
-        ("D9.1-3", "MUST", "§9.1 anthropic-version and anthropic-beta reach the upstream unchanged"),
+        ("D9.1-3", "MUST", "§9.1 anthropic-version reaches the upstream unchanged; an anthropic-beta value off the allow-list is 400 field_not_allowed"),
         ("D9.2-1", "MUST", "§9.2 a key is accepted in every header of credentials.keyHeaders"),
         ("D9.2-2", "MUST", "§9.2 with different values in two credential headers, Authorization is used"),
         ("D9.2-3", "MUST", "§9.2 an unknown key is 401 invalid_credential"),
@@ -539,11 +539,17 @@ sealed class Probe(Options o)
                 if (am is null) Row("D9.1-3", null, "no probed model speaks anthropic.messages");
                 else
                 {
-                    var a = await Messages(am.Id, key, tweak: r => { r.Headers.TryAddWithoutValidation("anthropic-beta", "probe-beta-2026-01-01"); r.Headers.TryAddWithoutValidation("x-probe-marker", marker + "-a"); });
+                    // Draft 3: anthropic-beta is an allow-list. A value no platform allows is refused before the upstream;
+                    // which values are allowed is the platform's choice, so the unchanged relay of an allowed list is not probed.
+                    var b = await Messages(am.Id, key, tweak: r => { r.Headers.TryAddWithoutValidation("anthropic-beta", "probe-unlisted-beta-2026-01-01"); r.Headers.TryAddWithoutValidation("x-probe-marker", marker + "-b"); });
+                    var bseen = await Upstream();
+                    var bRefused = b.Status == 400 && b.Body.Contains("field_not_allowed", StringComparison.Ordinal)
+                        && UpstreamHeader(bseen, "x-probe-marker") != marker + "-b";
+                    var a = await Messages(am.Id, key, tweak: r => r.Headers.TryAddWithoutValidation("x-probe-marker", marker + "-a"));
                     var aseen = await Upstream();
                     if (a.Status != 200 || UpstreamHeader(aseen, "x-probe-marker") != marker + "-a") Row("D9.1-3", null, $"the inspected upstream did not receive the Messages call ({a.Status})");
-                    else Row("D9.1-3", UpstreamHeader(aseen, "anthropic-version") == "2023-06-01" && UpstreamHeader(aseen, "anthropic-beta") == "probe-beta-2026-01-01",
-                        $"anthropic-version={UpstreamHeader(aseen, "anthropic-version") ?? "(absent)"}, anthropic-beta={UpstreamHeader(aseen, "anthropic-beta") ?? "(absent)"}");
+                    else Row("D9.1-3", UpstreamHeader(aseen, "anthropic-version") == "2023-06-01" && bRefused,
+                        $"anthropic-version={UpstreamHeader(aseen, "anthropic-version") ?? "(absent)"}, unlisted anthropic-beta answered {b.Status}{(bRefused ? " field_not_allowed, not relayed" : "")}");
                 }
             }
         }

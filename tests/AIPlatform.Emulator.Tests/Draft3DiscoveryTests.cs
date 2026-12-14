@@ -5,7 +5,8 @@ using static AIPlatform.Emulator.Tests.PlatformFixture;
 
 namespace AIPlatform.Emulator.Tests;
 
-/// <summary>Draft 3 discovery and header rules: <c>inference.anthropic</c> only when Messages is served (D6.3-1).</summary>
+/// <summary>Draft 3 discovery and header rules: <c>inference.anthropic</c> only when Messages is served (D6.3-1),
+/// <c>anthropic-beta</c> as a platform allow-list (D9.1-3).</summary>
 [Collection(nameof(PlatformCollection))]
 public sealed class Draft3DiscoveryTests(PlatformFixture fx)
 {
@@ -61,5 +62,78 @@ public sealed class Draft3DiscoveryTests(PlatformFixture fx)
         Assert.Equal(HttpStatusCode.OK, denied.Status);
         Assert.Equal("denied", denied.Body!["status"]!.GetValue<string>());
         Assert.Empty(denied.Body["inference"]!.AsObject());
+    }
+
+    private static async Task<(HttpStatusCode Status, JsonNode? Body, HttpResponseMessage Response)> Messages(HttpClient c, string key, string? beta,
+        string path = "/anthropic/v1/messages") =>
+        await SendAsync(c, HttpMethod.Post, path, null, new { model = "claude-eu", max_tokens = 16, messages = new[] { new { role = "user", content = "Hej" } } },
+            r =>
+            {
+                r.Headers.TryAddWithoutValidation("x-api-key", key);
+                r.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
+                if (beta is not null) r.Headers.TryAddWithoutValidation("anthropic-beta", beta);
+            });
+
+    private async Task<(HttpClient Client, string Key)> MessagesKeyAsync(string extra = "")
+    {
+        var c = Platform(MessagesSeed(extra));
+        var token = await TokenAsync(c, Mikkel);
+        var (_, key, _) = await RegisterAsync(c, token, "betas", "app",
+            new { roles = new object[] { new { name = "claude-eu" } }, dataBoundary = new[] { "EU" } });
+        return (c, key);
+    }
+
+    [Fact]
+    public async Task A_beta_off_the_default_allow_list_is_refused_with_field_not_allowed_on_messages_and_count_tokens()
+    {
+        var (c, key) = await MessagesKeyAsync();
+        Assert.Equal(HttpStatusCode.OK, (await Messages(c, key, null)).Status);
+        Assert.Equal(HttpStatusCode.OK, (await Messages(c, key, "claude-code-20250219,interleaved-thinking-2025-05-14")).Status);
+
+        foreach (var path in new[] { "/anthropic/v1/messages", "/anthropic/v1/messages/count_tokens" })
+        {
+            // A longer cache lifetime is a retention choice: not the caller's to make.
+            var refused = await Messages(c, key, "claude-code-20250219, extended-cache-ttl-2025-04-11", path);
+            Assert.Equal(HttpStatusCode.BadRequest, refused.Status);
+            Assert.Equal("error", refused.Body!["type"]!.GetValue<string>());
+            Assert.Equal("invalid_request_error", refused.Body["error"]!["type"]!.GetValue<string>());
+            Assert.StartsWith("field_not_allowed: anthropic-beta: 'extended-cache-ttl-2025-04-11'", refused.Body["error"]!["message"]!.GetValue<string>());
+        }
+        // Two header lines are one list: each value is judged.
+        var twoLines = await SendAsync(c, HttpMethod.Post, "/anthropic/v1/messages", null,
+            new { model = "claude-eu", max_tokens = 16, messages = new[] { new { role = "user", content = "Hej" } } },
+            r =>
+            {
+                r.Headers.TryAddWithoutValidation("x-api-key", key);
+                r.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
+                r.Headers.TryAddWithoutValidation("anthropic-beta", "claude-code-20250219");
+                r.Headers.TryAddWithoutValidation("anthropic-beta", "files-api-2025-04-14");
+            });
+        Assert.Equal(HttpStatusCode.BadRequest, twoLines.Status);
+    }
+
+    [Fact]
+    public async Task The_operator_replaces_the_list_and_an_empty_list_allows_none()
+    {
+        var (c, key) = await MessagesKeyAsync("""
+            "anthropicBetas": [" context-1m-2025-08-07 "],
+            """);
+        Assert.Equal(HttpStatusCode.OK, (await Messages(c, key, "context-1m-2025-08-07")).Status);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Messages(c, key, "claude-code-20250219")).Status);
+
+        var (none, noneKey) = await MessagesKeyAsync("""
+            "anthropicBetas": [],
+            """);
+        Assert.Equal(HttpStatusCode.OK, (await Messages(none, noneKey, null)).Status);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Messages(none, noneKey, "claude-code-20250219")).Status);
+    }
+
+    [Fact]
+    public void A_list_value_with_a_comma_stops_the_platform()
+    {
+        var failure = StartFailure(() => fx.CreatePlatform(MessagesSeed("""
+            "anthropicBetas": ["a,b"],
+            """), NewDataDir()), []);
+        Assert.Contains("anthropicBetas", failure.ToString());
     }
 }

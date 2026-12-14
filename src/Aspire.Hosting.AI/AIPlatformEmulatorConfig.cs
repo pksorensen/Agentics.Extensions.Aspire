@@ -24,6 +24,9 @@ public sealed record AIPlatformEmulatorConfig
     public IReadOnlyList<AIPlatformModel> Models { get; init; } = [];
     public IReadOnlyDictionary<string, string> TierDefaults { get; init; } = new Dictionary<string, string>();
     public AIPlatformProjectPolicy ProjectPolicy { get; init; } = new();
+
+    /// <summary>The platform's <c>anthropic-beta</c> allow-list (spec §9.1); null: the emulator's default list.</summary>
+    public IReadOnlyList<string>? AnthropicBetas { get; init; }
     public IReadOnlyList<AIPlatformSeedProject> SeedProjects { get; init; } = [];
     public int MirrorIntervalSeconds { get; init; } = 10;
 

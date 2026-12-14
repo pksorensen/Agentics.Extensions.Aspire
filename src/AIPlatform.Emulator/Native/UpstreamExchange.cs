@@ -114,7 +114,7 @@ internal static class UpstreamExchange
         }
         catch (NativeRequestRefusedException e)
         {
-            await DataPlane.Refuse(context, protocol, 400, null, e.Message, "invalid_request_error").ExecuteAsync(context);
+            await DataPlane.Refuse(context, protocol, 400, "field_not_allowed", e.Message, "invalid_request_error").ExecuteAsync(context);
             return null;
         }
     }

@@ -129,6 +129,20 @@ public sealed class AnthropicHostingTests
     }
 
     [Fact]
+    public async Task The_platforms_anthropic_beta_list_is_the_emulators_default_until_set()
+    {
+        var (ai, k) = Sample();
+        ai.WithAnthropic(k.Key, a => a.Models(m => m.Add("chat-fast", "claude-haiku-5-5")));
+        Assert.Null((await ConfigAsync(ai)).Config["anthropicBetas"]);
+
+        ai.WithAnthropicBetas("context-1m-2025-08-07", "context-1m-2025-08-07");
+        Assert.Equal(["context-1m-2025-08-07"], (await ConfigAsync(ai)).Config["anthropicBetas"]!.AsArray().Select(v => v!.GetValue<string>()));
+        ai.WithAnthropicBetas();
+        Assert.Empty((await ConfigAsync(ai)).Config["anthropicBetas"]!.AsArray());
+        Assert.Throws<ArgumentException>(() => ai.WithAnthropicBetas("a,b"));
+    }
+
+    [Fact]
     public void Wrong_declarations_fail_at_build()
     {
         void Fails(string expected, Action<AnthropicOptions> configure, bool plainKey = false)
