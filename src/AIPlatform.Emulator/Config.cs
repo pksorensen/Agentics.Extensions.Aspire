@@ -39,6 +39,11 @@ public sealed class EmulatorConfig
     /// Change it only when an upstream with <c>native.keys: caller</c> demands a prefix of its own for key values.</summary>
     public string KeyPrefix { get; set; } = "aip_";
 
+    /// <summary>The key the upstream credentials in <c>state.json</c> are sealed with, from <c>AIP_STATE_KEY</c>
+    /// (<see cref="StateSecrets"/>). Never part of the document: the dashboard shows <c>AIP_EMULATOR_JSON</c>.</summary>
+    [JsonIgnore]
+    public string? StateKey { get; set; }
+
     /// <summary>
     /// Brokered sign-in against an external identity provider (spec §7.2, contracts C§3.5b). When set,
     /// people authenticate at that provider, the platform runs the device flow for it, and L2 accepts
@@ -115,6 +120,7 @@ public sealed class EmulatorConfig
         PublicUrl = Origin.Canonical(PublicUrl!);
         DataDir = configuration["AIP_DATA_DIR"] is { Length: > 0 } envDir && string.IsNullOrWhiteSpace(DataDir) ? envDir : DataDir;
         if (string.IsNullOrWhiteSpace(DataDir)) DataDir = Path.Combine(AppContext.BaseDirectory, ".local", "ai-platform");
+        StateKey = configuration[StateSecrets.KeyVariable] is { Length: > 0 } stateKey ? stateKey : null;
 
         foreach (var upstream in Upstreams) upstream.Normalise(configuration);
         if (SignIn is not null) SignIn.Normalise(PublicUrl!);

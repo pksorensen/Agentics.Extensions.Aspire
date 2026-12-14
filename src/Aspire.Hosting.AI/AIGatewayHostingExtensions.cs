@@ -184,6 +184,27 @@ public static class AIGatewayHostingExtensions
         foreach (var (role, model) in catalog.Defaults) resource.TierDefaults[role] = model;
     }
 
+    /// <summary>The emulator's variable that carries the state key (<see cref="WithStateKey"/>).</summary>
+    internal const string StateKeyVariable = "AIP_STATE_KEY";
+
+    /// <summary>
+    /// The key the platform seals the upstream credentials it keeps in its state with (spec §8.8.1: an upstream
+    /// credential kept per platform key is derived or stored encrypted): the values an upstream chose itself, such as
+    /// a per-registration key. Pass a secret parameter; it reaches the emulator as an environment variable, never in
+    /// its configuration document. Without it the emulator derives a key from a file in its data directory, which
+    /// protects a copied state file but not a copied data directory. Changing the key later is safe: state sealed
+    /// under the data-directory key is re-sealed at start. Call after <see cref="RunAsEmulator"/>.
+    /// </summary>
+    [AspireExport]
+    public static IResourceBuilder<AIGatewayResource> WithStateKey(this IResourceBuilder<AIGatewayResource> gateway, IResourceBuilder<ParameterResource> key)
+    {
+        ArgumentNullException.ThrowIfNull(gateway);
+        ArgumentNullException.ThrowIfNull(key);
+        _ = gateway.Resource.Options ?? throw new InvalidOperationException($"Call RunAsEmulator on '{gateway.Resource.Name}' before WithStateKey.");
+        gateway.Resource.StateKey = key.Resource;
+        return gateway;
+    }
+
     // ---- other model sources ------------------------------------------------------------------
 
     /// <summary>The project policy's data boundary (spec §12), the same as <see cref="AIGatewayEmulatorOptions.DataBoundary"/>.
@@ -656,6 +677,7 @@ public static class AIGatewayHostingExtensions
         ctx.EnvironmentVariables[EnvConfig] = tokens.Count == 0 ? json : Splice(json, tokens);
         // The shared key: an env var bound to the secret parameter, never in the JSON above (T§10.2).
         if (gateway.ToolCatalog is { } catalog) ctx.EnvironmentVariables[AIToolCatalogExtensions.KeyVariable] = catalog.Catalog.PlatformKey;
+        if (gateway.StateKey is { } stateKey) ctx.EnvironmentVariables[StateKeyVariable] = stateKey;
         await AIGatewayGitExtensions.AddEmulatorEnvironmentAsync(gateway, ctx, container).ConfigureAwait(false);
     }
 

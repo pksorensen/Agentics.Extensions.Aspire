@@ -670,6 +670,27 @@ public sealed class HetznerProviderTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task The_registrations_token_is_sealed_in_the_state_file_and_the_same_after_a_restart()
+    {
+        var dir = NewDataDir();
+        var (_, c) = Platform(Seed("registration", PerRegistration), dataDir: dir, sharedKey: null);
+        var (_, key, _) = await RegisterAllAsync(c);
+        Assert.Equal(HttpStatusCode.OK, (await Post(c, key, "/openai/v1/chat/completions", Chat("chat"))).Status);
+        var token = Assert.Single(Ours);
+        // spec §8.8.1: an upstream credential kept per platform key is derived or stored encrypted.
+        var raw = File.ReadAllText(Path.Combine(dir, "state.json"));
+        Assert.DoesNotContain(token.Key, raw);
+        Assert.Contains("enc:v1:", raw);
+
+        foreach (var p in _platforms) p.Dispose();
+        _platforms.Clear();
+        var (_, again) = Platform(Seed("registration", PerRegistration), dataDir: dir, sharedKey: null);
+        Assert.Equal(HttpStatusCode.OK, (await Post(again, key, "/openai/v1/chat/completions", Chat("chat"))).Status);
+        Assert.Equal(token.Key, PresentedUpstream);
+        Assert.Single(Ours);
+    }
+
+    [Fact]
     public async Task The_token_goes_with_the_last_revoked_credential_of_its_registration()
     {
         var (_, c) = Platform(Seed("registration", PerRegistration), sharedKey: null);

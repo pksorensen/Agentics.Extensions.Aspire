@@ -102,6 +102,10 @@ public sealed class AIGatewayResource : Resource
         public ReferenceExpression ReaderValue => ReferenceExpression.Create($"aipgr_{Reader}");
     }
 
+    /// <summary>The key the platform seals the upstream credentials in its state with (WithStateKey); null: a key
+    /// derived from the data directory.</summary>
+    internal ParameterResource? StateKey { get; set; }
+
     /// <summary>The tool catalog the platform delegates to (WithToolCatalog); null: none.</summary>
     internal ToolCatalogBinding? ToolCatalog { get; set; }
 

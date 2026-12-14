@@ -330,7 +330,9 @@ public sealed class UsageRecord
 /// </summary>
 public sealed class PlatformStore
 {
-    private static readonly JsonSerializerOptions FileJson = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+    private static readonly JsonSerializerOptions BaseFileJson = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+    /// <summary>Per store: the upstream credentials in it are sealed with this store's key (<see cref="StateSecrets"/>).</summary>
+    private readonly JsonSerializerOptions FileJson;
     private static readonly JsonSerializerOptions LineJson = new(JsonSerializerDefaults.Web);
 
     private readonly object _gate = new();
@@ -344,10 +346,20 @@ public sealed class PlatformStore
         _log = log;
         _dir = config.DataDir!;
         Directory.CreateDirectory(_dir);
+        UpstreamSecret = LoadOrCreateSecret();
+        Secrets = new StateSecrets(config.StateKey, UpstreamSecret);
+        FileJson = Secrets.Options(BaseFileJson);
         _doc = LoadState();
         LoadUsage();
-        UpstreamSecret = LoadOrCreateSecret();
+        // A state written before its secrets were sealed, or sealed under the other key: written back sealed now.
+        if (Secrets.NeedsRewrite)
+        {
+            lock (_gate) Save();
+            _log.LogInformation("state.json: upstream credentials re-sealed under the current key");
+        }
     }
+
+    public StateSecrets Secrets { get; }
 
     public object Gate => _gate;
     public StateDocument Doc => _doc;
