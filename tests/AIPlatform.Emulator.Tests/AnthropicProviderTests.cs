@@ -865,6 +865,22 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
         Assert.Equal(0, _org.ProfileCreates);
         AssertNoKeyLeaked();
     }
+
+    [Fact]
+    public async Task An_organisation_out_of_credit_is_account_wide_and_parks_no_pool_key()
+    {
+        var provider = new AnthropicProvider(null!, new EmulatorConfig(), null!,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<AnthropicProvider>.Instance);
+        var upstream = new UpstreamConfig { Id = "x" };
+        var refusal = provider.Classify(upstream, 402, """{"type":"error","error":{"type":"billing_error","message":"Your credit balance is too low."}}""");
+        Assert.NotNull(refusal);
+        Assert.Equal(UpstreamRefusalKind.CostCap, refusal!.Kind);
+        Assert.True(refusal.AccountWide);
+        // Credit is the organisation's: another pool key gets the same answer, so no key is skipped for it.
+        Assert.False(await provider.KeyRefusedAsync(upstream, "k", refusal, CancellationToken.None));
+        // A 402 of another kind is relayed as the service's own.
+        Assert.Null(provider.Classify(upstream, 402, """{"type":"error","error":{"type":"other_error","message":"x"}}"""));
+    }
 }
 
 [CollectionDefinition(nameof(AnthropicCollection), DisableParallelization = true)]
