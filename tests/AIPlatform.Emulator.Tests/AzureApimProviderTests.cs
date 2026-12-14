@@ -325,6 +325,10 @@ public sealed class AzureApimProviderTests : IAsyncLifetime
         Assert.Equal((UpstreamRefusalKind.LimitReached, "tokensPerMonth"), (quota!.Kind, quota.Limit));
         Assert.Null(provider.Classify(apim, 429, """{ "error": { "code": "429", "message": "Requests have exceeded the token rate limit of your pricing tier." } }"""));
         Assert.Null(provider.Classify(apim, 403, """{ "statusCode": 403, "message": "Forbidden" }"""));
+        // An operator's rate-limit / rate-limit-by-key and quota policies answer in the same shape, but they are not
+        // the registration's token limits (Microsoft Learn: "Rate limit is exceeded. Try again in 5 seconds.").
+        Assert.Null(provider.Classify(apim, 429, """{ "statusCode": 429, "message": "Rate limit is exceeded. Try again in 5 seconds." }"""));
+        Assert.Null(provider.Classify(apim, 403, """{ "statusCode": 403, "message": "Out of call volume quota. Quota will be replenished in 00:00:05." }"""));
         Assert.Null(provider.Classify(apim, 401, """{ "statusCode": 401, "message": "Access denied due to invalid subscription key." }"""));
     }
 

@@ -79,7 +79,8 @@ public sealed class AzureApimProvider : INativeKeyProvider
     /// its refusals are a mirror's (spec §9.7: <c>429 token_limit_exceeded</c> with <c>{prefix}limit</c>): per
     /// Microsoft Learn a token rate over its limit is a <c>429</c> and a token quota over its limit a <c>403</c>.
     /// The gateway's own answer is told from the backend's by its shape (<c>{"statusCode": …, "message": …}</c>,
-    /// not an <c>error</c> object); not captured live. Anything else is left to the platform's reading by meaning.
+    /// not an <c>error</c> object) and by naming tokens, since the operator's own <c>rate-limit</c> and <c>quota</c>
+    /// policies answer in the same shape; not captured live. Anything else is left to the platform's reading by meaning.
     /// </summary>
     public UpstreamRefusal? Classify(UpstreamConfig upstream, int status, string body)
     {
@@ -89,6 +90,12 @@ public sealed class AzureApimProvider : INativeKeyProvider
         catch (System.Text.Json.JsonException) { }
         if (answer is null || answer["error"] is not null || answer["statusCode"] is null) return null;
         var message = answer["message"] is JsonValue m && m.TryGetValue<string>(out var text) ? text : "";
+        // Only llm-token-limit's own answers name tokens ("Token limit is exceeded…", "Token quota is exceeded…").
+        // An operator's rate-limit or rate-limit-by-key in the same product answers in the same shape ("Rate limit
+        // is exceeded. Try again in 5 seconds."), and quota/quota-by-key with "Out of call volume quota…": those are
+        // not the registration's token limits, and are left to the reading by meaning (upstream_rate_limited, or
+        // the operator's budget).
+        if (!message.Contains("token", StringComparison.OrdinalIgnoreCase)) return null;
         if (status == 429) return new UpstreamRefusal(UpstreamRefusalKind.LimitReached, Limit: "tokensPerMinute");
         return message.Contains("quota", StringComparison.OrdinalIgnoreCase)
             ? new UpstreamRefusal(UpstreamRefusalKind.LimitReached, Limit: "tokensPerMonth")
