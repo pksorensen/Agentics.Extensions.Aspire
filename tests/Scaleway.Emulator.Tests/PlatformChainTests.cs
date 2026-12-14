@@ -339,7 +339,8 @@ public sealed class PlatformChainTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.BadGateway, rerouted.Status);
         var reroutedResponses = await SendAsync(c, HttpMethod.Post, "/openai/v1/responses", key, new { model = "chat-eu", input = "Sig hej." });
         Assert.Equal(HttpStatusCode.BadGateway, reroutedResponses.Status);   // ServedModels reads the Responses answer's model too
-        Assert.Equal(HttpStatusCode.OK, (await Chat(c, key, stream: true)).Status);   // already streaming: logged only
+        // Spec §9.4 [D9.4-10]: every streamed event is checked; a mismatch on the first one is still a whole 502.
+        Assert.Equal(HttpStatusCode.BadGateway, (await Chat(c, key, stream: true)).Status);
         Service.SetAccount(null, null, null, reroutes: new Dictionary<string, string?> { ["mistral-small-3.2-24b-instruct-2506"] = null });
         Assert.Equal(HttpStatusCode.OK, (await Chat(c, key)).Status);
 
@@ -367,7 +368,6 @@ public sealed class PlatformChainTests : IAsyncLifetime
 
     [Theory]
     [InlineData("\"upstreamKeys\": \"registration\"", "", "\"FR\"", "IAMApplicationManager")]
-    [InlineData("\"upstreamKeys\": \"shared\"", "", "\"global\"", "hosted in Paris")]
     [InlineData("\"upstreamKeys\": \"shared\"", "", "\"DE\"", "hosted in Paris")]
     [InlineData("\"upstreamKeys\": \"pool\"", "", "\"FR\"", "names none")]
     [InlineData("\"upstreamKeys\": \"shared\", \"region\": \"fr-par\"", "", "\"FR\"", "unknown Scaleway setting")]

@@ -63,7 +63,8 @@ namespace AIPlatform.Emulator.Native;
 /// state refused, end-user ids removed); Scaleway documents no routing, region or retention member of its own.
 /// <b>Rerouting.</b> Scaleway documents that it may send a retired model id to an alternative model instead of
 /// removing it. The answer's <c>model</c> is compared with the id asked for (<see cref="ServedModels"/>): a
-/// non-streamed answer from another model is refused with 502, a streamed one is logged. Documented answers echo the
+/// non-streamed answer from another model is refused with 502, and so is a stream whose first event names one (a later
+/// event ends the stream with <c>model_unavailable</c>, spec §9.4). Documented answers echo the
 /// id asked for; whether a rerouted answer names the alternative is not documented.
 /// </para>
 /// <para>Config:</para>
