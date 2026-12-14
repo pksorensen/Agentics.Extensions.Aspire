@@ -506,17 +506,24 @@ internal static class DataPlane
             if (errorBody is null && mediaType.Equals("text/event-stream", StringComparison.OrdinalIgnoreCase))
             {
                 context.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
-                await context.Response.StartAsync(context.RequestAborted);
                 await using var upstreamStream = await response.Content.ReadAsStreamAsync(context.RequestAborted);
-                var mismatchLogged = false;
-                usage = await RelayEvents(upstreamStream, context, callerModel!, dropUsageChunk, json => provider.SanitizeAnswer(upstream, json),
+                // Spec §9.4 [D9.4-10]: the served model is checked on every event. Nothing is sent before the first
+                // event, so a mismatch found there is still a whole 502; later, the stream ends with the surface's
+                // error event carrying model_unavailable instead of completing normally.
+                var relay = await RelayEvents(upstreamStream, context, protocol, callerModel!, dropUsageChunk, json => provider.SanitizeAnswer(upstream, json),
                     json =>
                     {
-                        // Already streaming: the answer cannot become a 502 any more, so it is logged for the operator.
-                        if (mismatchLogged || OtherModel(provider.ServedModels(upstream, json), model.Deployment) is not { } other) return;
-                        mismatchLogged = true;
-                        log.LogWarning("Upstream {Upstream} streamed an answer from model {Served} for {Registration}, which was granted {Model}", upstream.Id, other, reg.Key, model.Id);
+                        if (OtherModel(provider.ServedModels(upstream, json), model.Deployment) is not { } other) return false;
+                        log.LogWarning("Upstream {Upstream} streamed an answer from model {Served} for {Registration}, which was granted {Model}; ended", upstream.Id, other, reg.Key, model.Id);
+                        return true;
                     });
+                if (relay.Mismatch && !context.Response.HasStarted)
+                {
+                    context.Response.Headers.Clear();
+                    await Upstream(context, protocol, "model_unavailable", "The model service answered from a model other than the one granted.").ExecuteAsync(context);
+                    return;
+                }
+                usage = relay.Usage;
             }
             else
             {
@@ -602,19 +609,36 @@ internal static class DataPlane
         if (holder.Credential.Developer is { } dev) message.Headers.TryAddWithoutValidation(ContextPrefix + "developer", dev);
     }
 
-    /// <summary>Relays SSE one event at a time: rewrites <c>model</c> back to the caller's value
-    /// (gap G-15), finds the last usage, and drops the usage-only chat chunk the caller did not ask for.</summary>
     /// <summary>The first served model id that is not <paramref name="deployment"/>, or null.</summary>
     private static string? OtherModel(IReadOnlyCollection<string> served, string deployment) =>
         served.FirstOrDefault(s => !string.Equals(s, deployment, StringComparison.OrdinalIgnoreCase));
 
-    private static async Task<TokenCount?> RelayEvents(Stream upstream, HttpContext context, string callerModel, bool dropUsageChunk, Func<JsonObject, bool>? sanitize = null,
-        Action<JsonObject>? inspect = null)
+    /// <summary>What <see cref="RelayEvents"/> did: the last usage it saw, and whether it stopped on a served-model
+    /// mismatch (then, if the response has started, it has written the surface's error event).</summary>
+    private readonly record struct Relayed(TokenCount? Usage, bool Mismatch);
+
+    /// <summary>Relays SSE one event at a time: rewrites <c>model</c> back to the caller's value (gap G-15), finds
+    /// the last usage, and drops the usage-only chat chunk the caller did not ask for. The response is started with
+    /// the first event written, so a refusal found on the first event can still be a whole answer.
+    /// <paramref name="mismatch"/> sees each JSON event before it is written; when it returns true the event is not
+    /// relayed and the stream stops: before anything was sent, the caller answers instead (<see cref="Relayed.Mismatch"/>);
+    /// after, the stream ends here with the surface's error event carrying <c>model_unavailable</c> (spec §9.4).</summary>
+    private static async Task<Relayed> RelayEvents(Stream upstream, HttpContext context, string protocol, string callerModel, bool dropUsageChunk,
+        Func<JsonObject, bool>? sanitize = null, Func<JsonObject, bool>? mismatch = null)
     {
         TokenCount? usage = null;
         var ct = context.RequestAborted;
         using var reader = new StreamReader(upstream, Encoding.UTF8);
         var lines = new List<string>();
+        var stopped = false;
+        long? sequence = null;
+
+        async Task Write(string text)
+        {
+            if (!context.Response.HasStarted) await context.Response.StartAsync(ct);
+            await context.Response.WriteAsync(text, ct);
+            await context.Response.Body.FlushAsync(ct);
+        }
 
         async Task Emit()
         {
@@ -632,7 +656,8 @@ internal static class DataPlane
                     catch (JsonException) { }
                 }
                 if (json is null) { output.Append(line).Append('\n'); continue; }
-                inspect?.Invoke(json);
+                if (mismatch?.Invoke(json) == true) { stopped = true; break; }
+                if (json["sequence_number"] is JsonValue sn && sn.TryGetValue<long>(out var n)) sequence = n;
 
                 if (json["usage"] is JsonObject chatUsage) usage = TokenCount.Merge(usage, TokenCount.From(chatUsage));
                 if (json["message"] is JsonObject m)   // Messages: message_start carries the model and the input tokens
@@ -651,19 +676,49 @@ internal static class DataPlane
                 output.Append("data: ").Append(json.ToJsonString(Wire.Options)).Append('\n');
             }
             lines.Clear();
+            if (stopped)
+            {
+                if (context.Response.HasStarted) await Write(ErrorEvent(protocol, "model_unavailable", "The model service answered from a model other than the one granted.", sequence));
+                return;
+            }
             if (skip) return;
             output.Append('\n');
-            await context.Response.WriteAsync(output.ToString(), ct);
-            await context.Response.Body.FlushAsync(ct);
+            await Write(output.ToString());
         }
 
-        while (await reader.ReadLineAsync(ct) is { } line)
+        while (!stopped && await reader.ReadLineAsync(ct) is { } line)
         {
             if (line.Length == 0) await Emit();
             else lines.Add(line);
         }
-        await Emit();
-        return usage;
+        if (!stopped) await Emit();
+        if (!stopped && !context.Response.HasStarted) await context.Response.StartAsync(ct);
+        return new Relayed(usage, stopped);
+    }
+
+    /// <summary>The surface's own streamed error event (spec §9.4, §9.8): Chat Completions' <c>data: {"error": …}</c>,
+    /// the Responses API's <c>error</c> event, and Messages' <c>error</c> event with the code first in its message.</summary>
+    internal static string ErrorEvent(string protocol, string code, string message, long? lastSequence = null)
+    {
+        var status = StatusOf(code);
+        string Json(JsonObject o) => o.ToJsonString(Wire.Options);
+        return protocol switch
+        {
+            Anthropic => "event: error\ndata: " + Json(new JsonObject
+            {
+                ["type"] = "error",
+                ["error"] = new JsonObject { ["type"] = status == 503 ? "overloaded_error" : status == 429 ? "rate_limit_error" : "api_error", ["message"] = $"{code}: {message}" },
+            }) + "\n\n",
+            "openai.responses" => "event: error\ndata: " + Json(new JsonObject
+            {
+                ["type"] = "error", ["code"] = code, ["message"] = message, ["param"] = null,
+                ["sequence_number"] = (lastSequence ?? -1) + 1,
+            }) + "\n\n",
+            _ => "data: " + Json(new JsonObject
+            {
+                ["error"] = new JsonObject { ["message"] = message, ["type"] = status == 429 ? "rate_limit_error" : "server_error", ["param"] = null, ["code"] = code },
+            }) + "\n\n",
+        };
     }
 }
 

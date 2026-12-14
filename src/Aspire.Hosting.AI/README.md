@@ -173,7 +173,8 @@ platform's `400` naming the member (see [what a caller may not ask for](#what-a-
 `safety_identifier` (labels in Vercel's spend report, billed there) are removed, and of the caller's headers only
 `anthropic-version`, `anthropic-beta` and `accept` are forwarded (the gateway takes the model from an
 `ai-model-id` header over the body's `model`, and lists some thirty more control headers). A grant names the only
-model a caller can reach; a non-streamed answer whose routing block names another model is refused with `502`.
+model a caller can reach; an answer whose routing block names another model is refused with `502 model_unavailable`,
+and a stream on which it shows after relaying began ends with the surface's error event instead of completing.
 Answers lose the gateway's routing metadata (`provider_metadata`, `providerMetadata`, `generationId`), the
 billing members of `usage` (`cost`, `market_cost`, `gateway_cost`, `surcharge_cost`, `reporting_tag_write_cost`,
 `is_byok`, `cost_details`; token counts stay), the gateway's `gen_…` id (replaced by a platform id of the surface's

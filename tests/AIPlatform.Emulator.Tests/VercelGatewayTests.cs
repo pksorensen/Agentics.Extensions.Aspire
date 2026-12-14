@@ -470,18 +470,22 @@ public sealed class VercelGatewayTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task An_answer_from_another_model_is_refused_when_whole_and_logged_when_streamed()
+    public async Task An_answer_from_another_model_is_refused_whole_or_streamed()
     {
         var c = Platform(Seed());
         var (_, key) = await RegisterAllAsync(c);
         var chat = await Post(c, key, "/openai/v1/chat/completions", Chat("chat-fast", "[[vercel:other-model]]"));
         Assert.Equal(HttpStatusCode.BadGateway, chat.Status);
+        Assert.Equal("model_unavailable", chat.Body!["error"]!["code"]!.GetValue<string>());
         Assert.Contains("other than the one granted", chat.Body!["error"]!["message"]!.GetValue<string>());
         Assert.DoesNotContain("fake-eu-chat", chat.Body.ToJsonString());
 
         var stream = await Post(c, key, "/openai/v1/chat/completions", Chat("chat-fast", "[[vercel:other-model]]", stream: true));
-        Assert.Equal(HttpStatusCode.OK, stream.Status);
-        Assert.DoesNotContain("fake-eu-chat", await stream.Response.Content.ReadAsStringAsync(Ct));
+        // Spec Draft 3 §9.4: the first event names the other model, so nothing was relayed yet: a whole 502
+        // (a mismatch found later ends the stream with an error event: StreamMismatchTests).
+        Assert.Equal(HttpStatusCode.BadGateway, stream.Status);
+        Assert.Equal("model_unavailable", stream.Body!["error"]!["code"]!.GetValue<string>());
+        Assert.DoesNotContain("fake-eu-chat", stream.Body.ToJsonString());
         lock (_logs) Assert.Contains(_logs, l => l.Contains("streamed an answer from model google/fake-eu-chat", StringComparison.Ordinal));
 
         // The model asked for answers on every surface: no false refusal.
