@@ -189,6 +189,27 @@ public sealed class PlatformFixture : IAsyncLifetime
         return ((JsonObject)grant.Body!, mint.Body!["key"]!.GetValue<string>(), mint.Body!["id"]!.GetValue<string>());
     }
 
+    /// <summary>The model the caller may name, plus every way measured or read of steering a routing upstream to
+    /// another one: a header over the body's model, a top-level fallback list, a gateway fallback list under
+    /// providerOptions, and a proxy's client fallbacks.</summary>
+    public const string SteeredModel = "steered/other-model";
+
+    public static Task<(HttpStatusCode Status, JsonNode? Body, HttpResponseMessage Response)> SteeringChatAsync(HttpClient client, string key, string model) =>
+        SendAsync(client, HttpMethod.Post, "/openai/v1/chat/completions", null,
+            new JsonObject
+            {
+                ["model"] = model,
+                ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "Say hello." }),
+                ["models"] = new JsonArray(SteeredModel),
+                ["providerOptions"] = new JsonObject { ["gateway"] = new JsonObject { ["models"] = new JsonArray(SteeredModel) } },
+                ["fallbacks"] = new JsonArray(SteeredModel),
+            },
+            r =>
+            {
+                r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+                r.Headers.TryAddWithoutValidation("ai-model-id", SteeredModel);
+            });
+
     public static Task<(HttpStatusCode Status, JsonNode? Body, HttpResponseMessage Response)> ChatAsync(HttpClient client, string key, string model,
         bool stream = false, string header = "authorization") =>
         SendAsync(client, HttpMethod.Post, "/openai/v1/chat/completions", null,

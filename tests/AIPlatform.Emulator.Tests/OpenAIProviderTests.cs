@@ -107,6 +107,20 @@ public sealed class OpenAIProviderTests : IAsyncLifetime
     private static OpenAIProvider.NativeId NativeOf(WebApplicationFactory<Program> factory, string credentialId) =>
         OpenAIProvider.NativeId.Parse(factory.Services.GetRequiredService<PlatformStore>().Doc.Credentials.Single(x => x.Id == credentialId).Native!["openai"].KeyId)!;
 
+    // ---- steering ----
+
+    [Fact]
+    public async Task A_caller_cannot_name_another_model_by_header_and_openai_gets_the_granted_one()
+    {
+        var (_, c) = Platform(Seed());
+        var (_, key, _) = await RegisterAllAsync(c);
+        var answer = await SteeringChatAsync(c, key, "chat");
+        Assert.Equal(HttpStatusCode.OK, answer.Status);
+        // OpenAI routes on the body's model alone (and the project's allowlist): the header stays behind, the model is the grant's.
+        Assert.False(_oa.Last!.Headers.ContainsKey("ai-model-id"));
+        Assert.Equal("gpt-5-mini", JsonNode.Parse(_oa.Last.Body)!["model"]!.GetValue<string>());
+    }
+
     // ---- mint ----
 
     [Fact]

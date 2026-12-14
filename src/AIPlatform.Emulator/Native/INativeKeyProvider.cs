@@ -107,6 +107,10 @@ public interface INativeKeyProvider
     string ScrubText(UpstreamConfig upstream, string text) => text;
 
     // ---- optional: a provider that shapes the full data plane's traffic (default: as it comes) ----
+    // None of these run on the passthrough plane, which sends the caller's body as it came. A provider whose
+    // upstream routes on body members must therefore either refuse passthrough at start (Vercel) or rely on a bound
+    // the upstream enforces itself (LiteLLM: the virtual key's model scope). The caller's ai-model-id header is
+    // removed for every upstream by the platform's own denylist (DataPlane.UpstreamOnly).
 
     /// <summary>Full data plane only, after <c>model</c> was set to the upstream model: the provider may remove
     /// fields by which a caller could steer the upstream around the platform (e.g. a routing gateway's own fallback
@@ -115,7 +119,9 @@ public interface INativeKeyProvider
     void PrepareBody(UpstreamConfig upstream, string protocol, string registration, JsonObject body) { }
 
     /// <summary>Full data plane only, after the caller's headers were copied and before the key is added: headers
-    /// the platform sets itself (e.g. an attribution header carrying the registration id).</summary>
+    /// the platform sets itself (e.g. an attribution header carrying the registration id). Headers that must also go
+    /// on the passthrough plane, or that depend on the credential or on the upstream's answer, belong in
+    /// <see cref="RequestHeadersAsync"/>.</summary>
     void PrepareHeaders(UpstreamConfig upstream, string protocol, string registration, HttpRequestMessage message) { }
 
     /// <summary>Full data plane only: removes what names the upstream's own routing from one JSON answer (a body, an

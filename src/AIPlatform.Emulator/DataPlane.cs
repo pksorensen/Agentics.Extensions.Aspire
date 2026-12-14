@@ -45,6 +45,9 @@ internal static class DataPlane
         || name.StartsWith("x-vercel-", StringComparison.OrdinalIgnoreCase)
         || name.StartsWith("anthropic-organization", StringComparison.OrdinalIgnoreCase)
         || name.StartsWith("cf-", StringComparison.OrdinalIgnoreCase)
+        // A routing gateway takes the model from this header over the body's (measured at one 2026-12-13): the model is
+        // the platform's to set from the grant, for every upstream, not only those known to read it.
+        || name.Equals("ai-model-id", StringComparison.OrdinalIgnoreCase)
         || name.Equals("Set-Cookie", StringComparison.OrdinalIgnoreCase)
         || name.Equals("WWW-Authenticate", StringComparison.OrdinalIgnoreCase);
 

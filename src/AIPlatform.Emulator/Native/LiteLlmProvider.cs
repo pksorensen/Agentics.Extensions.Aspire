@@ -30,6 +30,18 @@ public sealed class LiteLlmProvider(IHttpClientFactory http) : INativeKeyProvide
 
     // The proxy only takes key values that start with "sk-", so a derived key does, and `keys: caller` needs the
     // platform's own keyPrefix to be "sk-". Authorization alone is enough on both API surfaces.
+    /// <summary>Request members by which a caller routes the proxy to other model groups than the one asked for
+    /// (read in v1.113.4's <c>proxy/auth/auth_utils.py</c>, <c>_FALLBACK_FIELDS</c> and <c>router_settings_override</c>).
+    /// The proxy checks client fallbacks against the key's models, so a caller cannot leave its grant, but it could
+    /// move a request to another granted model that the platform then counts as the one asked for. Full data plane
+    /// only: in passthrough the body goes as it came and the key's model scope is the bound.</summary>
+    private static readonly string[] RoutingBodyMembers = ["fallbacks", "context_window_fallbacks", "content_policy_fallbacks", "router_settings_override"];
+
+    public void PrepareBody(UpstreamConfig upstream, string protocol, string registration, JsonObject body)
+    {
+        foreach (var member in RoutingBodyMembers) body.Remove(member);
+    }
+
     public NativeCapabilities Capabilities { get; } = new(
         PerCredentialKeys: true, CallerChosenKey: true, ModelScope: true, Limits: true, Suspend: true, Usage: true,
         DerivedKeyPrefix: "sk-", UpstreamOnlyHeaderPrefixes: ["x-litellm-", "llm_provider-"]);

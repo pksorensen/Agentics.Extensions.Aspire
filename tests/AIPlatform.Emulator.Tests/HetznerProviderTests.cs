@@ -260,6 +260,22 @@ public sealed class HetznerProviderTests : IAsyncLifetime
         Assert.DoesNotContain("\"usage\"", text);   // the platform asked for usage, the caller did not
     }
 
+    [Theory]
+    [InlineData("full")]
+    [InlineData("passthrough")]
+    public async Task A_caller_cannot_name_another_model_by_header_and_hetzner_gets_the_granted_one(string dataPlane)
+    {
+        var seed = Seed("shared");
+        if (dataPlane == "passthrough") seed = seed.Replace("\"apiKeyVariable\": \"HETZNER_KEY\",", "\"apiKeyVariable\": \"HETZNER_KEY\", \"dataPlane\": \"passthrough\",");
+        var (_, c) = Platform(seed);
+        var (_, key, _) = await RegisterAllAsync(c);
+        Assert.Equal(HttpStatusCode.OK, (await SteeringChatAsync(c, key, "chat")).Status);
+        // The header never leaves the platform; the model is the grant's. The fallback members reach Hetzner as they
+        // came (passthrough cannot edit the body): it serves the one model a request names and routes on nothing else.
+        Assert.False(_hz.Last!.Headers.ContainsKey("ai-model-id"));
+        Assert.Equal("zai-org/GLM-5.3-Flash", JsonNode.Parse(_hz.Last.Body)!["model"]!.GetValue<string>());
+    }
+
     [Fact]
     public async Task Errors_map_to_spec_errors_and_never_to_invalid_credential()
     {

@@ -230,6 +230,21 @@ public sealed class LiteLlmProviderTests : IAsyncLifetime
 
     // ---- the stub ----
 
+    [Theory]
+    [InlineData("full")]
+    [InlineData("passthrough")]
+    public async Task A_caller_cannot_route_the_proxy_to_another_model_group_by_header_or_on_the_full_plane_by_fallbacks(string dataPlane)
+    {
+        var (_, c) = Platform(Seed(dataPlane));
+        var (_, key, _) = await RegisterAllAsync(c);
+        Assert.Equal(HttpStatusCode.OK, (await SteeringChatAsync(c, key, "lite-chat")).Status);
+        Assert.Equal("lite-chat", _stub.LastModel);
+        Assert.False(_stub.LastHeaders!.ContainsKey("ai-model-id"));
+        // Full: the proxy's client fallbacks are removed. Passthrough sends the body as it came; there the virtual
+        // key's model scope (the grant) is the bound, which the proxy also checks client fallbacks against.
+        Assert.Equal(dataPlane == "passthrough", _stub.LastInference!.ContainsKey("fallbacks"));
+    }
+
     private sealed class StubKey
     {
         public List<string> Models { get; set; } = [];
@@ -248,6 +263,8 @@ public sealed class LiteLlmProviderTests : IAsyncLifetime
         public ConcurrentQueue<JsonObject> Bodies { get; } = new();
         public string? LastBearer { get; private set; }
         public string? LastModel { get; private set; }
+        public JsonObject? LastInference { get; private set; }
+        public Dictionary<string, string>? LastHeaders { get; private set; }
 
         private static IResult Error(int status, string type, string message) =>
             Results.Json(new { error = new { message, type, param = (string?)null, code = status.ToString() } }, statusCode: status);
@@ -329,6 +346,8 @@ public sealed class LiteLlmProviderTests : IAsyncLifetime
                 var presented = Bearer(http) is { Length: > 0 } b ? b : http.Request.Headers["x-api-key"].ToString();
                 LastBearer = presented;
                 var body = await JsonNode.ParseAsync(http.Request.Body) as JsonObject ?? [];
+                LastInference = (JsonObject)body.DeepClone();
+                LastHeaders = http.Request.Headers.ToDictionary(h => h.Key.ToLowerInvariant(), h => h.Value.ToString());
                 var model = LastModel = (string?)body["model"] ?? "";
                 if (!Keys.TryGetValue(IdOf(presented), out var key)) return Error(401, "token_not_found_in_db", "Authentication Error, Invalid API key provided.");
                 if (key.Blocked) return Error(401, "auth_error", "Authentication Error, Key is blocked.");
