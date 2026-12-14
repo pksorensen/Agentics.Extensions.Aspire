@@ -30,6 +30,11 @@
     <ProjectReference Include="../AIPlatform.FakeVendors/AIPlatform.FakeVendors.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <!-- The conformance probe, compiled in (not referenced: it is an exe with its own entry point), so a test can run it
+         against the platform and the fixture upstream on their TestServers. -->
+    <Compile Include="../AIPlatform.ConformanceProbe/Probe.cs" Link="ConformanceProbe/Probe.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
 </Project>

@@ -1,0 +1,89 @@
+using AIPlatform.ConformanceProbe;
+using AIPlatform.FakeVendors;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using static AIPlatform.Emulator.Tests.PlatformFixture;
+
+namespace AIPlatform.Emulator.Tests;
+
+/// <summary>
+/// The conformance probe (tests/AIPlatform.ConformanceProbe, compiled in here) against the platform emulator whose only
+/// upstream is the fixture upstream of spec Appendix A issue 42 (FakeFixtureApp): the rows marked *fixture* and
+/// *--inspect* in Appendix C are judged here and nowhere else, because a vendor emulator answers none of them on demand.
+/// The platform and the fixture run in-process on TestServers; the probe talks to both over their handlers.
+/// </summary>
+public sealed class ConformanceProbeTests(ITestOutputHelper output) : IAsyncLifetime
+{
+    private const string FixtureKey = "fixture-platform-key-not-real";
+    private const string FixtureAdmin = "fixture-admin";
+    private WebApplication? _fixture;
+    private WebApplicationFactory<Program>? _platform;
+
+    private static string Seed() => $$"""
+        {
+          "publicUrl": "{{PlatformUrl}}",
+          "platform": { "name": "Tangkraft AI", "operator": "Tangkraft IT", "instance": "twin" },
+          "demoApproval": true,
+          "selfServiceProjects": true,
+          "users": [ { "username": "{{Mikkel}}", "name": "Mikkel Lund" }, { "username": "{{Anders}}", "name": "Anders Berg", "admin": true } ],
+          "clients": [ { "clientId": "aip-cli", "grants": ["device_code", "refresh_token"] } ],
+          "projectPolicy": { "dataBoundary": ["EU"] },
+          "upstreams": [
+            { "id": "fixture", "kind": "openai-compatible", "baseUrl": "http://fixture.test/v1", "anthropicBaseUrl": "http://fixture.test",
+              "apiKeyVariable": "FIXTURE_KEY" }
+          ],
+          "models": [
+            { "id": "chat-eu", "family": "fixture", "kinds": ["chat"], "protocols": ["openai.chat", "openai.responses", "anthropic.messages"], "geography": ["SE"],
+              "upstream": "fixture", "deployment": "fixture-model" }
+          ]
+        }
+        """;
+
+    public async ValueTask InitializeAsync()
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders();
+        _fixture = builder.Build();
+        FakeFixtureApp.Map(_fixture, new FakeVendorState { ApiKey = FixtureKey, AdminKey = FixtureAdmin }, ["fixture-model"]);
+        await _fixture.StartAsync();
+        _platform = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
+        {
+            b.UseSetting("AIP_EMULATOR_JSON", Seed());
+            b.UseSetting("AIP_DATA_DIR", NewDataDir());
+            b.UseSetting("FIXTURE_KEY", FixtureKey);
+            b.ConfigureTestServices(s => s.AddHttpClient("upstream").ConfigurePrimaryHttpMessageHandler(() => _fixture!.GetTestServer().CreateHandler()));
+            b.ConfigureLogging(l => l.ClearProviders());
+        });
+        _ = _platform.Server;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _platform?.Dispose();
+        if (_fixture is not null) await _fixture.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Probe_against_the_fixture_upstream_fails_no_must()
+    {
+        var options = Options.Parse([PlatformUrl, "--admin-user", Anders, "--inspect", "http://fixture.test/_fake/requests/last",
+            "--inspect-header", $"x-admin-key={FixtureAdmin}", "--fixture", "--project", "probe-fixture"])!;
+        var probe = new Probe(options, _platform!.Server.CreateHandler(), _fixture!.GetTestServer().CreateHandler());
+        try { await probe.RunAsync(); }
+        catch (Exception e) { probe.Stopped = e.Message; }
+        output.WriteLine(probe.Table());
+        Assert.Null(probe.Stopped);
+        var rows = probe.Rows.ToDictionary(r => r.Id);
+        Assert.DoesNotContain(rows.Values, r => r is { Level: "MUST", Result: "FAIL" });
+        // The rows only a fixture upstream can judge are judged here, not left N-A.
+        foreach (var id in new[] { "D9.7-5", "D9.7-6", "D9.8-12", "D9.8-13", "D10.5-1", "D9.2-6", "D9.1-6", "D9.4-6", "D9.8-15", "D6.3-1", "D6.3-2" })
+            Assert.True(rows[id].Result == "PASS", $"{id}: {rows[id].Result} {rows[id].Detail}");
+        // The fixture's planted identifiers never reach a caller in an error body.
+        Assert.False(rows["D9.8-11"] is { Level: "MUST", Result: "FAIL" }, rows["D9.8-11"].Detail);
+    }
+}
