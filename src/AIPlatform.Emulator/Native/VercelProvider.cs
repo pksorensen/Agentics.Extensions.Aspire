@@ -297,8 +297,7 @@ public sealed class VercelProvider : INativeKeyProvider, INativeKeyAdmin, IHoste
         FieldRule.Refuse("models", "a fallback model list routes around the grant", locked: true),
         FieldRule.Refuse("provider", "provider order and filters are set by the platform", locked: true),
         FieldRule.Refuse("provider_options", "provider options are set by the platform", locked: true),
-        FieldRule.Strip("user", "an end-user id lands in the gateway's spend reporting"),
-        FieldRule.Strip("safety_identifier", "an end-user id lands in the gateway's spend reporting"),
+        // user and safety_identifier: the protocol's baseline removes them for every upstream (RequestFields).
     ];
 
     public void PrepareBody(UpstreamConfig upstream, string protocol, string registration, JsonObject body)

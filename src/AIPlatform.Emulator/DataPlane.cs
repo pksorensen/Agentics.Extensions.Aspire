@@ -17,7 +17,9 @@ internal static class DataPlane
 {
     public const string ContextPrefix = "ai-platform-";
     public const string GeographyHeader = "ai-platform-geography";
-    private static readonly string[] Reserved = ["project", "app", "stage", "developer"];
+    // Spec Draft 3 §9.5: user and connector are reserved on every surface (set only by /mcp), so a caller's value is
+    // removed here, never relayed to an upstream that may trust them.
+    private static readonly string[] Reserved = ["project", "app", "stage", "developer", "user", "connector"];
     private static readonly string[] KeyHeaders = ["authorization", "x-api-key", "api-key"];
 
     internal static readonly HashSet<string> HopByHop = new(StringComparer.OrdinalIgnoreCase)
@@ -290,7 +292,14 @@ internal static class DataPlane
         var peek = Native.ModelPeek.Read(raw);
         if (!peek.IsObject)
         {
-            await Fail(Refuse(context, protocol, 400, null, "The request body must be a JSON object.", "invalid_request_error"));
+            await Fail(Refuse(context, protocol, 400, "invalid_request", "The request body must be a JSON object.", "invalid_request_error"));
+            return;
+        }
+        // Two `model` members: the platform would judge one and the upstream might serve the other (spec §9.4), on
+        // either data plane (the full plane's parser would otherwise throw when it sets the model).
+        if (peek.Count > 1)
+        {
+            await Fail(Refuse(context, protocol, 400, "invalid_request", "The request body names 'model' more than once.", "invalid_request_error", "model"));
             return;
         }
         var callerModel = peek.Model;
@@ -342,7 +351,7 @@ internal static class DataPlane
         if (verdict.Refused)
         {
             log.LogInformation("Refused {Field} for {Registration} on {Upstream} ({Protocol})", verdict.Field, reg.Key, upstream.Id, protocol);
-            await Fail(Refuse(context, protocol, 400, null, verdict.Message!, "invalid_request_error", verdict.Field));
+            await Fail(Refuse(context, protocol, 400, verdict.Code, verdict.Message!, "invalid_request_error", verdict.Field));
             return;
         }
         if (upstream.IsPassthrough)

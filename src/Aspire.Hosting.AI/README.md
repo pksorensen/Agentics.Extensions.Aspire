@@ -207,8 +207,9 @@ provider behind it.
 Some request members change where a request is processed, what the model service keeps, what it costs, how it is
 routed or who it is billed to. The platform checks them on every upstream and on both data planes, before the
 request leaves. **A caller who asks for something the platform does not allow gets the platform's `400` naming the
-member** (`error.param` on the OpenAI surfaces, `"<member>: …"` in the message on both): the platform never quietly
-drops or rewrites what the caller explicitly asked for. It only fills in a member the caller left out.
+member** (code `field_not_allowed`; `error.param` on the OpenAI surfaces, `"<member>: …"` in the message on both;
+a ruled member named twice is `invalid_request`): the platform never quietly drops or rewrites what the caller
+explicitly asked for. It only fills in a member the caller left out, and removes an end-user id.
 
 | Protocol | Member | The platform's rule | Why |
 | --- | --- | --- | --- |
@@ -222,8 +223,9 @@ drops or rewrites what the caller explicitly asked for. It only fills in a membe
 | Messages | `service_tier` | `auto` or `standard_only` | Priority Tier capacity is the operator's commitment |
 | Messages | `inference_geo` | Anthropic: `us` when the model is declared `US` (sent when absent), `global` when declared `global`; everywhere else refused | US-only inference is 1.1× and must match the published geography |
 | Messages | `user_profile_id` | refused, always | the platform's own attribution |
+| Chat, Responses | `user`, `safety_identifier` | removed, always (full plane); refused on the passthrough plane | an end-user id reported to the model service: a caller could name a person to a third party (spec Draft 3 §9.10 rule 3) |
+| Messages | `metadata.user_id` | removed, always (full plane); refused on the passthrough plane | as above |
 | Vercel | `providerOptions.gateway`, `models`, `provider`, `provider_options` | refused, always | the gateway's routing, region, retention and training are the platform's |
-| Vercel | `user`, `safety_identifier` | removed (full plane only; Vercel is never passthrough) | reporting labels billed in the operator's spend report, no effect on processing |
 | LiteLLM | `fallbacks`, `context_window_fallbacks`, `content_policy_fallbacks`, `router_settings_override`, `guardrails`, `metadata.guardrails`, `tags`, `metadata.tags`, `user_config`, `api_base`, `base_url` | refused, always | routing (a tag can pick a deployment in another region), guardrails and deployments are the proxy's operator's |
 
 A member removed on the full plane is refused on the passthrough plane, which does not rewrite bodies; a member
@@ -239,8 +241,10 @@ The operator changes a rule per upstream, unless the platform sets the member it
 Anthropic's `inference_geo`): such an attempt stops the platform at start. A rule is keyed by member alone, so on
 an upstream that serves several protocols it replaces each protocol's rule of that name (`service_tier` means
 different values on Chat and Messages): give `protocols` to keep it to one. The Hetzner row (`store: false` sent on
-Responses) is assumed to be accepted by the live service, not measured; `Forward` on `store` for that upstream is
-the way out if it is not.
+Responses) is assumed to be accepted by the live service, not measured; an `Allow` rule on `store` with the value
+`false`, which stops the platform from adding it, is the way out if it is not. `Strip` and `Forward` are refused at
+start for every member in the table above: a member that changes where a request runs, what is kept or what it costs
+is relayed under a rule or refused, never removed and never relayed unchecked (spec Draft 3 §9.10 rule 2).
 
 ```csharp
 ai.WithRequestField("anthropic", "speed", AIRequestFieldAction.Allow, ["standard", "fast"])

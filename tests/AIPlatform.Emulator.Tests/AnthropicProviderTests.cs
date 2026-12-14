@@ -377,7 +377,7 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
         var (_, key) = await RegisterAllAsync(c);
         // What the platform allows goes as it came; nothing is added for a global model.
         var ok = new Dictionary<string, object> { ["model"] = "chat-fast", ["max_tokens"] = 64, ["messages"] = new[] { new { role = "user", content = "Hej" } },
-            ["inference_geo"] = "global", ["speed"] = "standard", ["service_tier"] = "standard_only", ["metadata"] = new { user_id = "opaque-7" } };
+            ["inference_geo"] = "global", ["speed"] = "standard", ["service_tier"] = "standard_only", ["metadata"] = new { trace = "t-7" } };
         Assert.Equal(HttpStatusCode.OK, (await Messages(c, key, ok)).Status);
         Assert.Equal("global", LastSent["inference_geo"]!.GetValue<string>());
         Assert.Equal("standard_only", LastSent["service_tier"]!.GetValue<string>());
@@ -391,7 +391,7 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
             var answer = await Messages(c, key, BodyWith(field, value));
             Assert.Equal(HttpStatusCode.BadRequest, answer.Status);
             Assert.Equal("invalid_request_error", answer.Body!["error"]!["type"]!.GetValue<string>());
-            Assert.StartsWith(field + ":", answer.Body["error"]!["message"]!.GetValue<string>());
+            Assert.StartsWith("field_not_allowed: " + field + ":", answer.Body["error"]!["message"]!.GetValue<string>());
         }
         // Over the OpenAI SDK compatibility endpoint there is no inference_geo at all.
         var compat = await SendAsync(c, HttpMethod.Post, "/openai/v1/chat/completions", null,
@@ -415,7 +415,7 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, (await Messages(c, key, new { model = "chat-us", max_tokens = 64, inference_geo = "us", messages = new[] { new { role = "user", content = "Hej" } } })).Status);
         var global = await Messages(c, key, new { model = "chat-us", max_tokens = 64, inference_geo = "global", messages = new[] { new { role = "user", content = "Hej" } } });
         Assert.Equal(HttpStatusCode.BadRequest, global.Status);
-        Assert.StartsWith("inference_geo:", global.Body!["error"]!["message"]!.GetValue<string>());
+        Assert.StartsWith("field_not_allowed: inference_geo:", global.Body!["error"]!["message"]!.GetValue<string>());
         // count_tokens does not take the member (the API refuses it there); the check still holds.
         Assert.Equal(HttpStatusCode.OK, (await Messages(c, key, new { model = "chat-us", messages = new[] { new { role = "user", content = "Hej" } } }, path: "/anthropic/v1/messages/count_tokens")).Status);
         var counted = (JsonObject)JsonNode.Parse(_state.Seen.Last(s => s.Path.StartsWith("/v1/messages/count_tokens")).Body)!;
@@ -507,11 +507,11 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
             var answer = await Messages(c, key, BodyWith("user_profile_id", value));
             Assert.Equal(HttpStatusCode.BadRequest, answer.Status);
             Assert.Equal("invalid_request_error", answer.Body!["error"]!["type"]!.GetValue<string>());
-            Assert.StartsWith("user_profile_id:", answer.Body["error"]!["message"]!.GetValue<string>());
+            Assert.StartsWith("field_not_allowed: user_profile_id:", answer.Body["error"]!["message"]!.GetValue<string>());
             Assert.DoesNotContain(victim, answer.Body.ToJsonString());
             answer = await Messages(c, key, BodyWith("user_profile_id", value, count: true), path: "/anthropic/v1/messages/count_tokens");
             Assert.Equal(HttpStatusCode.BadRequest, answer.Status);
-            Assert.StartsWith("user_profile_id:", answer.Body!["error"]!["message"]!.GetValue<string>());
+            Assert.StartsWith("field_not_allowed: user_profile_id:", answer.Body!["error"]!["message"]!.GetValue<string>());
         }
         // An escaped member name is the same member.
         var escaped = await SendAsync(c, HttpMethod.Post, "/anthropic/v1/messages", null, null, r =>

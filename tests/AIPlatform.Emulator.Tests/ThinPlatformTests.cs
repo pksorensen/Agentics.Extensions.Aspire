@@ -317,6 +317,92 @@ public sealed class ThinPlatformTests : IAsyncLifetime
         Assert.Empty(_gw.Seen);
     }
 
+    [Theory]
+    [InlineData("full")]
+    [InlineData("passthrough")]
+    public async Task A_duplicate_model_is_invalid_request_on_both_planes_and_reaches_no_upstream(string dataPlane)
+    {
+        var (_, c) = Platform(Seed(dataPlane));
+        var (_, key, _) = await RegisterAllAsync(c);
+        // Spec §9.4 [D9.4-6]: on the full plane the parser used to throw here (an unshaped 500).
+        var twice = await RawChat(c, key, """{"model":"gw-chat","messages":[],"model":"vendor/other"}""");
+        Assert.Equal(HttpStatusCode.BadRequest, twice.Status);
+        Assert.Equal("invalid_request", twice.Body!["error"]!["code"]!.GetValue<string>());
+        var notAnObject = await RawChat(c, key, "[]");
+        Assert.Equal("invalid_request", notAnObject.Body!["error"]!["code"]!.GetValue<string>());
+        Assert.Empty(_gw.Seen);
+    }
+
+    [Theory]
+    [InlineData("full")]
+    [InlineData("passthrough")]
+    public async Task A_refused_member_carries_field_not_allowed_and_one_named_twice_invalid_request(string dataPlane)
+    {
+        var (_, c) = Platform(Seed(dataPlane));
+        var (_, key, _) = await RegisterAllAsync(c);
+        var refused = await RawChat(c, key, """{"model":"gw-chat","messages":[],"service_tier":"priority"}""");
+        Assert.Equal((HttpStatusCode.BadRequest, "field_not_allowed", "service_tier"),
+            (refused.Status, refused.Body!["error"]!["code"]!.GetValue<string>(), refused.Body!["error"]!["param"]!.GetValue<string>()));
+        var twice = await RawChat(c, key, """{"model":"gw-chat","messages":[],"store":false,"store":true}""");
+        Assert.Equal((HttpStatusCode.BadRequest, "invalid_request"), (twice.Status, twice.Body!["error"]!["code"]!.GetValue<string>()));
+        var messages = await RawChat(c, key, """{"model":"gw-chat","max_tokens":16,"messages":[],"speed":"fast"}""", "/anthropic/v1/messages");
+        Assert.Equal(HttpStatusCode.BadRequest, messages.Status);
+        Assert.StartsWith("field_not_allowed: speed:", messages.Body!["error"]!["message"]!.GetValue<string>());
+        Assert.Empty(_gw.Seen);
+    }
+
+    [Theory]
+    [InlineData("full")]
+    [InlineData("passthrough")]
+    public async Task A_callers_end_user_id_never_reaches_the_upstream(string dataPlane)
+    {
+        var (_, c) = Platform(Seed(dataPlane));
+        var (_, key, _) = await RegisterAllAsync(c);
+        // Spec §9.10 rule 3: platform-owned whether or not the platform sets one; removed where the body is rewritten.
+        var chat = await RawChat(c, key, """{"model":"gw-chat","messages":[],"user":"mikkel.lund@tangkraft.test","temperature":0.2}""");
+        var messages = await RawChat(c, key, """{"model":"gw-chat","max_tokens":16,"messages":[],"metadata":{"user_id":"mikkel.lund@tangkraft.test","trace":"t1"}}""", "/anthropic/v1/messages");
+        if (dataPlane == "passthrough")
+        {
+            Assert.Equal((HttpStatusCode.BadRequest, "field_not_allowed"), (chat.Status, chat.Body!["error"]!["code"]!.GetValue<string>()));
+            Assert.Equal(HttpStatusCode.BadRequest, messages.Status);
+            Assert.Empty(_gw.Seen);
+            return;
+        }
+        Assert.Equal(HttpStatusCode.OK, chat.Status);
+        Assert.Equal(HttpStatusCode.OK, messages.Status);
+        var seen = _gw.Seen.ToArray();
+        Assert.Equal(2, seen.Length);
+        var sentChat = JsonNode.Parse(seen[0].Body)!.AsObject();
+        Assert.False(sentChat.ContainsKey("user"));
+        Assert.Equal(0.2, sentChat["temperature"]!.GetValue<double>());
+        var sentMessages = JsonNode.Parse(seen[1].Body)!.AsObject();
+        Assert.False(sentMessages["metadata"]!.AsObject().ContainsKey("user_id"));
+        Assert.Equal("t1", sentMessages["metadata"]!["trace"]!.GetValue<string>());
+        Assert.DoesNotContain("tangkraft.test", Encoding.UTF8.GetString(seen[1].Body));
+    }
+
+    [Fact]
+    public async Task A_forged_reserved_caller_context_header_is_removed_on_inference()
+    {
+        var (_, c) = Platform(Seed().Replace("\"dataPlane\": \"full\"", "\"dataPlane\": \"full\", \"callerContext\": true"));
+        var (_, key, _) = await RegisterAllAsync(c);
+        var r = await SendAsync(c, HttpMethod.Post, "/openai/v1/chat/completions", null, null, m =>
+        {
+            m.Content = new StringContent("""{"model":"gw-chat","messages":[]}""", Encoding.UTF8, "application/json");
+            m.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+            // Spec §9.5: user and connector are set only by /mcp, and reserved on every surface.
+            m.Headers.TryAddWithoutValidation("ai-platform-user", "sara.holt@tangkraft.test");
+            m.Headers.TryAddWithoutValidation("ai-platform-connector", "field-service");
+            m.Headers.TryAddWithoutValidation("ai-platform-ticket", "TK-4411");
+        });
+        Assert.Equal(HttpStatusCode.OK, r.Status);
+        var sent = _gw.Last!.Headers;
+        Assert.False(sent.ContainsKey("ai-platform-user"));
+        Assert.False(sent.ContainsKey("ai-platform-connector"));
+        Assert.True(sent.ContainsKey("ai-platform-ticket"));
+        Assert.True(sent.ContainsKey("ai-platform-project"));
+    }
+
     [Fact]
     public async Task Passthrough_turns_a_refused_upstream_key_into_502_and_passes_other_upstream_errors_through()
     {

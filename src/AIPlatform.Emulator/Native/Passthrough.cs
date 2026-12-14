@@ -36,12 +36,7 @@ internal static class Passthrough
         var ct = context.RequestAborted;
         Task Fail(int status, string message, string type) => DataPlane.Refuse(context, protocol, status, null, message, type).ExecuteAsync(context);
 
-        // Two `model` members: the platform would judge one and the upstream might serve the other.
-        if (peek.Count > 1)
-        {
-            await Fail(400, "The request body names 'model' more than once.", "invalid_request_error");
-            return;
-        }
+        // Two `model` members were refused before the plane was chosen (DataPlane.Inference).
 
         // The body as it came, except the bytes of the model value when the upstream calls the model something else.
         var body = peek.Model == model.Deployment ? raw : ModelPeek.Replace(raw, peek, model.Deployment);

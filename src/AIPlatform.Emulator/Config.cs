@@ -583,6 +583,11 @@ public sealed class UpstreamConfig
             if (field is null) throw new InvalidOperationException($"{where}: needs an action.");
             var reason = string.IsNullOrWhiteSpace(field.Reason) ? "the operator's rule for this upstream" : field.Reason.Trim();
             var action = (field.Action ?? "").Trim().ToLowerInvariant();
+            // Spec §9.10 rule 2: a location, retention, price or data-access member the caller sent is relayed under a
+            // rule or refused, never removed and never relayed unchecked. The baseline's members are all of those
+            // classes (its attribution members are locked anyway), so an operator may not strip or forward them.
+            if (action is "strip" or "forward" && global::AIPlatform.Emulator.Native.RequestFields.BaselinePaths.Contains(path))
+                throw new InvalidOperationException($"{where}: '{action}' would {(action == "strip" ? "silently remove" : "relay without a rule")} a member that changes where a request runs, what is kept or what it costs. Use refuse, allow or pin.");
             global::AIPlatform.Emulator.Native.FieldRule rule;
             switch (action)
             {

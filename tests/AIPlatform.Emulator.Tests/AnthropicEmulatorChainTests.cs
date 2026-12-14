@@ -281,7 +281,7 @@ public sealed class AnthropicEmulatorChainTests : IAsyncLifetime
         var fast = await SendAsync(c, HttpMethod.Post, "/anthropic/v1/messages", null,
             new { model = "chat-us", max_tokens = 64, speed = "fast", messages = new[] { new { role = "user", content = "Hallo" } } }, Headers);
         Assert.Equal(HttpStatusCode.BadRequest, fast.Status);
-        Assert.StartsWith("speed:", fast.Body!["error"]!["message"]!.GetValue<string>());
+        Assert.StartsWith("field_not_allowed: speed:", fast.Body!["error"]!["message"]!.GetValue<string>());
         AssertNoKeyLeaked();
     }
 

@@ -168,9 +168,12 @@ public sealed class OpenAIProviderTests : IAsyncLifetime
     {
         var (_, c) = Platform(Seed(dataPlane));
         var (_, key, _) = await RegisterAllAsync(c);
-        Assert.Equal(HttpStatusCode.OK, (await Raw(c, key, """{"model":"chat","messages":[{"role":"user","content":"Hej"}],"service_tier":"default","user":"u-1"}""")).Status);
+        Assert.Equal(HttpStatusCode.OK, (await Raw(c, key, """{"model":"chat","messages":[{"role":"user","content":"Hej"}],"service_tier":"default"}""")).Status);
         Assert.Null(LastSent["store"]);                               // chat completions are not stored by default: nothing added
-        Assert.Equal("u-1", LastSent["user"]!.GetValue<string>());     // the caller's own end-user id for OpenAI's abuse checks stays
+        // An end-user id is the platform's (spec Draft 3 §9.10 rule 3): removed where the body is rewritten, refused where it is not.
+        var named = await Raw(c, key, """{"model":"chat","messages":[{"role":"user","content":"Hej"}],"user":"u-1"}""");
+        if (dataPlane == "full") { Assert.Equal(HttpStatusCode.OK, named.Status); Assert.Null(LastSent["user"]); }
+        else Assert.Equal(HttpStatusCode.BadRequest, named.Status);
         foreach (var (json, field) in new[]
         {
             ("""{"model":"chat","messages":[{"role":"user","content":"Hej"}],"store":true}""", "store"),
@@ -197,6 +200,24 @@ public sealed class OpenAIProviderTests : IAsyncLifetime
         var refused = await Raw(c, key, """{"model":"chat","input":"Hej","prompt_cache_retention":"24h"}""", "/openai/v1/responses");
         Assert.Equal(HttpStatusCode.BadRequest, refused.Status);
         Assert.Contains("Tangkraft keeps no cache beyond memory", refused.Body!["error"]!["message"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData("store", "strip")]
+    [InlineData("service_tier", "forward")]
+    [InlineData("background", "strip")]
+    public void An_operator_may_not_remove_or_pass_unchecked_a_member_the_platform_rules(string member, string action)
+    {
+        // Spec Draft 3 §9.10 rule 2: such a member is relayed under a rule or refused, never silently dropped.
+        var failure = Assert.ThrowsAny<Exception>(() => Platform(WithPlane(Seed(), $$"""{ "{{member}}": { "action": "{{action}}" } }""")));
+        Assert.Contains($"requestFields '{member}'", failure.ToString());
+    }
+
+    [Fact]
+    public void An_operator_may_not_relax_the_end_user_id_rule()
+    {
+        var failure = Assert.ThrowsAny<Exception>(() => Platform(WithPlane(Seed(), """{ "user": { "action": "forward" } }""")));
+        Assert.Contains("requestFields 'user'", failure.ToString());
     }
 
     [Fact]

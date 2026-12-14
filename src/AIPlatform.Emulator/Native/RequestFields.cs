@@ -73,6 +73,11 @@ public static class RequestFields
 {
     public const string OwnedReason = "set by the platform; a request must not carry it.";
 
+    /// <summary>An end-user id at the model service (spec §9.10 rule 3): platform-owned whether or not the platform
+    /// sets one, because a caller could otherwise name a person to a third party. Removed on the full plane (it
+    /// changes nothing about how the request is processed), refused on the passthrough plane.</summary>
+    public const string AttributionReason = "an end-user id is reported to the model service; it is set by the platform, never by a request";
+
     private static readonly FieldRule[] Responses =
     [
         FieldRule.Pin("store", false, "a stored response is kept by the model service (OpenAI: 30 days of application state); this platform keeps nothing there"),
@@ -81,6 +86,8 @@ public static class RequestFields
         FieldRule.Refuse("conversation", "a conversation is state stored at the model service"),
         FieldRule.Refuse("prompt", "it names a prompt stored in the model service account, which every registration of this upstream shares"),
         FieldRule.Allow("service_tier", "another service tier changes the price and how the request is processed", "auto", "default"),
+        FieldRule.Strip("user", AttributionReason, locked: true),
+        FieldRule.Strip("safety_identifier", AttributionReason, locked: true),
     ];
 
     private static readonly FieldRule[] Chat =
@@ -89,6 +96,8 @@ public static class RequestFields
         FieldRule.Allow("service_tier", "another service tier changes the price and how the request is processed", "auto", "default"),
         // Azure OpenAI "on your data": the service itself calls a search index or database the caller names.
         FieldRule.Refuse("data_sources", "it makes the model service read from a data source the caller names"),
+        FieldRule.Strip("user", AttributionReason, locked: true),
+        FieldRule.Strip("safety_identifier", AttributionReason, locked: true),
     ];
 
     private static readonly FieldRule[] Messages =
@@ -97,7 +106,14 @@ public static class RequestFields
         FieldRule.Refuse("inference_geo", "where inference runs follows the model's declared geography; this upstream offers no choice"),
         FieldRule.Allow("speed", "fast mode is priced at a premium", "standard"),
         FieldRule.Allow("service_tier", "priority capacity is the operator's commitment", "auto", "standard_only"),
+        FieldRule.Strip("metadata.user_id", AttributionReason, locked: true),
     ];
+
+    /// <summary>Every member any protocol's baseline rules (location, retention, price, data access, attribution).
+    /// An operator may tighten or widen their values, but may not have the platform remove one of them nor relay it
+    /// without a rule (spec §9.10 rule 2): a configuration that tries stops the platform at start.</summary>
+    public static readonly IReadOnlySet<string> BaselinePaths =
+        new HashSet<string>(Responses.Concat(Chat).Concat(Messages).Select(r => r.Path), StringComparer.Ordinal);
 
     /// <summary>The rules every upstream gets for <paramref name="protocol"/>.</summary>
     public static IReadOnlyList<FieldRule> Baseline(string protocol) => protocol switch
@@ -131,6 +147,11 @@ public static class RequestFields
     {
         public static readonly Verdict Pass = new(null, null, [], []);
         public bool Refused => Field is not null;
+        /// <summary>The body is malformed for the check (a ruled member named twice, a body the reader cannot walk):
+        /// spec §9.8 <c>invalid_request</c>, not <c>field_not_allowed</c>.</summary>
+        public bool Malformed { get; init; }
+        /// <summary>The protocol code of a refusal (spec §9.8).</summary>
+        public string? Code => !Refused ? null : Malformed ? "invalid_request" : "field_not_allowed";
         public bool Changes => Strip.Count > 0 || Inserts.Count > 0;
     }
 
@@ -156,7 +177,7 @@ public static class RequestFields
                 reader.Read();
                 if (tops.Contains(name))
                 {
-                    if (found.ContainsKey(name)) return new Verdict(name, $"{name}: named more than once.", [], []);
+                    if (found.ContainsKey(name)) return new Verdict(name, $"{name}: named more than once.", [], []) { Malformed = true };
                     var start = (int)reader.TokenStartIndex;
                     reader.Skip();
                     found[name] = new Slice(start, (int)reader.BytesConsumed - start);
@@ -169,7 +190,7 @@ public static class RequestFields
         // check runs; this is the second lock, not the first.
         catch (Exception e) when (e is JsonException or InvalidOperationException or ArgumentException)
         {
-            return new Verdict("body", "The request body is not JSON this platform can read; nothing was sent.", [], []);
+            return new Verdict("body", "The request body is not JSON this platform can read; nothing was sent.", [], []) { Malformed = true };
         }
 
         var strip = new List<string>();
@@ -183,18 +204,18 @@ public static class RequestFields
                 JsonNode? top;
                 // The slice is valid JSON (the reader walked it), so a parse failure is a member named twice inside it.
                 try { top = JsonNode.Parse(json.Slice(slice.Start, slice.Length)); }
-                catch (JsonException) { return new Verdict(rule.Top, $"{rule.Top}: a member is named more than once.", [], []); }
+                catch (JsonException) { return new Verdict(rule.Top, $"{rule.Top}: a member is named more than once.", [], []) { Malformed = true }; }
                 if (rule.Child is null) (value, present) = (top, top is not null);
                 else if (top is JsonObject parent)
                 {
                     try
                     {
                         // A duplicate member inside the parent throws on first access.
-                        if (parent.Count(p => p.Key == rule.Child) > 1) return new Verdict(rule.Path, $"{rule.Path}: named more than once.", [], []);
+                        if (parent.Count(p => p.Key == rule.Child) > 1) return new Verdict(rule.Path, $"{rule.Path}: named more than once.", [], []) { Malformed = true };
                         value = parent[rule.Child];
                         present = value is not null;
                     }
-                    catch (ArgumentException) { return new Verdict(rule.Path, $"{rule.Path}: named more than once.", [], []); }
+                    catch (ArgumentException) { return new Verdict(rule.Path, $"{rule.Path}: named more than once.", [], []) { Malformed = true }; }
                 }
             }
 
