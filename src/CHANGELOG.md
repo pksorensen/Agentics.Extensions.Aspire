@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.6.0](https://github.com/pksorensen/Agentics.Extensions.Aspire/compare/v0.5.1...v0.6.0) (2026-12-14)
+
+
+### ⚠ BREAKING CHANGES
+
+* **ai:** requests that carried a 1-hour cache TTL, hosted tools (web search, code execution, MCP, file search), stored files or stored responses inside nested members used to be forwarded and now get 400 field_not_allowed naming the member. Operators can allow a family per platform with requestFields.
+
+### Features
+
+* **apim:** enforce the request member rules in the gateway ([e6d7815](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/e6d7815988d99273349b0d58add91cb3f4d17466))
+* **emulator:** rule nested request members by path, with array wildcards and typed tool lists ([ab17c3f](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/ab17c3ffdfb5c7d623385dae8f7749462d97a868))
+
+
+### Bug Fixes
+
+* **ai:** refuse nested members that change retention, price or data access ([122cbbf](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/122cbbf4a8eae80f46ce4ae03a17d0309ee712a3))
+* **emulator,apim:** close nested request member gaps and admit only exact APIM paths ([d8473da](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/d8473dafe56b123bbed939fa65127da7d5326847))
+
 ## [0.5.1](https://github.com/pksorensen/Agentics.Extensions.Aspire/compare/v0.5.0...v0.5.1) (2026-12-14)
 
 
