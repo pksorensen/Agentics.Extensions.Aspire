@@ -1,0 +1,358 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Aspire.Hosting.Scaleway;
+using Aspire.Hosting.Scaleway.Emulator;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
+namespace Scaleway.Emulator.Tests;
+
+/// <summary>
+/// The whole chain with no Scaleway account: the AI platform in front of the Scaleway emulator (the one
+/// <c>AddScaleway(...).RunAsEmulator()</c> runs), both in-process on TestServers. It checks that the platform's
+/// Scaleway provider and the emulator agree: the three surfaces through the shared key, a Project in the URL, a pool of
+/// two moving off a key Scaleway refuses (403), a locked model (423) as the platform's 503, the Project rate limit
+/// (429) relayed, the service's headers kept back, and no secret key or Project id in any answer or log line.
+/// </summary>
+[Collection(nameof(PlatformChainCollection))]
+public sealed class PlatformChainTests : IAsyncLifetime
+{
+    // Made up, in Scaleway's shapes; not real keys.
+    private const string SharedKey = "00000000-0000-4000-8000-00000000c0a1";
+    private const string PoolKey = "00000000-0000-4000-8000-00000000c0b2";
+    private const string Project = "11111111-2222-4333-8444-555555555555";
+    private const string PlatformUrl = "http://localhost:7300";
+    private const string Mikkel = "mikkel.lund@tangkraft.test";
+    private const string Anders = "anders.berg@tangkraft.test";
+
+    private WebApplication? _scaleway;
+    private readonly List<IDisposable> _platforms = [];
+    private readonly List<(string What, string Text)> _seen = [];
+    private readonly List<string> _logs = [];
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private ScalewayState Service => _scaleway!.Services.GetRequiredService<ScalewayState>();
+
+    private async Task StartScalewayAsync(ScalewayBehaviour? behaviour = null)
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders();
+        var seed = new ScalewaySeed([new("tangkraft-shared", "SCWTANGKRAFT0000000A", SharedKey), new("tangkraft-pool-b", "SCWTANGKRAFT0000000B", PoolKey)],
+            Project, behaviour ?? new ScalewayBehaviour());
+        builder.Configuration[ScalewayEmulatorExtensions.SeedKey] = JsonSerializer.Serialize(seed);
+        builder.Configuration[ScalewayEmulatorExtensions.DataDirKey] = "";
+        builder.Services.AddScalewayEmulator(builder.Configuration);
+        _scaleway = builder.Build();
+        _scaleway.MapScalewayEmulator();
+        await _scaleway.StartAsync(Ct);
+    }
+
+    public ValueTask InitializeAsync() => ValueTask.CompletedTask;
+
+    public async ValueTask DisposeAsync()
+    {
+        foreach (var p in _platforms) p.Dispose();
+        if (_scaleway is not null) await _scaleway.DisposeAsync();
+    }
+
+    private static string Seed(string settings, string baseUrl = "http://scaleway-emulator.test/v1", string pool = "", string geography = "EU", string chatProtocols = "\"openai.chat\", \"openai.responses\"", string dataPlane = "full") => $$"""
+        {
+          "publicUrl": "{{PlatformUrl}}",
+          "platform": { "name": "Tangkraft AI", "operator": "Tangkraft IT", "instance": "twin" },
+          "demoApproval": true,
+          "selfServiceProjects": true,
+          "users": [ { "username": "{{Mikkel}}", "name": "Mikkel Lund" }, { "username": "{{Anders}}", "name": "Anders Berg", "admin": true } ],
+          "clients": [ { "clientId": "aip-cli", "grants": ["device_code", "refresh_token"] } ],
+          "projectPolicy": { "dataBoundary": ["EU"] },
+          "upstreams": [
+            { "id": "scaleway", "kind": "openai-compatible", "baseUrl": "{{baseUrl}}",
+              "apiKeyVariable": "SCW_SECRET_KEY", "dataPlane": "{{dataPlane}}",
+              "native": { "kind": "scaleway", {{pool}} "settings": { {{settings}} } } }
+          ],
+          "models": [
+            { "id": "chat-eu", "family": "mistral-small", "kinds": ["chat"], "protocols": [{{chatProtocols}}], "geography": ["{{geography}}"], "upstream": "scaleway", "deployment": "mistral-small-3.2-24b-instruct-2506" },
+            { "id": "chat-gone", "family": "retired", "kinds": ["chat"], "protocols": ["openai.chat"], "geography": ["EU"], "upstream": "scaleway", "deployment": "tangkraft-retired-1" },
+            { "id": "embed-eu", "family": "bge", "kinds": ["embedding"], "protocols": ["openai.embeddings"], "geography": ["EU"], "upstream": "scaleway", "deployment": "bge-multilingual-gemma2" }
+          ],
+          "mirrorIntervalSeconds": 3600
+        }
+        """;
+
+    private WebApplicationFactory<Program> Factory(string seed, Dictionary<string, string>? extra = null)
+    {
+        var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
+        {
+            b.UseSetting("AIP_EMULATOR_JSON", seed);
+            b.UseSetting("AIP_DATA_DIR", Path.Combine(AppContext.BaseDirectory, "aip-chain-data", Guid.NewGuid().ToString("n")));
+            b.UseSetting("SCW_SECRET_KEY", SharedKey);
+            foreach (var (k, v) in extra ?? []) b.UseSetting(k, v);
+            b.ConfigureTestServices(s => s.AddHttpClient("upstream").ConfigurePrimaryHttpMessageHandler(() => _scaleway!.GetTestServer().CreateHandler()));
+            b.ConfigureLogging(l =>
+            {
+                l.ClearProviders();
+                l.SetMinimumLevel(LogLevel.Trace);
+                l.AddProvider(new LogCapture(_logs));
+            });
+        });
+        _platforms.Add(factory);
+        return factory;
+    }
+
+    private HttpClient Platform(string seed, Dictionary<string, string>? extra = null) => Factory(seed, extra).CreateDefaultClient(new Recorder(_seen));
+
+    // ---- the platform's protocol, as a developer reaches it ----
+
+    private static async Task<(HttpStatusCode Status, JsonNode? Body, HttpResponseMessage Response)> SendAsync(
+        HttpClient client, HttpMethod method, string url, string? bearer = null, object? body = null)
+    {
+        var request = new HttpRequestMessage(method, url);
+        if (bearer is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
+        if (body is JsonNode node) request.Content = new StringContent(node.ToJsonString(), Encoding.UTF8, "application/json");
+        else if (body is not null) request.Content = JsonContent.Create(body);
+        var response = await client.SendAsync(request, Ct);
+        var text = await response.Content.ReadAsStringAsync(Ct);
+        JsonNode? parsed = null;
+        if (text.Length > 0 && text.TrimStart() is ['{' or '[', ..]) parsed = JsonNode.Parse(text);
+        return (response.StatusCode, parsed, response);
+    }
+
+    private static async Task<(HttpStatusCode Status, JsonObject Body)> PostFormAsync(HttpClient client, string url, Dictionary<string, string> form)
+    {
+        using var response = await client.PostAsync(url, new FormUrlEncodedContent(form), Ct);
+        return (response.StatusCode, (JsonNode.Parse(await response.Content.ReadAsStringAsync(Ct)) as JsonObject)!);
+    }
+
+    private static string Base64Url(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    private static async Task<string> TokenAsync(HttpClient client, string username, string scope = "ai.develop")
+    {
+        var verifier = Base64Url(RandomNumberGenerator.GetBytes(32));
+        var challenge = Base64Url(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
+        var code = await PostFormAsync(client, "/idp/device/code", new()
+        {
+            ["client_id"] = "aip-cli", ["scope"] = scope, ["resource"] = PlatformUrl, ["code_challenge"] = challenge, ["code_challenge_method"] = "S256",
+        });
+        Assert.Equal(HttpStatusCode.OK, code.Status);
+        var approve = await client.PostAsJsonAsync("/x/agentics/demo/device/approve", new { userCode = code.Body["user_code"]!.GetValue<string>(), username }, Ct);
+        Assert.Equal(HttpStatusCode.NoContent, approve.StatusCode);
+        var token = await PostFormAsync(client, "/idp/token", new()
+        {
+            ["grant_type"] = "urn:ietf:params:oauth:grant-type:device_code", ["client_id"] = "aip-cli",
+            ["device_code"] = code.Body["device_code"]!.GetValue<string>(), ["resource"] = PlatformUrl, ["code_verifier"] = verifier,
+        });
+        Assert.Equal(HttpStatusCode.OK, token.Status);
+        return token.Body["access_token"]!.GetValue<string>();
+    }
+
+    private static async Task<string> RegisterAsync(HttpClient c)
+    {
+        var token = await TokenAsync(c, Mikkel);
+        Assert.True((await SendAsync(c, HttpMethod.Post, "/api/v1/projects", token, new { id = "kundeservice", displayName = "kundeservice", tier = "experiment" })).Status
+            is HttpStatusCode.Created or HttpStatusCode.Conflict);
+        Assert.True((await SendAsync(c, HttpMethod.Put, "/api/v1/projects/kundeservice/apps/assistent", token, new { displayName = "assistent" })).Status
+            is HttpStatusCode.Created or HttpStatusCode.OK);
+        var grant = await SendAsync(c, HttpMethod.Put, "/api/v1/projects/kundeservice/apps/assistent/stages/dev", token, new
+        {
+            roles = new object[] { new { name = "chat-eu" }, new { name = "chat-gone" }, new { name = "embed-eu", kind = "embedding", protocols = new[] { "openai.embeddings" } } },
+            dataBoundary = new[] { "EU" },
+        });
+        Assert.Equal(HttpStatusCode.OK, grant.Status);
+        Assert.Equal("active", grant.Body!["status"]!.GetValue<string>());
+        var mint = await SendAsync(c, HttpMethod.Post, "/api/v1/projects/kundeservice/apps/assistent/stages/dev/credentials", token, new { label = "chain" });
+        Assert.Equal(HttpStatusCode.Created, mint.Status);
+        return mint.Body!["key"]!.GetValue<string>();
+    }
+
+    private static Task<(HttpStatusCode Status, JsonNode? Body, HttpResponseMessage Response)> Chat(HttpClient c, string key, string model = "chat-eu", bool stream = false) =>
+        SendAsync(c, HttpMethod.Post, "/openai/v1/chat/completions", key, stream
+            ? new { model, stream = true, messages = new[] { new { role = "user", content = "Sig hej." } } }
+            : new { model, messages = new[] { new { role = "user", content = "Sig hej." } } });
+
+    private void AssertNothingLeaked()
+    {
+        Assert.NotEmpty(_seen);
+        foreach (var (what, text) in _seen)
+        {
+            foreach (var secret in new[] { SharedKey, PoolKey, Project, "SCWTANGKRAFT" })
+                Assert.False(text.Contains(secret, StringComparison.OrdinalIgnoreCase), $"{what} carries a Scaleway secret, access key or the Project id.");
+            Assert.False(text.Contains("x-ratelimit-", StringComparison.OrdinalIgnoreCase), $"{what} carries the operator's rate-limit headers.");
+            Assert.False(text.Contains("envoy", StringComparison.OrdinalIgnoreCase), $"{what} names the service's proxy.");
+            Assert.False(text.Contains("x-request-id", StringComparison.OrdinalIgnoreCase), $"{what} carries the service's request id.");
+        }
+        List<string> logs;
+        lock (_logs) logs = [.. _logs];
+        Assert.Contains(logs, l => l.Contains("System.Net.Http.HttpClient.upstream", StringComparison.Ordinal));
+        foreach (var secret in new[] { SharedKey, PoolKey })
+            Assert.DoesNotContain(logs, l => l.Contains(secret, StringComparison.OrdinalIgnoreCase));
+    }
+
+    // =========================================================================================
+
+    [Fact]
+    public async Task Shared_mode_serves_the_three_surfaces_from_the_emulator_in_one_Project()
+    {
+        await StartScalewayAsync();
+        var c = Platform(Seed("\"upstreamKeys\": \"shared\"", baseUrl: $"http://scaleway-emulator.test/{Project}/v1"));
+        var key = await RegisterAsync(c);
+
+        var chat = await Chat(c, key);
+        Assert.Equal(HttpStatusCode.OK, chat.Status);
+        Assert.Equal("chat-eu", chat.Body!["model"]!.GetValue<string>());
+        Assert.Contains("Emulated reply", chat.Body["choices"]![0]!["message"]!["content"]!.GetValue<string>());
+        Assert.Equal(HttpStatusCode.OK, (await Chat(c, key, stream: true)).Status);
+        var responses = await SendAsync(c, HttpMethod.Post, "/openai/v1/responses", key, new { model = "chat-eu", input = "Sig hej." });
+        Assert.Equal(HttpStatusCode.OK, responses.Status);
+        var embed = await SendAsync(c, HttpMethod.Post, "/openai/v1/embeddings", key, new { model = "embed-eu", input = "Tangkraft" });
+        Assert.Equal((HttpStatusCode.OK, "embed-eu"), (embed.Status, embed.Body!["model"]!.GetValue<string>()));
+
+        var served = Service.Requests.Where(r => r.Status == 200).ToList();
+        Assert.True(served.Count >= 4);
+        Assert.All(served, r => Assert.Equal(("tangkraft-shared", Project), (r.KeyName, r.ProjectInPath)));
+        // Responses goes stateless: the platform pins store=false.
+        Assert.Contains(Service.Requests, r => r.Path == "/v1/responses" && r.Body!.Contains("\"store\":false", StringComparison.Ordinal));
+
+        // A model the service does not serve: the platform's 502, not the service's 422.
+        Assert.Equal(HttpStatusCode.BadGateway, (await Chat(c, key, "chat-gone")).Status);
+
+        // No Messages surface for a Scaleway model.
+        var messages = await SendAsync(c, HttpMethod.Post, "/anthropic/v1/messages", key, new { model = "chat-eu", max_tokens = 16, messages = new[] { new { role = "user", content = "x" } } });
+        Assert.NotEqual(HttpStatusCode.OK, messages.Status);
+
+        var admin = await TokenAsync(c, Anders, "ai.develop ai.admin");
+        var report = await SendAsync(c, HttpMethod.Get, "/api/v1/admin/upstreams/scaleway/native-usage", admin);
+        Assert.Equal(HttpStatusCode.OK, report.Status);
+        Assert.Equal(("shared", true), (report.Body!["mode"]!.GetValue<string>(), report.Body["projectScoped"]!.GetValue<bool>()));
+        AssertNothingLeaked();
+    }
+
+    [Fact]
+    public async Task A_pool_of_two_spreads_over_both_keys_and_moves_off_one_Scaleway_refuses()
+    {
+        await StartScalewayAsync();
+        var c = Platform(Seed("\"upstreamKeys\": \"pool\"", pool: "\"poolKeyVariables\": [\"SCW_SECRET_KEY_2\"],"), new() { ["SCW_SECRET_KEY_2"] = PoolKey });
+        var key = await RegisterAsync(c);
+
+        for (var i = 0; i < 4; i++) Assert.Equal(HttpStatusCode.OK, (await Chat(c, key)).Status);
+        var served = Service.Keys.ToDictionary(k => k.Name, k => k.Requests);
+        Assert.True(served["tangkraft-shared"] >= 1 && served["tangkraft-pool-b"] >= 1, "both pool keys served");
+
+        // The key loses its permission behind the platform's back: 403, the pool skips it, the caller sees nothing.
+        Assert.True(Service.SetKey("tangkraft-pool-b", null, false, revoked: true, resetUsage: false));
+        Service.ClearRequests();
+        for (var i = 0; i < 3; i++) Assert.Equal(HttpStatusCode.OK, (await Chat(c, key)).Status);
+        Assert.Equal("tangkraft-shared", Service.Requests.Last().KeyName);
+
+        var admin = await TokenAsync(c, Anders, "ai.develop ai.admin");
+        var report = await SendAsync(c, HttpMethod.Get, "/api/v1/admin/upstreams/scaleway/native-usage", admin);
+        Assert.Equal("pool", report.Body!["mode"]!.GetValue<string>());
+        var keys = report.Body["keys"]!.AsArray();
+        Assert.Equal(["pool-0", "pool-1"], keys.Select(k => k!["key"]!.GetValue<string>()));
+        Assert.NotNull(keys[1]!["skippedUntil"]);
+        AssertNothingLeaked();
+    }
+
+    [Fact]
+    public async Task A_shared_key_Scaleway_refuses_is_the_platforms_502_never_invalid_credential()
+    {
+        await StartScalewayAsync();
+        var c = Platform(Seed("\"upstreamKeys\": \"shared\""));
+        var key = await RegisterAsync(c);
+        Assert.True(Service.SetKey("tangkraft-shared", null, false, revoked: true, resetUsage: false));
+        var refused = await Chat(c, key);
+        Assert.Equal(HttpStatusCode.BadGateway, refused.Status);
+        Assert.NotEqual("invalid_credential", refused.Body!["error"]!["code"]?.ToString());
+        Assert.DoesNotContain("insufficient permissions", refused.Body.ToJsonString());
+        AssertNothingLeaked();
+    }
+
+    [Fact]
+    public async Task A_locked_model_is_503_with_Retry_After_and_the_Project_rate_limit_is_429()
+    {
+        await StartScalewayAsync(new ScalewayBehaviour(RequestsPerMinute: 2));
+        var c = Platform(Seed("\"upstreamKeys\": \"shared\", \"lockedRetrySeconds\": \"120\""));
+        var key = await RegisterAsync(c);
+        Assert.Equal(HttpStatusCode.OK, (await Chat(c, key)).Status);
+        Assert.Equal(HttpStatusCode.OK, (await Chat(c, key)).Status);
+        var limited = await Chat(c, key);
+        Assert.Equal(HttpStatusCode.TooManyRequests, limited.Status);
+        Assert.NotNull(limited.Response.Headers.RetryAfter);
+
+        Service.SetAccount(locked: true, requestsPerMinute: 0, tokensPerMinute: null);
+        var locked = await SendAsync(c, HttpMethod.Post, "/openai/v1/embeddings", key, new { model = "embed-eu", input = "Tangkraft" });
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, locked.Status);
+        Assert.Equal(TimeSpan.FromSeconds(120), locked.Response.Headers.RetryAfter!.Delta);
+        AssertNothingLeaked();
+    }
+
+    [Fact]
+    public async Task An_upstream_error_body_is_relayed_with_the_Project_id_taken_out()
+    {
+        await StartScalewayAsync();
+        Service.AddFault(new ScalewayFault(400, Type: "bad_request", Message: $"project {Project} rejected the request for key {SharedKey}"));
+        var c = Platform(Seed("\"upstreamKeys\": \"shared\"", baseUrl: $"http://scaleway-emulator.test/{Project}/v1"));
+        var key = await RegisterAsync(c);
+        var relayed = await Chat(c, key);
+        Assert.Equal(HttpStatusCode.BadRequest, relayed.Status);
+        var message = relayed.Body!["error"]!["message"]!.GetValue<string>();
+        Assert.Contains("[redacted]", message);
+        AssertNothingLeaked();
+    }
+
+    [Theory]
+    [InlineData("\"upstreamKeys\": \"registration\"", "", "EU", "IAMApplicationManager")]
+    [InlineData("\"upstreamKeys\": \"shared\"", "", "global", "Paris only")]
+    [InlineData("\"upstreamKeys\": \"pool\"", "", "EU", "names none")]
+    [InlineData("\"upstreamKeys\": \"shared\", \"region\": \"fr-par\"", "", "EU", "unknown Scaleway setting")]
+    [InlineData("\"upstreamKeys\": \"shared\"", "", "EU", "passthrough data plane", "passthrough")]
+    public void What_the_provider_cannot_honour_stops_the_platform_at_start(string settings, string pool, string geography, string message, string dataPlane = "full")
+    {
+        var factory = Factory(Seed(settings, pool: pool, geography: geography, dataPlane: dataPlane));
+        var error = Assert.ThrowsAny<Exception>(() => factory.CreateClient());
+        Assert.Contains(message, error.ToString());
+    }
+
+    // ---- recording ----
+
+    private sealed class Recorder(List<(string, string)> seen) : DelegatingHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var response = await base.SendAsync(request, ct);
+            await response.Content.LoadIntoBufferAsync(ct);
+            var text = await response.Content.ReadAsStringAsync(ct);
+            var headers = string.Join("\n", response.Headers.Concat(response.Content.Headers).Select(h => $"{h.Key}: {string.Join(",", h.Value)}"));
+            lock (seen) seen.Add(($"{request.Method} {request.RequestUri?.PathAndQuery} → {(int)response.StatusCode}", headers + "\n\n" + text));
+            return response;
+        }
+    }
+
+    private sealed class LogCapture(List<string> lines) : ILoggerProvider
+    {
+        public ILogger CreateLogger(string category) => new Logger(lines, category);
+        public void Dispose() { }
+        private sealed class Logger(List<string> lines, string category) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+            public bool IsEnabled(LogLevel level) => true;
+            public void Log<TState>(LogLevel level, EventId id, TState state, Exception? e, Func<TState, Exception?, string> format)
+            {
+                var structured = state is IEnumerable<KeyValuePair<string, object?>> pairs ? string.Join(" ", pairs.Select(p => $"{p.Key}={p.Value}")) : "";
+                lock (lines) lines.Add($"{level} {category}: {format(state, e)} {structured} {e}");
+            }
+        }
+    }
+}
+
+[CollectionDefinition(nameof(PlatformChainCollection), DisableParallelization = true)]
+public sealed class PlatformChainCollection;

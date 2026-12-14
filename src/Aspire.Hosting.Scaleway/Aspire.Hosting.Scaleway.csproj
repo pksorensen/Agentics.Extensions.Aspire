@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>Agentics.Extensions.Aspire.Scaleway</PackageId>
+    <!-- Named after the package, like Hetzner and Vercel, so an InternalsVisibleTo can name it. -->
+    <AssemblyName>Agentics.Extensions.Aspire.Scaleway</AssemblyName>
+    <RootNamespace>Aspire.Hosting.Scaleway</RootNamespace>
+    <Description>Aspire hosting and emulator for Scaleway Generative APIs: AddScaleway(...) is the real service (api.scaleway.ai, Paris) with an IAM API key's access key and secret key as secret parameters and an optional Project id, and RunAsEmulator() runs a local stand-in under aspire start: Chat Completions, Responses and Embeddings, the model list, the project-scoped URL, and the service's measured and documented errors (401 without a key, 403 for a bad key or a missing permission, 422 unknown model, 429 rate limit, 423 locked model).</Description>
+    <PackageTags>$(PackageTags);scaleway;generative-apis;openai;eu;emulator</PackageTags>
+    <EnableAspireIntegrationAnalyzers>true</EnableAspireIntegrationAnalyzers>
+    <NoWarn>$(NoWarn);ASPIREEXPORT008</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Aspire.Hosting" Version="17.0.1" />
+    <PackageReference Include="Aspire.Hosting.Dotnet" Version="17.0.1" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Scaleway.Emulator.Tests" />
+  </ItemGroup>
+</Project>

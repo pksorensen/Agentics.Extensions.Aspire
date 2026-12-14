@@ -205,6 +205,50 @@ gateway's `Retry-After`.
 `WithVercelAIGateway(key, m => m.Model(...))` overload stays: a chat-only OpenAI-compatible upstream with no
 provider behind it.
 
+## Scaleway Generative APIs as the model source: `WithScaleway`
+
+Scaleway Generative APIs (`https://api.scaleway.ai/v1`, or `/{project_id}/v1` for a key whose policy covers one
+Project) serves open models from Paris over Chat Completions, Responses (stateless, function tools only) and
+Embeddings. It has no Anthropic Messages API. Every model is published as `EU`, which the platform also checks at
+start.
+
+```csharp
+var scwKey = builder.AddParameter("scw-secret-key", secret: true);     // an IAM API key's secret key (a UUID)
+var scwKey2 = builder.AddParameter("scw-secret-key-2", secret: true);  // only for a pool
+
+ai.WithScaleway(scwKey, s =>
+{
+    s.UpstreamKeys = ScalewayUpstreamKeys.Pool(scwKey2);   // or .Shared (default)
+    s.ProjectId = "<project id>";                          // optional: /{project_id}/v1
+    s.Models(m => m
+        .Add("chat-eu", "mistral-small-3.2-24b-instruct-2506", protocols: ["openai.chat", "openai.responses"])
+        .Embeddings("embed-eu", "bge-multilingual-gemma2"));
+});
+```
+
+Or from an `AddScaleway(...)` resource (`Agentics.Extensions.Aspire.Scaleway`), real or `RunAsEmulator`, whose URL,
+Project and keys are read at start: `ai.WithScaleway(scaleway, s => …)`. A chat model speaks Chat Completions
+unless `protocols` adds `openai.responses`; `anthropic.messages` is refused in the AppHost.
+
+| Mode | What the platform does |
+| --- | --- |
+| `Shared` (default) | Every request uses the one secret key. |
+| `Pool(extraKeys…)` | Spreads requests over the keys; a key Scaleway refuses (403), whose model is locked (423) or that is rate-limited (429) is skipped for a while (`s.KeyRejectedSeconds`, `s.LockedRetrySeconds`) and the request goes to the next. |
+
+There is no key per registration: minting one takes an IAM application, a group membership and an API key, with
+`IAMApplicationManager` and `IAMGroupManager` on the Organization.
+
+Errors as the platform reads them: a 403 (a bad key, a key without the permission and a Project the key cannot use
+all answer the same, measured) is the platform's `502`, never the caller's `invalid_credential`; a 422 for an
+unknown model or a route the model is not served on is a `502` "does not serve this model"; a 423 "Model Locked"
+is the account's, so `503` with `Retry-After` (5 minutes by default); a 429 keeps its `Retry-After`. Both error
+shapes Scaleway documents are read. Scaleway documents no routing, region or retention member, so the request rules
+are the protocol's baseline below. Answers lose `server`, `x-request-id` and the `x-ratelimit-*` headers (they
+describe the operator's Project). A secret key is a bare UUID, so the platform removes the exact key values and the
+Project id from relayed errors rather than anything UUID-shaped. The full data plane only: the passthrough plane would relay
+Scaleway's model id in place of the caller's, so the provider refuses it at start. The older `WithScaleway(key, m => m.Model(...))`
+overload stays: a chat-only OpenAI-compatible upstream with no provider behind it.
+
 ## What a caller may not ask for
 
 Some request members change where a request is processed, what the model service keeps, what it costs, how it is

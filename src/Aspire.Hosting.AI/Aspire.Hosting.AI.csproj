@@ -22,6 +22,8 @@
     <ProjectReference Include="../Aspire.Hosting.OpenAIOrganization/Aspire.Hosting.OpenAIOrganization.csproj" />
     <!-- WithVercelAIGateway(vercel, ...) takes an AddVercelAIGateway(...) resource, real or RunAsEmulator. -->
     <ProjectReference Include="../Aspire.Hosting.VercelAIGateway/Aspire.Hosting.VercelAIGateway.csproj" />
+    <!-- WithScaleway(scaleway, ...) takes an AddScaleway(...) resource, real or RunAsEmulator. -->
+    <ProjectReference Include="../Aspire.Hosting.Scaleway/Aspire.Hosting.Scaleway.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Aspire.Hosting.AI.Tests" />

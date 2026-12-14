@@ -35,6 +35,10 @@
         {
           "type": "generic",
           "path": "/samples/ai-platform/vercel/apphost.csproj"
+        },
+        {
+          "type": "generic",
+          "path": "/samples/ai-platform/scaleway/apphost.csproj"
         }
       ]
     }

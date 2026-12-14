@@ -11,6 +11,7 @@ public static class NativeProviders
         .AddNativeProvider<AzureApimProvider>()
         .AddNativeProvider<AnthropicProvider>()
         .AddNativeProvider<HetznerProvider>()
+        .AddNativeProvider<ScalewayProvider>()
         .AddVercelProvider()
         ;
 
