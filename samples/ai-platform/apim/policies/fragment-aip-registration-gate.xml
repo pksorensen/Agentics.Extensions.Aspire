@@ -9,6 +9,9 @@
          Anything that is neither that nor GET models is 404: the gateway's identity can read every stored
          response, file and batch in the model service, so no path without a granted model may pass.
     9.5  the reserved caller-context headers are set, overriding what the application sent
+  The fragment "aip-request-fields", included right after this one, admits only the exact protocol paths (a POST
+  with a granted model to any other path is 404 there), judges the body and makes the body edits (the deployment
+  name among them).
 
   Format: a well-formed XML document. Deploy it with format "xml" (not "rawxml").
   NOT RUN: written from Microsoft Learn, never loaded into an API Management instance.
@@ -37,7 +40,8 @@
     var status = (int)context.Variables["aip-refuse-status"];
     if ((string)context.Variables["aip-surface"] == "anthropic")
     {
-        var type = status == 401 ? "authentication_error" : status == 403 ? "permission_error" : status == 404 ? "not_found_error" : status == 429 ? "rate_limit_error" : "api_error";
+        var type = status == 400 || status == 413 || status == 422 ? "invalid_request_error" : status == 401 ? "authentication_error" : status == 403 ? "permission_error"
+            : status == 404 ? "not_found_error" : status == 429 ? "rate_limit_error" : status == 529 ? "overloaded_error" : "api_error";
         return new JObject(
             new JProperty("type", "error"),
             new JProperty("error", new JObject(new JProperty("type", type), new JProperty("message", code + ": " + message)))).ToString(Newtonsoft.Json.Formatting.None);
@@ -45,7 +49,8 @@
     return new JObject(new JProperty("error", new JObject(
         new JProperty("message", message),
         new JProperty("type", status == 429 ? "rate_limit_error" : status &gt;= 500 ? "api_error" : "invalid_request_error"),
-        new JProperty("param", code == "model_not_allowed" ? (JToken)"model" : JValue.CreateNull()),
+        new JProperty("param", code == "model_not_allowed" ? (JToken)"model"
+            : context.Variables.GetValueOrDefault&lt;string&gt;("aip-refuse-param", "").Length &gt; 0 ? (JToken)context.Variables.GetValueOrDefault&lt;string&gt;("aip-refuse-param", "") : JValue.CreateNull()),
         new JProperty("code", code)))).ToString(Newtonsoft.Json.Formatting.None);
 }</set-body>
             </return-response>
@@ -95,17 +100,6 @@
                         new JProperty("last_id", page.Count &gt; 0 ? (JToken)page[page.Count - 1] : JValue.CreateNull())).ToString(Newtonsoft.Json.Formatting.None);
                 }</set-body>
             </return-response>
-        </when>
-    </choose>
-    <!-- Spec 9.4: the backend gets the deployment name. The body is rewritten only when the names differ, so a
-         platform model that is named like its deployment passes through as the bytes the caller sent. -->
-    <choose>
-        <when condition="@(((string)context.Variables[&quot;aip-route&quot;]).Length &gt; 0 &amp;&amp; (string)JObject.Parse((string)context.Variables[&quot;aip-route&quot;])[&quot;d&quot;] != (string)context.Variables[&quot;aip-model&quot;])">
-            <set-body>@{
-                var body = context.Request.Body.As&lt;JObject&gt;(preserveContent: true);
-                body["model"] = (string)JObject.Parse((string)context.Variables["aip-route"])["d"];
-                return body.ToString(Newtonsoft.Json.Formatting.None);
-            }</set-body>
         </when>
     </choose>
     <!-- Spec 9.5: reserved keys are the platform's. "override" replaces what the application sent. -->

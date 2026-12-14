@@ -275,6 +275,60 @@ public sealed class LiteLlmProviderTests : IAsyncLifetime
         Assert.Equal("kundeservice", _stub.LastInference!["metadata"]!["team"]!.GetValue<string>());
     }
 
+    [Theory]
+    [InlineData("full")]
+    [InlineData("passthrough")]
+    public async Task A_caller_cannot_bring_its_own_key_region_or_cache_and_its_end_user_id_never_reaches_the_proxy(string dataPlane)
+    {
+        var (_, c) = Platform(Seed(dataPlane));
+        var (_, key, _) = await RegisterAllAsync(c);
+        // The key every request of this credential uses tells the proxy never to store an answer; it outranks the body.
+        Assert.True(Assert.Single(_stub.Keys).Value.Metadata!["cache"]!["no-store"]!.GetValue<bool>());
+        var before = _stub.LastInference;
+        foreach (var (field, value, param) in new (string, JsonNode, string)[]
+        {
+            ("api_key", "sk-someone-elses-deployment-key", "api_key"),
+            ("vertex_location", "us-central1", "vertex_location"), ("aws_region_name", "us-east-1", "aws_region_name"),
+            ("extra_body", new JsonObject { ["api_key"] = "x" }, "extra_body"), ("extra_headers", new JsonObject { ["x"] = "y" }, "extra_headers"),
+            ("cache", new JsonObject { ["ttl"] = 86400, ["namespace"] = "shared" }, "cache"), ("mock_response", "free", "mock_response"),
+        })
+        {
+            var body = new JsonObject { ["model"] = "lite-chat", ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "Hej" }), [field] = value };
+            var answer = await SendAsync(c, HttpMethod.Post, "/openai/v1/chat/completions", null, body, r => r.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", key));
+            Assert.Equal(HttpStatusCode.BadRequest, answer.Status);
+            Assert.Equal(param, answer.Body!["error"]!["param"]!.GetValue<string>());
+        }
+        Assert.Same(before, _stub.LastInference);   // nothing was sent
+
+        // Attribution members are removed, and the proxy's cache header does not reach it; the rest goes as sent.
+        var ok = await SendAsync(c, HttpMethod.Post, "/openai/v1/chat/completions", null,
+            new JsonObject
+            {
+                ["model"] = "lite-chat", ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "Hej" }),
+                ["metadata"] = new JsonObject { ["trace_user_id"] = "anders.berg@tangkraft.test", ["end_user"] = "anders", ["team"] = "kundeservice" },
+            },
+            r => { r.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", key); r.Headers.TryAddWithoutValidation("Cache-Control", "s-maxage=86400"); });
+        Assert.Equal(HttpStatusCode.OK, ok.Status);
+        Assert.Equal("""{"team":"kundeservice"}""", _stub.LastInference!["metadata"]!.ToJsonString());
+        Assert.False(_stub.LastHeaders!.ContainsKey("cache-control"));
+    }
+
+    [Fact]
+    public async Task The_operator_may_let_a_caller_turn_the_proxy_cache_off_but_not_on()
+    {
+        var seed = Seed("full").Replace("\"dataPlane\":", """
+            "requestFields": { "cache": { "action": "allow", "values": [{ "no-store": true }, { "no-cache": true }] } }, "dataPlane":
+            """);
+        Assert.Contains("requestFields", seed);
+        var (_, c) = Platform(seed);
+        var (_, key, _) = await RegisterAllAsync(c);
+        async Task<HttpStatusCode> With(JsonNode cache) => (await SendAsync(c, HttpMethod.Post, "/openai/v1/chat/completions", null,
+            new JsonObject { ["model"] = "lite-chat", ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "Hej" }), ["cache"] = cache },
+            r => r.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", key))).Status;
+        Assert.Equal(HttpStatusCode.OK, await With(new JsonObject { ["no-store"] = true }));
+        Assert.Equal(HttpStatusCode.BadRequest, await With(new JsonObject { ["ttl"] = 600 }));
+    }
+
     private sealed class StubKey
     {
         public List<string> Models { get; set; } = [];

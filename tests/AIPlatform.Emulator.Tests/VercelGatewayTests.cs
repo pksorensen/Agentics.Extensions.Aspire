@@ -264,6 +264,28 @@ public sealed class VercelGatewayTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task The_gateways_cache_controls_take_only_what_the_anthropic_rules_allow()
+    {
+        var c = Platform(Seed());
+        var (_, key) = await RegisterAllAsync(c);
+        JsonObject Body(string member, string value) => new()
+        {
+            ["model"] = "chat-fast", ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "Hej" }), [member] = value,
+        };
+        var before = _gw.Last;
+        foreach (var (member, value) in new[] { ("cache_ttl", "1h"), ("caching", "always") })
+        {
+            var refused = await SendAsync(c, HttpMethod.Post, "/openai/v1/chat/completions", null, Body(member, value), r => r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key));
+            Assert.Equal(HttpStatusCode.BadRequest, refused.Status);
+            Assert.Equal(member, refused.Body!["error"]!["param"]!.GetValue<string>());
+        }
+        Assert.Same(before, _gw.Last);
+        var ok = await SendAsync(c, HttpMethod.Post, "/openai/v1/chat/completions", null, Body("cache_ttl", "5m"), r => r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key));
+        Assert.Equal(HttpStatusCode.OK, ok.Status);
+        Assert.Equal("5m", LastUpstreamBody["cache_ttl"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task A_caller_cannot_steer_the_gateway_or_its_reporting()
     {
         var c = Platform(Seed());
@@ -293,6 +315,13 @@ public sealed class VercelGatewayTests : IAsyncLifetime
         Assert.Equal("providerOptions.gateway", chat.Body!["error"]!["param"]!.GetValue<string>());
         Assert.Same(before, _gw.Last);
         ((JsonObject)body["providerOptions"]!).Remove("gateway");
+        // A vendor's own options reach the model service as that vendor's members, past the protocol's rules
+        // (providerOptions.openai.store, providerOptions.anthropic.container): refused too, by name.
+        chat = await SendAsync(c, HttpMethod.Post, "/openai/v1/chat/completions", null, body, r => r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key));
+        Assert.Equal(HttpStatusCode.BadRequest, chat.Status);
+        Assert.Equal("providerOptions.openai", chat.Body!["error"]!["param"]!.GetValue<string>());
+        Assert.Same(before, _gw.Last);
+        body.Remove("providerOptions");
         chat = await SendAsync(c, HttpMethod.Post, "/openai/v1/chat/completions", null, body, r =>
         {
             r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
@@ -302,8 +331,7 @@ public sealed class VercelGatewayTests : IAsyncLifetime
         });
         Assert.Equal(HttpStatusCode.OK, chat.Status);
         var seen = LastUpstreamBody;
-        Assert.Null(seen["providerOptions"]!["gateway"]);
-        Assert.Equal("low", seen["providerOptions"]!["openai"]!["reasoningEffort"]!.GetValue<string>());   // other vendors' options stay
+        Assert.Null(seen["providerOptions"]?["gateway"]);
         Assert.Null(seen["user"]);   // an end-user id for the gateway's spend reporting is removed, not refused
         Assert.False(_gw.Last!.Headers.ContainsKey("ai-reporting-user"));   // attribution is off by default
         Assert.False(_gw.Last.Headers.ContainsKey("ai-reporting-tags"));

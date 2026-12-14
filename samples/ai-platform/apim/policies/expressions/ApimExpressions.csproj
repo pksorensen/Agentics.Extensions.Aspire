@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The policy expressions of samples/ai-platform/apim/policies, compiled the way API Management runs them:
+       C# 7.3 against Newtonsoft.Json, on .NET Standard 2.0 (the .NET Framework surface the gateway exposes a subset
+       of). Referenced by AIPlatform.Emulator.Tests, which runs them next to the platform's own check. Not packed. -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>7.3</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+  </ItemGroup>
+</Project>

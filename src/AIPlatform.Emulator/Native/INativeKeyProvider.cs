@@ -246,6 +246,9 @@ public interface INativeKeyPoolAdmin
 /// <c>tokensPerMonth</c>) that the upstream itself counts at the request because it is a platform component the
 /// operator runs (a proxy, API management), not a vendor whose usage report arrives late (spec §9.7 [D9.7-7]). A
 /// token limit no component counts is left out of a passthrough grant with <c>limits.unsupported</c>.</param>
+/// <param name="DroppedRequestHeaders">Caller request headers (exact names, any case) that never go upstream because
+/// the upstream would read them as an instruction that only widens what it keeps (LiteLLM's <c>Cache-Control</c>):
+/// without them the upstream does what the platform set up for the key.</param>
 public sealed record NativeCapabilities(
     bool PerCredentialKeys = false,
     bool CallerChosenKey = false,
@@ -262,7 +265,8 @@ public sealed record NativeCapabilities(
     IReadOnlyList<string>? ForwardedRequestHeaders = null,
     IReadOnlyList<string>? RelayedResponseHeaders = null,
     IReadOnlyList<string>? PlatformOwnedBodyFields = null,
-    IReadOnlyList<string>? CountedLimits = null);
+    IReadOnlyList<string>? CountedLimits = null,
+    IReadOnlyList<string>? DroppedRequestHeaders = null);
 
 /// <summary>Everything a provider may use to mint or re-scope one native key.</summary>
 /// <param name="Upstream">The upstream: its base URL, and under <see cref="UpstreamConfig.Native"/> the admin URL,

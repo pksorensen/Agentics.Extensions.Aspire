@@ -79,8 +79,9 @@ Installed once, by whoever owns the API Management service (files in `samples/ai
 | `api-platform.policy.xml` | API `aip-platform` | forwards to the control plane, unbuffered |
 | `api-inference.policy.xml` | APIs `aip-openai`, `aip-anthropic` | strips credentials, managed identity, token metrics, response headers |
 | `fragment-aip-registration-gate.xml` | policy fragment | blocked check, `GET models`, model resolution, caller context |
+| `fragment-aip-request-fields.xml` | policy fragment | protocol from the path, strict JSON, request member rules, body edits (deployment name, strip, pin), header checks |
 
-`generate.py` beside them writes the four files from multi-line C#; the XML is what gets deployed.
+`generate.py` beside them writes the five files from multi-line C#; the XML is what gets deployed.
 
 Written on every mint and every grant change, by the control plane through Resource Manager
 (`AzureApimProvider`, `AzureApimPolicy`):
@@ -228,7 +229,11 @@ In this order; each is a claim the design rests on and Learn does not settle.
 9. An API with an empty path and wildcard operations coexists with APIs on `openai` and `anthropic`, and the
    longer path wins.
 10. Foundry's `/openai/v1/…` endpoints take the deployment name in the body's `model`. The whole model rewrite
-    rests on this; the classic `/openai/deployments/{name}/…` paths would need a URL rewrite instead.
+    rests on this. The classic `/openai/deployments/{name}/…` paths serve the deployment the path names and
+    ignore the body, so the fragment `aip-request-fields` admits only the exact paths `/openai/v1/chat/completions`,
+    `/openai/v1/responses`, `/openai/v1/embeddings`, `/anthropic/v1/messages` and
+    `/anthropic/v1/messages/count_tokens` (one trailing slash allowed); any other path is 404, even with a granted
+    model in the body.
 11. `context.LastError.Reason` is `BackendConnectionFailure` or `Timeout` when the backend cannot be reached.
     If the strings differ, those cases answer `500 api_error` instead of `502 upstream_unavailable`.
 12. Every expression in the policy files compiles. Nothing has compiled them: the tests check that the files are

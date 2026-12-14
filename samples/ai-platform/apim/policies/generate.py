@@ -1,8 +1,11 @@
-# Writes the four static policy files in this directory from readable, multi-line C# expressions:
+# Writes the five static policy files in this directory from readable, multi-line C# expressions:
 #   python3 generate.py .
 # The XML files are what gets deployed; this script exists so that an expression can be edited as code and
 # escaped by a program. product-registration.sample.xml is not written here: the platform generates it
-# (AzureApimPolicy.Product) and the test suite keeps the sample in step.
+# (AzureApimPolicy.Product) and the test suite keeps the sample in step. Two inputs of
+# fragment-aip-request-fields.xml are not written here either: request-fields.baseline.json (the platform's rules,
+# written by the test suite with AIP_WRITE_SAMPLES=1) and expressions/RequestFieldsExpression.cs (the interpreter,
+# which the test suite compiles as C# 7.3 and runs next to the platform's own check).
 import sys, re
 from xml.sax.saxutils import escape, quoteattr
 out = sys.argv[1]
@@ -36,7 +39,8 @@ ERROR_BODY = '''@{
     var status = (int)context.Variables["aip-refuse-status"];
     if ((string)context.Variables["aip-surface"] == "anthropic")
     {
-        var type = status == 401 ? "authentication_error" : status == 403 ? "permission_error" : status == 404 ? "not_found_error" : status == 429 ? "rate_limit_error" : "api_error";
+        var type = status == 400 || status == 413 || status == 422 ? "invalid_request_error" : status == 401 ? "authentication_error" : status == 403 ? "permission_error"
+            : status == 404 ? "not_found_error" : status == 429 ? "rate_limit_error" : status == 529 ? "overloaded_error" : "api_error";
         return new JObject(
             new JProperty("type", "error"),
             new JProperty("error", new JObject(new JProperty("type", type), new JProperty("message", code + ": " + message)))).ToString(Newtonsoft.Json.Formatting.None);
@@ -44,7 +48,8 @@ ERROR_BODY = '''@{
     return new JObject(new JProperty("error", new JObject(
         new JProperty("message", message),
         new JProperty("type", status == 429 ? "rate_limit_error" : status >= 500 ? "api_error" : "invalid_request_error"),
-        new JProperty("param", code == "model_not_allowed" ? (JToken)"model" : JValue.CreateNull()),
+        new JProperty("param", code == "model_not_allowed" ? (JToken)"model"
+            : context.Variables.GetValueOrDefault<string>("aip-refuse-param", "").Length > 0 ? (JToken)context.Variables.GetValueOrDefault<string>("aip-refuse-param", "") : JValue.CreateNull()),
         new JProperty("code", code)))).ToString(Newtonsoft.Json.Formatting.None);
 }'''
 
@@ -61,6 +66,9 @@ gate = r'''<!--
          Anything that is neither that nor GET models is 404: the gateway's identity can read every stored
          response, file and batch in the model service, so no path without a granted model may pass.
     9.5  the reserved caller-context headers are set, overriding what the application sent
+  The fragment "aip-request-fields", included right after this one, admits only the exact protocol paths (a POST
+  with a granted model to any other path is 404 there), judges the body and makes the body edits (the deployment
+  name among them).
 
   Format: a well-formed XML document. Deploy it with format "xml" (not "rawxml").
   NOT RUN: written from Microsoft Learn, never loaded into an API Management instance.
@@ -160,17 +168,6 @@ gate = r'''<!--
             </return-response>
         </when>
     </choose>
-    <!-- Spec 9.4: the backend gets the deployment name. The body is rewritten only when the names differ, so a
-         platform model that is named like its deployment passes through as the bytes the caller sent. -->
-    <choose>
-        <when condition=⟦A @(((string)context.Variables["aip-route"]).Length > 0 && (string)JObject.Parse((string)context.Variables["aip-route"])["d"] != (string)context.Variables["aip-model"])⟧>
-            <set-body>⟦T @{
-                var body = context.Request.Body.As<JObject>(preserveContent: true);
-                body["model"] = (string)JObject.Parse((string)context.Variables["aip-route"])["d"];
-                return body.ToString(Newtonsoft.Json.Formatting.None);
-            }⟧</set-body>
-        </when>
-    </choose>
     <!-- Spec 9.5: reserved keys are the platform's. "override" replaces what the application sent. -->
     <set-header name="ai-platform-project" exists-action="override">
         <value>⟦T @((string)((JObject)context.Variables["aip-reg"])["project"])⟧</value>
@@ -196,6 +193,88 @@ gate = r'''<!--
 </fragment>
 '''
 open(f'{out}/fragment-aip-registration-gate.xml', 'w').write(render(gate))
+
+
+# The interpreter: the statements between the two marker lines, comment lines dropped. Whitespace is folded by A().
+source = open(f'{out}/expressions/RequestFieldsExpression.cs').read()
+assert source.count('// BEGIN EXPRESSION') == 1 and source.count('// END EXPRESSION') == 1
+code = source[source.index('// BEGIN EXPRESSION') + len('// BEGIN EXPRESSION'):source.index('// END EXPRESSION')]
+assert 'return result;' in code
+code = '\n'.join(l for l in code.split('\n') if not l.strip().startswith('//'))
+assert '//' not in code and '{{' not in code and '}}' not in code and '@' not in code, 'see the rules in RequestFieldsExpression.cs'
+baseline = open(f'{out}/request-fields.baseline.json').read().strip()
+assert '{{' not in baseline and '}}' not in baseline and '@' not in baseline
+literal = '"' + baseline.replace('\\', '\\\\').replace('"', '\\"') + '"'
+BINDINGS = f'''
+    var path = context.Request.OriginalUrl.Path;
+    var surface = (string)context.Variables["aip-surface"];
+    var body = context.Request.Body != null ? context.Request.Body.As<string>(preserveContent: true) : "";
+    var reg = (string)context.Variables["aip-registration"];
+    var route = (string)context.Variables["aip-route"];
+    var model = (string)context.Variables["aip-model"];
+    var beta = context.Request.Headers.GetValueOrDefault("anthropic-beta", "");
+    var baseline = {literal};
+'''
+V_FIELDS = 'JObject.Parse((string)context.Variables["aip-fields"])'
+
+fields = r'''<!--
+  Policy fragment "aip-request-fields". Included by every registration's product policy right after
+  "aip-registration-gate", which has refused everything but a POST that names a granted model. API Management
+  cannot include a fragment from a fragment, so the product policy names both.
+
+  It does what the platform's own data plane does before a request reaches a model (RequestFields in the
+  emulator, the same rules and the same interpreter):
+    - the protocol is read from the exact path: /openai/v1/chat/completions, /openai/v1/responses,
+      /openai/v1/embeddings, /anthropic/v1/messages, /anthropic/v1/messages/count_tokens (one trailing slash
+      allowed); any other path is 404 not_found (the classic /openai/deployments/{name}/... serves the deployment
+      the path names, not the body's model, so it would reach one outside the grant), and a model the grant does
+      not offer over that protocol is 403 model_not_allowed
+    - the body must be strict JSON with no member named twice in any object (400 invalid_request, "param" names
+      the member); a member that changes region, retention, training, price or routing is refused with
+      400 field_not_allowed naming the member by its path (messages[0].content[1].cache_control.ttl)
+    - the edits are made on the text, every other character as it came: "model" becomes the deployment's name,
+      an attribution id is removed, a member the platform pins is added when the caller left it out
+    - anthropic-beta: with the registration's "betas" list, a value not on it is 400 invalid_request
+    - openai-organization, openai-project, anthropic-workspace-id and anthropic-user-profile-id are the
+      platform's to set and never reach the model service
+
+  The rules: request-fields.baseline.json (embedded below) per protocol, and per granted model the registration's
+  "fields" (what the provider and the operator change). Duplicate members are refused in any object, which is
+  stricter than the emulator (there: only on a ruled path).
+
+  Format: a well-formed XML document. Deploy it with format "xml" (not "rawxml").
+  NOT RUN: written from Microsoft Learn, never loaded into an API Management instance. The interpreter is compiled
+  as C# 7.3 and run against the emulator's check by the test suite; whether the gateway accepts every member it
+  uses is not verified.
+-->
+<fragment>
+    <set-header name="openai-organization" exists-action="delete" />
+    <set-header name="openai-project" exists-action="delete" />
+    <set-header name="anthropic-workspace-id" exists-action="delete" />
+    <set-header name="anthropic-user-profile-id" exists-action="delete" />
+    <set-variable name="aip-fields" value=⟦A @{⟦BINDINGS⟧⟦CODE⟧}⟧ />
+    <choose>
+        <when condition=⟦A @(⟦FIELDS⟧["code"] != null)⟧>
+            <set-variable name="aip-refuse" value=⟦A @((string)⟦FIELDS⟧["code"])⟧ />
+            <set-variable name="aip-refuse-status" value=⟦A @((int)⟦FIELDS⟧["status"])⟧ />
+            <set-variable name="aip-refuse-message" value=⟦A @((string)⟦FIELDS⟧["message"])⟧ />
+            <set-variable name="aip-refuse-param" value=⟦A @(⟦FIELDS⟧["param"].Type == JTokenType.String ? (string)⟦FIELDS⟧["param"] : "")⟧ />
+            <return-response>
+                <set-status code=⟦A @((int)context.Variables["aip-refuse-status"])⟧ reason=⟦A @((int)context.Variables["aip-refuse-status"] == 404 ? "Not Found" : (int)context.Variables["aip-refuse-status"] == 403 ? "Forbidden" : "Bad Request")⟧ />
+                <set-header name="Content-Type" exists-action="override">
+                    <value>application/json</value>
+                </set-header>
+                <set-body>⟦T ⟦ERROR_BODY⟧⟧</set-body>
+            </return-response>
+        </when>
+        <when condition=⟦A @(⟦FIELDS⟧["body"] != null)⟧>
+            <set-body>⟦T @((string)⟦FIELDS⟧["body"])⟧</set-body>
+        </when>
+    </choose>
+</fragment>
+'''
+fields = fields.replace("⟦BINDINGS⟧", BINDINGS).replace("⟦CODE⟧", code).replace("⟦FIELDS⟧", V_FIELDS)
+open(f'{out}/fragment-aip-request-fields.xml', 'w').write(render(fields))
 
 
 inference = r'''<!--
@@ -225,6 +304,22 @@ inference = r'''<!--
                 <set-variable name="aip-refuse-message" value="This key is not a key of this platform." />
                 <return-response>
                     <set-status code="401" reason="Unauthorized" />
+                    <set-header name="Content-Type" exists-action="override">
+                        <value>application/json</value>
+                    </set-header>
+                    <set-body>⟦T ⟦ERROR_BODY⟧⟧</set-body>
+                </return-response>
+            </when>
+            <!-- A product policy written before the fragment aip-request-fields existed does not include it: its
+                 requests would reach the model unjudged and with the caller's model name. Fail closed until the
+                 control plane rewrites that product (any grant change or new key does). -->
+            <when condition=⟦A @(!context.Variables.ContainsKey("aip-fields"))⟧>
+                <set-variable name="aip-surface" value=⟦A @(⟦SURFACE⟧)⟧ />
+                <set-variable name="aip-refuse" value="api_error" />
+                <set-variable name="aip-refuse-status" value="@(500)" />
+                <set-variable name="aip-refuse-message" value="This registration's gateway policy predates the platform's request checks; nothing was sent." />
+                <return-response>
+                    <set-status code="500" reason="Internal Server Error" />
                     <set-header name="Content-Type" exists-action="override">
                         <value>application/json</value>
                     </set-header>

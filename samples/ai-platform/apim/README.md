@@ -24,6 +24,7 @@ them. Start with the "verify first" list in the design note.
 | --- | --- |
 | `policies/global.policy.xml` | All APIs |
 | `policies/fragment-aip-registration-gate.xml` | Policy fragment named `aip-registration-gate` |
+| `policies/fragment-aip-request-fields.xml` | Policy fragment named `aip-request-fields` (request member rules and body edits) |
 | `policies/api-inference.policy.xml` | API `aip-openai` and API `aip-anthropic` (the same document) |
 | `policies/api-platform.policy.xml` | API `aip-platform` |
 | `policies/product-registration.sample.xml` | Nowhere. An example of what the platform writes per registration |
@@ -31,9 +32,16 @@ them. Start with the "verify first" list in the design note.
 Deploy each with format `xml`: they are well-formed documents with escaped expressions, not the portal's raw form.
 
 To change an expression, edit it in `policies/generate.py` and run `python3 generate.py .` there; the script
-escapes it and writes the four static files. The test suite (`AzureApimProviderTests`) checks that the files are
+escapes it and writes the five static files. The test suite (`AzureApimProviderTests`) checks that the files are
 well-formed, that brackets and quotes balance and that the names shared with the generated product policy agree.
-It does not compile the expressions; only API Management can.
+It does not compile those expressions; only API Management can.
+
+The request-fields interpreter is the exception: it lives in `policies/expressions/RequestFieldsExpression.cs`,
+which the test suite compiles as C# 7.3 against Newtonsoft.Json and runs next to the platform's own check
+(`ApimRequestFieldsTests`). Its rules come from `policies/request-fields.baseline.json`, which the tests write from
+the platform's C# (`AIP_WRITE_SAMPLES=1`). After changing either, run `python3 generate.py .`. The fragment is about
+45 KB, above the 32 KB API Management recommends and well below its 512 KB limit. An instance that already runs an
+older version needs this fragment before the control plane writes product policies that include it.
 
 Both inference APIs must keep the default query-parameter name for the key (`subscription-key`): the API policy
 deletes that parameter so a key sent in the URL does not reach the model service.

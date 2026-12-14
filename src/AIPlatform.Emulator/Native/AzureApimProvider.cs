@@ -214,7 +214,12 @@ public sealed class AzureApimProvider : INativeKeyProvider
                 void Add(string name, ModelConfig model, IReadOnlyList<string> protocols)
                 {
                     if (models.Any(m => m.Name == name)) return;
-                    models.Add(new AzureApimModel(name, model.Deployment, model.Id, string.Join(",", model.Geography), protocols.Count > 0 ? protocols : model.Protocols));
+                    var served = protocols.Count > 0 ? protocols : model.Protocols;
+                    // The gateway enforces the same member rules as the platform's own data plane (fragment
+                    // aip-request-fields): the policy carries what differs from the baseline for this model.
+                    var rules = served.Where(RequestFields.Protocols.Contains).Distinct()
+                        .ToDictionary(p => p, p => NativeKeys.RulesFor(this, request.Upstream, p, model));
+                    models.Add(new AzureApimModel(name, model.Deployment, model.Id, string.Join(",", model.Geography), served, rules));
                 }
                 foreach (var (role, granted) in reg.Roles.OrderBy(r => r.Key, StringComparer.Ordinal))
                 {
@@ -229,7 +234,8 @@ public sealed class AzureApimProvider : INativeKeyProvider
             }
         }
         return new AzureApimRegistration(request.Project, request.App, request.Stage, _config.PublicUrl ?? "", created, blocked,
-            request.TokensPerMinute, request.TokensPerMonth, models, request.Context);
+            request.TokensPerMinute, request.TokensPerMonth, models, request.Context,
+            Optional(request.Upstream, "betas") is { } betas ? betas.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) : null);
     }
 
     /// <summary>Not used by the platform (<see cref="NativeCapabilities.Suspend"/> is false). Kept working for a host

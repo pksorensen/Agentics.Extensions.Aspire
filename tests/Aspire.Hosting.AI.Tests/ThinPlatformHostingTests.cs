@@ -113,7 +113,9 @@ public sealed class ThinPlatformHostingTests
         ai.WithHetzner(key, m => m.Model("open-eu", "some-open-model", "open", ["DE"]))
             .WithRequestField("hetzner", "prompt_cache_retention", AIRequestFieldAction.Pin, ["in_memory"], "Tangkraft keeps no cache beyond memory")
             .WithRequestField("hetzner", "service_tier", AIRequestFieldAction.Allow, ["auto", "default", "flex"], protocols: "openai.responses")
-            .WithRequestField("hetzner", "metadata", AIRequestFieldAction.Strip);
+            .WithRequestField("hetzner", "metadata", AIRequestFieldAction.Strip)
+            .WithRequestField("hetzner", "tools[*]{type=web_search*}", AIRequestFieldAction.Allow, reason: "Tangkraft pays for search")
+            .WithRequestField("hetzner", "input[*].content[*].prompt_cache_breakpoint.ttl", AIRequestFieldAction.Refuse);
         var (_, config) = await ConfigAsync(ai);
         var fields = config["upstreams"]!.AsArray().Single(u => u!["id"]!.GetValue<string>() == "hetzner")!["requestFields"]!;
         Assert.Equal(("pin", "in_memory", "Tangkraft keeps no cache beyond memory"),
@@ -121,6 +123,9 @@ public sealed class ThinPlatformHostingTests
         Assert.Equal(["auto", "default", "flex"], fields["service_tier"]!["values"]!.AsArray().Select(v => v!.GetValue<string>()));
         Assert.Equal(["openai.responses"], fields["service_tier"]!["protocols"]!.AsArray().Select(v => v!.GetValue<string>()));
         Assert.Equal("strip", fields["metadata"]!["action"]!.GetValue<string>());
+        // Paths below the top two levels and type families are written as given; the platform parses them at start.
+        Assert.Equal("allow", fields["tools[*]{type=web_search*}"]!["action"]!.GetValue<string>());
+        Assert.Equal("refuse", fields["input[*].content[*].prompt_cache_breakpoint.ttl"]!["action"]!.GetValue<string>());
         // Untouched upstreams carry none.
         Assert.False(config["upstreams"]!.AsArray().Single(u => u!["id"]!.GetValue<string>() == "fake")!.AsObject().ContainsKey("requestFields"));
         Assert.Throws<ArgumentException>(() => ai.WithRequestField("hetzner", "speed", AIRequestFieldAction.Allow));
