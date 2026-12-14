@@ -87,7 +87,7 @@ means neither.
 | `POST /v1/messages/count_tokens` | yes, the same count `messages` reports | docs |
 | `GET /v1/models`, `/v1/models/{id}` (`capabilities`, `max_input_tokens`, `max_tokens`, `lifecycle`…) | yes, seeded catalogue (Opus/Sonnet/Haiku 5.5, Opus/Sonnet 5, Haiku 4.5) | measured shape |
 | Unknown model → 404 `not_found_error` `model: {id}` | yes | measured |
-| `POST /v1/chat/completions` (OpenAI shape, `x-request-id`, `finish_reason` `stop`/`length`, streaming with `include_usage` and `[DONE]`) | yes | measured (non-stream) |
+| `POST /v1/chat/completions` (OpenAI shape, `x-request-id` and six `x-ratelimit-*` headers with fixed values, `finish_reason` `stop`/`length`, streaming with `include_usage` and `[DONE]`) | yes | measured (non-stream) |
 | `GET /v1/chat/completions` → 405; `/v1/responses` → 404 | yes | measured |
 | `n` > 1 on the compatibility endpoint → 400 | yes | docs |
 | Error envelope `{type:"error", error:{type, message}, request_id}` and a `request-id` header on every answer | yes | measured |

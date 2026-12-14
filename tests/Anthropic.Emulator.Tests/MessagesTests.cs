@@ -149,6 +149,21 @@ public sealed class MessagesTests
     }
 
     [Fact]
+    public async Task Chat_completions_sends_the_six_openai_named_rate_limit_headers_and_no_anthropic_ones()
+    {
+        using var emu = new Emulator();
+        var request = Emulator.Request(HttpMethod.Post, "/v1/chat/completions",
+            new { model = "claude-haiku-5-5", messages = new[] { new { role = "user", content = "Hej" } } }, emu.Key, version: false);
+        var (response, _) = await emu.Send(request);
+        Assert.Equal(200, (int)response.StatusCode);
+        foreach (var kind in new[] { "limit", "remaining", "reset" })
+            foreach (var what in new[] { "requests", "tokens" })
+                Assert.True(response.Headers.Contains($"x-ratelimit-{kind}-{what}"), $"x-ratelimit-{kind}-{what}");
+        Assert.Equal(6, response.Headers.Count(h => h.Key.StartsWith("x-ratelimit-", StringComparison.OrdinalIgnoreCase)));
+        Assert.DoesNotContain(response.Headers, h => h.Key.StartsWith("anthropic-ratelimit-", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
     public async Task Chat_completions_streams_with_an_include_usage_chunk_and_done()
     {
         using var emu = new Emulator();

@@ -163,6 +163,20 @@ internal static class AnthropicApi
         }
     }
 
+    /// <summary>The compatibility endpoint's rate limits, named the OpenAI way: six <c>x-ratelimit-*</c> headers
+    /// (measured 2026-12-13: present on a 200; their values were not recorded, so these are fixed and plausible).</summary>
+    private static void OpenAIRateLimitHeaders(HttpContext http, AnthropicState state)
+    {
+        var h = http.Response.Headers;
+        var reset = AnthropicState.Iso(state.Now.AddSeconds(60 - state.Now.Second));
+        foreach (var (name, limit) in new[] { ("requests", 45_000L), ("tokens", 12_000_000L) })
+        {
+            h[$"x-ratelimit-limit-{name}"] = limit.ToString(CultureInfo.InvariantCulture);
+            h[$"x-ratelimit-remaining-{name}"] = (limit - 1).ToString(CultureInfo.InvariantCulture);
+            h[$"x-ratelimit-reset-{name}"] = reset;
+        }
+    }
+
     private static async Task<(byte[] Raw, JsonObject? Body)> ReadAsync(HttpContext http)
     {
         using var buffer = new MemoryStream();
@@ -328,6 +342,7 @@ internal static class AnthropicApi
         if (state.Model(modelId) is not { } model) return OpenAIError(404, "not_found_error", "invalid_request_error", $"model: {modelId}");
         if (Faulted(http, state, model.Id, openAI: true) is { } fault) return fault;
         if (state.OutOfCredit) return OpenAIError(402, "billing_error", "billing_error", NoCredit);
+        OpenAIRateLimitHeaders(http, state);
 
         // System messages are the system prompt; the rest are messages, as Anthropic's translation does.
         var anthropic = new JsonObject

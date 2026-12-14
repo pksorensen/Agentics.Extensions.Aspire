@@ -36,6 +36,18 @@ public sealed class AnthropicEmulatorChainTests : IAsyncLifetime
     private WebApplication? _anthropic;
     private readonly List<IDisposable> _platforms = [];
     private readonly List<string> _seen = [];
+    private readonly List<string> _upstreamHeaders = [];
+
+    /// <summary>Records the header names the emulator answered the platform with.</summary>
+    private sealed class UpstreamHeaders(List<string> names) : DelegatingHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var response = await base.SendAsync(request, ct);
+            lock (names) names.AddRange(response.Headers.Select(h => h.Key.ToLowerInvariant()));
+            return response;
+        }
+    }
     private readonly TimeSpan _backoff = AnthropicProvider.ProfileBackoff, _refused = AnthropicProvider.RefusedFor, _young = AnthropicProvider.YoungProfile;
 
     private AnthropicState Org => _anthropic!.Services.GetRequiredService<AnthropicState>();
@@ -97,7 +109,8 @@ public sealed class AnthropicEmulatorChainTests : IAsyncLifetime
             b.UseSetting("ANTHROPIC_KEY", _shared);
             b.UseSetting("ANTHROPIC_KEY_2", _second);
             b.UseSetting("ANTHROPIC_ADMIN_KEY", _admin);
-            b.ConfigureTestServices(s => s.AddHttpClient("upstream").ConfigurePrimaryHttpMessageHandler(() => _anthropic!.GetTestServer().CreateHandler()));
+            b.ConfigureTestServices(s => s.AddHttpClient("upstream").ConfigurePrimaryHttpMessageHandler(() =>
+                new UpstreamHeaders(_upstreamHeaders) { InnerHandler = _anthropic!.GetTestServer().CreateHandler() }));
             b.ConfigureLogging(l => l.ClearProviders());
         });
         _platforms.Add(factory);
@@ -174,6 +187,34 @@ public sealed class AnthropicEmulatorChainTests : IAsyncLifetime
             var byRegistration = Assert.Single(report.Body["usageByRegistration"]!.AsArray())!;
             Assert.Equal("an/app/dev", byRegistration["registration"]!.GetValue<string>());
         }
+        AssertNoKeyLeaked();
+    }
+
+    [Fact]
+    public async Task The_compatibility_endpoints_openai_named_rate_limits_and_request_id_stop_at_the_platform()
+    {
+        var c = Platform(Seed("shared"));
+        var token = await TokenAsync(c, Mikkel);
+        var (_, key, _) = await RegisterAsync(c, token, "an", "app", Roles);
+
+        var chat = await SendAsync(c, HttpMethod.Post, "/openai/v1/chat/completions", null,
+            new { model = "chat-fast", max_tokens = 16, messages = new[] { new { role = "user", content = "Hallo" } } },
+            r => r.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", key));
+        Assert.True(chat.Status == HttpStatusCode.OK, $"chat: {chat.Status} {chat.Body}");
+        Assert.Equal("chat-fast", chat.Body!["model"]!.GetValue<string>());
+        Assert.Single(Org.Ledger);
+
+        // The emulator sent them, as the real compatibility endpoint does ...
+        lock (_upstreamHeaders)
+        {
+            Assert.Contains("x-request-id", _upstreamHeaders);
+            Assert.Equal(6, _upstreamHeaders.Distinct().Count(h => h.StartsWith("x-ratelimit-", StringComparison.Ordinal)));
+        }
+        // ... and none of them reaches the caller.
+        var names = chat.Response.Headers.Concat(chat.Response.Content.Headers).Select(h => h.Key.ToLowerInvariant()).ToList();
+        Assert.DoesNotContain(names, h => h.StartsWith("x-ratelimit-", StringComparison.Ordinal));
+        Assert.DoesNotContain("x-request-id", names);
+        Assert.DoesNotContain(names, h => h.StartsWith("anthropic-ratelimit-", StringComparison.Ordinal));
         AssertNoKeyLeaked();
     }
 
