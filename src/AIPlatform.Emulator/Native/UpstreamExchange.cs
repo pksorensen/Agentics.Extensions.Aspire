@@ -201,6 +201,9 @@ internal static class UpstreamExchange
     public static UpstreamRefusal? ByMeaning(int status, ReadOnlySpan<byte> body)
     {
         if (status == 402) return new UpstreamRefusal(UpstreamRefusalKind.CostCap, AccountWide: true);
+        // The OpenAI convention for a model the upstream does not serve, which most compatible services follow (§9.11:
+        // 502 model_unavailable, never relayed as the caller's 404).
+        if (status == 404) return ModelNotFound.IsMatch(Encoding.UTF8.GetString(body)) ? new UpstreamRefusal(UpstreamRefusalKind.ModelNotServed) : null;
         if (status is not (429 or 403 or 422)) return null;
         var text = Url.Replace(Encoding.UTF8.GetString(body), "");
         if (NamesBudget.IsMatch(text)) return new UpstreamRefusal(UpstreamRefusalKind.CostCap, AccountWide: true);
@@ -242,16 +245,35 @@ internal static class UpstreamExchange
         return buffer.ToArray();
     }
 
-    /// <summary><see cref="Redact"/>, and the upstream's model id replaced by the caller's name for it.</summary>
+    /// <summary><see cref="Redact"/>, the common shapes of an upstream identifier removed (<see cref="ScrubIds"/>), and
+    /// the upstream's model id replaced by the caller's name for it.</summary>
     public static byte[] Scrub(byte[] body, string? key, string? upstreamModel, string? callerModel)
     {
-        body = Redact(body, key);
+        body = ScrubIds(Redact(body, key));
         if (string.IsNullOrEmpty(upstreamModel) || string.IsNullOrEmpty(callerModel) || body.Length == 0
             || string.Equals(upstreamModel, callerModel, StringComparison.Ordinal)) return body;
         var text = Encoding.UTF8.GetString(body);
         if (!text.Contains(upstreamModel, StringComparison.OrdinalIgnoreCase)) return body;
         return Encoding.UTF8.GetBytes(text.Replace(upstreamModel, callerModel, StringComparison.OrdinalIgnoreCase));
     }
+
+    /// <summary>
+    /// The identifier shapes the common upstream conventions put in an error body, whatever the provider (spec §9.11:
+    /// MUST for a relayed error body): request ids (<c>req_…</c>, <c>request_…</c>), organisation and project ids
+    /// (<c>org-…</c>, <c>org_…</c>, <c>proj_…</c>) and workspace ids (<c>wrkspc_…</c>). A provider that knows its own
+    /// adds to this through <see cref="INativeKeyProvider.ScrubText"/>. Eight or more characters after the prefix, so
+    /// a word such as <c>request_id</c> stays.
+    /// </summary>
+    public static byte[] ScrubIds(byte[] body)
+    {
+        if (body.Length == 0) return body;
+        var text = Encoding.UTF8.GetString(body);
+        var scrubbed = UpstreamIds.Replace(text, "[redacted]");
+        return scrubbed == text ? body : Encoding.UTF8.GetBytes(scrubbed);
+    }
+
+    private static readonly Regex UpstreamIds = new(@"(?<![A-Za-z0-9])(?:req_|request_|org-|org_|proj_|wrkspc_)[A-Za-z0-9]{8,}(?![A-Za-z0-9])", RegexOptions.Compiled);
+    private static readonly Regex ModelNotFound = new(@"""code""\s*:\s*""model_not_found""", RegexOptions.Compiled);
 
     /// <summary>The key, and its first 12 characters (what a provider shows as a key prefix), never reach the caller
     /// in an upstream's error body.</summary>

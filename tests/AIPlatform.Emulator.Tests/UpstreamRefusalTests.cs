@@ -102,6 +102,9 @@ public sealed class UpstreamRefusalTests : IDisposable
         { 403, E("PermissionDenied", "Access denied due to invalid subscription key."), null },
         { 422, E("unprocessable_entity", "messages: field required"), null },
         { 500, E("server_error", "boom"), null },
+        // A model the upstream does not serve, in the OpenAI convention (§9.11, D9.8-13); any other 404 is not this table's.
+        { 404, E("model_not_found", "The model `retired-model` does not exist or you do not have access to it."), "model" },
+        { 404, E("unknown_url", "Unknown request URL: GET /v1/files."), null },
     };
 
     [Theory]
@@ -117,6 +120,9 @@ public sealed class UpstreamRefusalTests : IDisposable
                 break;
             case "rate":
                 Assert.Equal(UpstreamRefusalKind.RateLimit, refusal!.Kind);
+                break;
+            case "model":
+                Assert.Equal(UpstreamRefusalKind.ModelNotServed, refusal!.Kind);
                 break;
             default:
                 Assert.Null(refusal);
