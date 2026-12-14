@@ -113,6 +113,26 @@ public sealed class Draft3DiscoveryTests(PlatformFixture fx)
         Assert.Equal(HttpStatusCode.BadRequest, twoLines.Status);
     }
 
+    /// <summary>The header of Claude Code 2.1.347's first request, captured verbatim against a local server
+    /// (2026-12-14). A default list that refuses it costs every Claude Code session a refusal before it falls back.</summary>
+    internal const string ClaudeCodeBetas =
+        "claude-code-20250219,interleaved-thinking-2025-05-14,context-management-2025-06-27,thinking-token-count-2026-05-13,advanced-tool-use-2025-11-20";
+
+    [Fact]
+    public async Task The_default_list_admits_what_Claude_Code_sends_and_still_refuses_retention_and_price_betas()
+    {
+        var (c, key) = await MessagesKeyAsync();
+        Assert.Equal(HttpStatusCode.OK, (await Messages(c, key, ClaudeCodeBetas)).Status);
+        Assert.Equal(HttpStatusCode.OK, (await Messages(c, key, ClaudeCodeBetas, "/anthropic/v1/messages/count_tokens")).Status);
+        // What the list deliberately leaves out: retention, a price class, data stored or fetched at the upstream.
+        foreach (var beta in new[] { "extended-cache-ttl-2025-04-11", "context-1m-2025-08-07", "files-api-2025-04-14", "mcp-client-2025-04-04", "code-execution-2025-08-25" })
+        {
+            var refused = await Messages(c, key, ClaudeCodeBetas + "," + beta);
+            Assert.Equal(HttpStatusCode.BadRequest, refused.Status);
+            Assert.StartsWith($"field_not_allowed: anthropic-beta: '{beta}'", refused.Body!["error"]!["message"]!.GetValue<string>());
+        }
+    }
+
     [Fact]
     public async Task The_operator_replaces_the_list_and_an_empty_list_allows_none()
     {

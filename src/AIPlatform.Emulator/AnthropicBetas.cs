@@ -24,7 +24,18 @@ internal static class AnthropicBetas
     /// <item><c>interleaved-thinking-2025-05-14</c>: thinking between tool calls; tokens at the same price.</item>
     /// <item><c>fine-grained-tool-streaming-2025-05-14</c>: tool input streamed without buffering.</item>
     /// <item><c>token-efficient-tools-2025-02-19</c>: fewer output tokens for tool use.</item>
+    /// <item><c>context-management-2025-06-27</c>: the upstream clears old tool results and thinking from the context
+    /// of this request (context editing); nothing is kept, fetched or priced differently.</item>
+    /// <item><c>thinking-token-count-2026-05-13</c>: a running estimate of thinking tokens in the stream when thinking
+    /// is not displayed; a progress figure, nothing else.</item>
+    /// <item><c>advanced-tool-use-2025-11-20</c>: tool search over the tools the request itself declares, tool use
+    /// examples and programmatic tool calling. The header alone switches nothing on: the server-side tools it works
+    /// with (code execution) are members of <c>tools</c> and are judged there, not by this list.</item>
     /// </list>
+    /// The first request of Claude Code 2.1.347 sends <c>claude-code-20250219</c>, <c>interleaved-thinking-2025-05-14</c>,
+    /// <c>context-management-2025-06-27</c>, <c>thinking-token-count-2026-05-13</c> and <c>advanced-tool-use-2025-11-20</c>
+    /// (captured 2026-12-14); a list without any one of them refuses it, and Claude Code only falls back to fewer betas
+    /// after the refusal.
     /// Deliberately not in it: a longer cache lifetime (retention), the Files API (state stored at the upstream),
     /// the MCP connector and server-side code execution or fetching (data access), a larger context window (a price
     /// class). An operator adds those consciously, or sets an empty list to allow none.
@@ -35,6 +46,9 @@ internal static class AnthropicBetas
         "interleaved-thinking-2025-05-14",
         "fine-grained-tool-streaming-2025-05-14",
         "token-efficient-tools-2025-02-19",
+        "context-management-2025-06-27",
+        "thinking-token-count-2026-05-13",
+        "advanced-tool-use-2025-11-20",
     ];
 
     /// <summary>The allow-list for a model on <paramref name="upstream"/>.</summary>
