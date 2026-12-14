@@ -200,6 +200,28 @@ public sealed class StreamMismatchTests : IAsyncLifetime
         Assert.Equal(1, row["unmeteredRequests"]!.GetValue<long>());
     }
 
+    [Fact]
+    public async Task A_stream_cut_after_its_input_count_reports_no_tokens_on_its_unmetered_row()
+    {
+        // Messages reports input tokens in message_start, before the routing block ends the stream. Spec §14.2:
+        // unmeteredRequests counts requests "whose tokens are not included", so the cut request's partial count is
+        // not in inputTokens; only the complete request's tokens are.
+        var c = Platform();
+        var key = await KeyAsync(c);
+        var fine = await Stream(c, key, "anthropic.messages", "Hej");
+        await fine.Response.Content.ReadAsStringAsync(Ct);
+        var whole = await UsageAsync(c);
+        var (input, output) = (whole["inputTokens"]!.GetValue<long>(), whole["outputTokens"]!.GetValue<long>());
+        Assert.True(input > 0, whole.ToJsonString());
+
+        var cut = await Stream(c, key, "anthropic.messages", "Hej [[late:other-model]]");
+        Assert.Contains("message_start", await cut.Response.Content.ReadAsStringAsync(Ct));
+        var row = await UsageAsync(c);
+        Assert.Equal(2, row["requests"]!.GetValue<long>());
+        Assert.Equal(1, row["unmeteredRequests"]!.GetValue<long>());
+        Assert.Equal((input, output), (row["inputTokens"]!.GetValue<long>(), row["outputTokens"]!.GetValue<long>()));
+    }
+
     [Theory]
     [InlineData("openai.chat")]
     [InlineData("openai.responses")]

@@ -458,19 +458,24 @@ internal static class DataPlane
         if (admission is not null) admission.Forwarded = true;
 
         // Spec §14.2 [D14-2]: what the upstream answered may be billed, so it is counted, whether or not the caller
-        // gets it. Tokens the platform did not see in full make it an unmetered request.
+        // gets it. Tokens the platform did not see in full make it an unmetered request: its row reports none of
+        // them (unmeteredRequests counts requests "whose tokens are not included"), and what was seen of them still
+        // counts against the limits.
         void Meter(TokenCount? usage, bool partial)
         {
             if (countOnly) return;
+            var missing = usage is null || partial;
+            var seen = (usage?.Input ?? 0) + (usage?.Output ?? 0);
             var record = new UsageRecord
             {
                 Ts = now, Project = reg.Project, App = reg.App, Stage = reg.Stage, Developer = holder.Credential.Developer,
                 CredentialId = holder.Credential.Id, PlatformModel = model.Id, Geography = string.Join(",", model.Geography),
-                Requests = 1, InputTokens = usage?.Input ?? 0, OutputTokens = usage?.Output ?? 0, CachedInputTokens = usage?.Cached ?? 0,
-                UsageMissing = usage is null || partial,
+                Requests = 1, UsageMissing = missing,
             };
-            if (admission is not null) admission.Settle(record.InputTokens + record.OutputTokens, now);
-            else windows.Add(reg.Key, record.InputTokens + record.OutputTokens, now);
+            if (missing) record.ChargedTokens = seen;
+            else (record.InputTokens, record.OutputTokens, record.CachedInputTokens) = (usage!.Input, usage.Output, usage.Cached);
+            if (admission is not null) admission.Settle(record.LimitTokens, now);
+            else windows.Add(reg.Key, record.LimitTokens, now);
             store.AppendUsage(record);
         }
         if (upstream.IsFake)

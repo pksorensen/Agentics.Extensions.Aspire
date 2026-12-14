@@ -338,6 +338,14 @@ public sealed class UsageRecord
     public long OutputTokens { get; set; }
     public long CachedInputTokens { get; set; }
     public bool UsageMissing { get; set; }
+    /// <summary>Tokens counted against the registration's limits when they are not <see cref="InputTokens"/> plus
+    /// <see cref="OutputTokens"/>: an unmetered request (<see cref="UsageMissing"/>) reports no tokens (spec §14.2:
+    /// its tokens are not included), but what the platform saw of it, or its reservation, still counts toward the
+    /// month (spec §9.7). Null: the reported tokens.</summary>
+    public long? ChargedTokens { get; set; }
+
+    /// <summary>What this record counts against the registration's token limits.</summary>
+    public long LimitTokens => ChargedTokens ?? InputTokens + OutputTokens;
 
     public string RegistrationKey => $"{Project}/{App}/{Stage}";
 }
@@ -514,6 +522,6 @@ public sealed class PlatformStore
     {
         var start = Time.MonthStart(now);
         lock (_gate)
-            return _usage.Where(u => u.Ts >= start && u.RegistrationKey == registrationKey).Sum(u => u.InputTokens + u.OutputTokens);
+            return _usage.Where(u => u.Ts >= start && u.RegistrationKey == registrationKey).Sum(u => u.LimitTokens);
     }
 }
