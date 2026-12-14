@@ -1072,6 +1072,13 @@ sealed class Probe(Options o, HttpMessageHandler? platform = null, HttpMessageHa
                     Row("D9.7-1", false, $"tokensPerMinute 1, {statuses.Count} calls answered {string.Join(", ", statuses)}: the limit never bit");
                     Row("D9.7-2", null, "no 429 to read"); Row("D9.7-3", null, "no 429 to read");
                 }
+                else if (hit.AnyCode == "upstream_rate_limited")
+                {
+                    // The upstream throttled the platform before the registration's own limit could bite (a free-tier
+                    // account, say): right for D9.7-5, and no evidence either way about the registration's limit.
+                    foreach (var id in new[] { "D9.7-1", "D9.7-2", "D9.7-3" })
+                        Row(id, null, $"the upstream throttled the platform (429 upstream_rate_limited after {statuses.Count} call(s)) before the limit could bite");
+                }
                 else
                 {
                     var code = hit.Code(first is null);
@@ -1114,7 +1121,10 @@ sealed class Probe(Options o, HttpMessageHandler? platform = null, HttpMessageHa
                 var answers = await Task.WhenAll(Enumerable.Range(0, parallel).Select(_ => Call(burstKey)));
                 var admitted = answers.Count(a => a.Status == 200);
                 var refusedCodes = answers.Where(a => a.Status != 200).Select(a => $"{a.Status} {a.AnyCode}").Distinct();
-                Row("D9.7-7", admitted <= limit, $"requestsPerMinute {limit}, {parallel} in parallel: {admitted} admitted; others {string.Join(", ", refusedCodes)}");
+                var throttled = answers.Any(a => a.Status == 429 && a.AnyCode == "upstream_rate_limited");
+                if (throttled && admitted < limit)
+                    Row("D9.7-7", null, $"the upstream throttled the platform ({admitted} of {parallel} admitted): the bound is not observable");
+                else Row("D9.7-7", admitted <= limit, $"requestsPerMinute {limit}, {parallel} in parallel: {admitted} admitted; others {string.Join(", ", refusedCodes)}");
             }
         }
 
