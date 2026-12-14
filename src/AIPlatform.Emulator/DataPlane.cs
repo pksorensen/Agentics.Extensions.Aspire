@@ -36,6 +36,13 @@ internal static class DataPlane
         "Authorization", "x-api-key", "api-key", "Ocp-Apim-Subscription-Key", "anthropic-api-key", "Cookie",
     };
 
+    /// <summary>A caller's account and attribution headers (spec §19.17): never relayed to any upstream, not only to
+    /// those whose provider knows them. A provider that attributes sets its own after this filter.</summary>
+    internal static readonly HashSet<string> CallerAccountHeaders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "anthropic-workspace-id", "anthropic-user-profile-id",
+    };
+
     internal static bool UpstreamOnly(string name) =>
         name.StartsWith("x-foundry-", StringComparison.OrdinalIgnoreCase)
         || name.StartsWith("x-gateway-", StringComparison.OrdinalIgnoreCase)
@@ -619,6 +626,7 @@ internal static class DataPlane
         foreach (var (name, values) in context.Request.Headers)
         {
             if (HopByHop.Contains(name) || CredentialHeaders.Contains(name) || UpstreamOnly(name) || native.UpstreamOnly(upstream, name)) continue;
+            if (CallerAccountHeaders.Contains(name)) continue;
             if (name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)) continue;
             if (!native.ForwardsRequestHeader(upstream, name)) continue;
             if (name.StartsWith(ContextPrefix, StringComparison.OrdinalIgnoreCase))
