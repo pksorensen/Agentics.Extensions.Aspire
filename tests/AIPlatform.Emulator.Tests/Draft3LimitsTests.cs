@@ -59,6 +59,25 @@ public sealed class Draft3LimitsTests : IAsyncLifetime
         public TaskCompletionSource Open = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
+    /// <summary>The test server does not abort a request when its client cancels, as Kestrel does when the caller's
+    /// connection goes away. This stands in for it: every request's <c>RequestAborted</c> can be fired from the test.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentQueue<CancellationTokenSource> _callers = new();
+
+    private sealed class CallerGoesAway(System.Collections.Concurrent.ConcurrentQueue<CancellationTokenSource> callers) : IStartupFilter
+    {
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+        {
+            app.Use(async (context, inner) =>
+            {
+                using var aborted = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+                callers.Enqueue(aborted);
+                context.RequestAborted = aborted.Token;
+                await inner(context);
+            });
+            next(app);
+        };
+    }
+
     private sealed class Gate(GateState state) : DelegatingHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -99,9 +118,13 @@ public sealed class Draft3LimitsTests : IAsyncLifetime
             b.UseSetting("AIP_DATA_DIR", NewDataDir());
             b.UseSetting("GW_SHARED", Shared);
             b.UseSetting("GW_ADMIN", AdminKey);
-            b.ConfigureTestServices(s => s.AddHttpClient("upstream")
-                .ConfigurePrimaryHttpMessageHandler(() => _gateway!.GetTestServer().CreateHandler())
-                .AddHttpMessageHandler(() => new Gate(_gate)));
+            b.ConfigureTestServices(s =>
+            {
+                s.AddHttpClient("upstream")
+                    .ConfigurePrimaryHttpMessageHandler(() => _gateway!.GetTestServer().CreateHandler())
+                    .AddHttpMessageHandler(() => new Gate(_gate));
+                s.AddSingleton<IStartupFilter>(new CallerGoesAway(_callers));
+            });
             b.ConfigureLogging(l => l.ClearProviders());
         });
         _platforms.Add(factory);
@@ -230,6 +253,83 @@ public sealed class Draft3LimitsTests : IAsyncLifetime
         // The reservations were released when the answers settled them: the next request is admitted.
         _gate.Closed = false;
         Assert.Equal(HttpStatusCode.OK, (await Raw(c, key, body)).Status);
+    }
+
+    // ---- a caller that goes away [D9.7-7, D14-2] ----
+
+    /// <summary>Sends <paramref name="json"/> and goes away once the platform has sent it upstream (it is held at the
+    /// gate), before any answer.</summary>
+    private async Task Abandon(HttpClient c, string key, string json)
+    {
+        var arrived = Volatile.Read(ref _gate.Arrived);
+        _callers.Clear();
+        var call = Raw(c, key, json);
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (Volatile.Read(ref _gate.Arrived) == arrived && !call.IsCompleted && DateTime.UtcNow < deadline) await Task.Delay(10, Ct);
+        Assert.False(call.IsCompleted, "the request was answered before it reached the upstream");
+        // The chat request is the last one in: the caller's connection goes away.
+        Assert.True(_callers.TryDequeue(out var caller));
+        while (_callers.TryDequeue(out var later)) caller = later;
+        caller!.Cancel();
+        try { await call; } catch (Exception e) when (e is OperationCanceledException or HttpRequestException) { }
+    }
+
+    [Fact]
+    public async Task A_request_the_caller_abandons_after_it_left_is_counted_and_charged_its_reservation()
+    {
+        const long limit = 300;
+        var c = Platform(Seed(tokensPerMinute: limit));
+        var (token, _, key) = await RegisterAsync(c, "abandon");
+        var body = Body(20);
+        var reservation = Reservation.Of(Encoding.UTF8.GetBytes(body));
+        var room = (int)Math.Ceiling(limit / (double)reservation);
+        Assert.InRange(room, 2, 6);
+
+        // Every request goes away before the upstream answers: the upstream may bill each, the caller sees nothing.
+        _gate.Closed = true;
+        for (var i = 0; i < room; i++) await Abandon(c, key, body);
+
+        // Spec §14.2 [D14-2]: each is counted, without tokens it never reported.
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        JsonNode? row = null;
+        while (DateTime.UtcNow < deadline)
+        {
+            var usage = await SendAsync(c, HttpMethod.Get, "/api/v1/usage?project=abandon", token);
+            row = usage.Body!["rows"]!.AsArray().SingleOrDefault();
+            if (row?["requests"]?.GetValue<long>() == room) break;
+            await Task.Delay(50, Ct);
+        }
+        Assert.NotNull(row);
+        Assert.Equal(room, row!["requests"]!.GetValue<long>());
+        Assert.Equal(room, row["unmeteredRequests"]!.GetValue<long>());
+
+        // Spec §9.7 [D9.7-7]: each was charged its reservation, so the window is full with nothing in flight. Before,
+        // only the reservations were released and a caller could consume without limit by never reading the end.
+        _gate.Closed = false;
+        var hit = await Raw(c, key, body);
+        Assert.Equal((HttpStatusCode)429, hit.Status);
+        Assert.Equal("tokensPerMinute", hit.Response.Headers.GetValues("ai-platform-limit").Single());
+        Assert.True(hit.Response.Headers.RetryAfter!.Delta!.Value.TotalSeconds > 1, "the window, not a request in flight, holds the limit");
+    }
+
+    [Fact]
+    public async Task A_passthrough_request_the_caller_abandons_is_counted_as_unmetered()
+    {
+        var c = Platform(Seed("passthrough"));
+        var (token, _, key) = await RegisterAsync(c, "pt-abandon");
+        _gate.Closed = true;
+        await Abandon(c, key, Body(16));
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        JsonNode? row = null;
+        while (DateTime.UtcNow < deadline && row is null)
+        {
+            var usage = await SendAsync(c, HttpMethod.Get, "/api/v1/usage?project=pt-abandon", token);
+            row = usage.Body!["rows"]!.AsArray().SingleOrDefault();
+            if (row is null) await Task.Delay(50, Ct);
+        }
+        Assert.NotNull(row);
+        Assert.Equal(1, row!["requests"]!.GetValue<long>());
+        Assert.Equal(1, row["unmeteredRequests"]!.GetValue<long>());
     }
 
     // ---- passthrough: late tokens are not a limit [D9.7-7, §8.7 rule 6] ----

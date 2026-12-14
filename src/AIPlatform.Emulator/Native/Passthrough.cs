@@ -75,20 +75,44 @@ internal static class Passthrough
             return message;
         }
 
+        // The request is attributed (spec §14.1) without its tokens, once, unless the upstream reports usage per key:
+        // then the sync loop writes requests and tokens together, and writing here would count twice. Also when the
+        // caller goes away once the request has left (spec §14.2: the upstream may bill it).
+        var counted = 0;
+        void Count()
+        {
+            if (countOnly || native.CapabilitiesOf(upstream).Usage || Interlocked.Exchange(ref counted, 1) == 1) return;
+            store.AppendUsage(new UsageRecord
+            {
+                Ts = now, Project = reg.Project, App = reg.App, Stage = reg.Stage, Developer = holder.Credential.Developer,
+                CredentialId = holder.Credential.Id, PlatformModel = model.Id, Geography = string.Join(",", model.Geography),
+                Requests = 1, UsageMissing = true,
+            });
+        }
+        void NotCounted() => Interlocked.Exchange(ref counted, 1);
+        using var abandoned = new DataPlane.OnExit(() =>
+        {
+            if (!ct.IsCancellationRequested) return;
+            try { Count(); }
+            catch (Exception e) { log.LogWarning(e, "Could not count the abandoned request of {Registration}", reg.Key); }
+        });
+
         UpstreamExchange.Outcome? outcome;
         try
         {
             // The key, one repair when the upstream refuses it, and the meaning of an error answer: as in full mode.
             outcome = await UpstreamExchange.SendAsync(context, protocol, native, upstream, holder.Credential, Build, ct, model.Deployment, peek.Model);
-            if (outcome is null) return;
+            if (outcome is null) { NotCounted(); return; }
         }
         catch (Exception e) when (e is HttpRequestException or InvalidOperationException or JsonException)
         {
+            NotCounted();
             log.LogWarning("Upstream {Upstream} unreachable for {Registration}: {Message}", upstream.Id, reg.Key, e.Message);
             await DataPlane.Upstream(context, protocol, "upstream_unavailable", "The model service is not reachable.").ExecuteAsync(context);
             return;
         }
 
+        if (!outcome.Response.IsSuccessStatusCode) NotCounted();
         using (var response = outcome.Response)
         {
             // 401/403 are known from the status line alone: the platform accepted this caller, so the upstream
@@ -137,15 +161,7 @@ internal static class Passthrough
             }
             finally { ArrayPool<byte>.Shared.Return(buffer); }
 
-            // The request is attributed (spec §14.1) without its tokens, unless the upstream reports usage per
-            // key: then the sync loop writes requests and tokens together, and writing here would count twice.
-            if (response.IsSuccessStatusCode && !countOnly && !native.CapabilitiesOf(upstream).Usage)
-                store.AppendUsage(new UsageRecord
-                {
-                    Ts = now, Project = reg.Project, App = reg.App, Stage = reg.Stage, Developer = holder.Credential.Developer,
-                    CredentialId = holder.Credential.Id, PlatformModel = model.Id, Geography = string.Join(",", model.Geography),
-                    Requests = 1, UsageMissing = true,
-                });
+            if (response.IsSuccessStatusCode) Count();
         }
     }
 }

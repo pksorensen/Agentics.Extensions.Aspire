@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -360,9 +361,10 @@ internal static class DataPlane
         // on every way out of here; a request the platform refuses before it goes upstream is not counted.
         var now = DateTimeOffset.UtcNow;
         LimitWindows.Ticket? admitted = null;
+        var reserve = Reservation.Of(raw);
         if (!countOnly)
         {
-            var (ticket, hit) = windows.Admit(reg.Key, reg.Limits, Reservation.Of(raw), now);
+            var (ticket, hit) = windows.Admit(reg.Key, reg.Limits, reserve, now);
             if (hit is { } h)
             {
                 await Fail(Refuse(context, protocol, 429, "token_limit_exceeded", $"Limit reached for {Name(holder)}: {h.Limit}.", "rate_limit_error", null,
@@ -460,10 +462,15 @@ internal static class DataPlane
         // Spec §14.2 [D14-2]: what the upstream answered may be billed, so it is counted, whether or not the caller
         // gets it. Tokens the platform did not see in full make it an unmetered request: its row reports none of
         // them (unmeteredRequests counts requests "whose tokens are not included"), and what was seen of them still
-        // counts against the limits.
+        // counts against the limits: at least the request's reservation, so that a caller who cuts every answer
+        // short of its usage cannot consume beyond the limit's bound (spec §9.7 [D9.7-7]). Once per request.
+        var metered = 0;
+        // An answer the platform does not count (an upstream refusal, a relayed error) is settled too: a caller that
+        // leaves afterwards does not turn it into a counted request.
+        void NotBilled() => Interlocked.Exchange(ref metered, 1);
         void Meter(TokenCount? usage, bool partial)
         {
-            if (countOnly) return;
+            if (countOnly || Interlocked.Exchange(ref metered, 1) == 1) return;
             var missing = usage is null || partial;
             var seen = (usage?.Input ?? 0) + (usage?.Output ?? 0);
             var record = new UsageRecord
@@ -472,12 +479,24 @@ internal static class DataPlane
                 CredentialId = holder.Credential.Id, PlatformModel = model.Id, Geography = string.Join(",", model.Geography),
                 Requests = 1, UsageMissing = missing,
             };
-            if (missing) record.ChargedTokens = seen;
+            if (missing) record.ChargedTokens = Math.Max(seen, reserve);
             else (record.InputTokens, record.OutputTokens, record.CachedInputTokens) = (usage!.Input, usage.Output, usage.Cached);
             if (admission is not null) admission.Settle(record.LimitTokens, now);
             else windows.Add(reg.Key, record.LimitTokens, now);
             store.AppendUsage(record);
         }
+        // A caller that goes away once the request has left (while the upstream answers, or mid-stream before the
+        // event that carries the usage) is still counted: the upstream may bill it. Without this, aborting every
+        // stream before its last event would consume tokens no limit and no ledger ever sees.
+        var relayed = new StrongBox<TokenCount?>();
+        // On every way out, an exception included: a registration on RequestAborted is not enough, since the abort
+        // unwinds this method inside the same Cancel() and disposes the registration before its turn.
+        using var abandoned = new OnExit(() =>
+        {
+            if (!context.RequestAborted.IsCancellationRequested) return;
+            try { Meter(relayed.Value, partial: true); }
+            catch (Exception e) { log.LogWarning(e, "Could not count the abandoned request of {Registration}", reg.Key); }
+        });
         if (upstream.IsFake)
         {
             response = countOnly ? FakeLlm.CountTokens(body) : FakeLlm.Respond(upstream, model, protocol, body, stream);
@@ -506,6 +525,7 @@ internal static class DataPlane
                         var outcome = await Native.UpstreamExchange.ErrorAsync(response, mirror.UpstreamKey(holder.Credential.Id), context.RequestAborted);
                         if (Native.UpstreamExchange.Map(context, protocol, outcome, log, upstream, reg.Key) is { } mapped)
                         {
+                            NotBilled();
                             response.Dispose();
                             await Fail(mapped);
                             return;
@@ -516,9 +536,10 @@ internal static class DataPlane
                 else
                 {
                     var outcome = await Native.UpstreamExchange.SendAsync(context, protocol, native, upstream, holder.Credential, Build, context.RequestAborted, model.Deployment, callerModel);
-                    if (outcome is null) return;
+                    if (outcome is null) { NotBilled(); return; }
                     if (Native.UpstreamExchange.Map(context, protocol, outcome, log, upstream, reg.Key) is { } mapped)
                     {
+                        NotBilled();
                         outcome.Response.Dispose();
                         await Fail(mapped);
                         return;
@@ -528,6 +549,7 @@ internal static class DataPlane
             }
             catch (Exception e) when (e is HttpRequestException or InvalidOperationException or JsonException)
             {
+                NotBilled();
                 log.LogWarning("Upstream {Upstream} unreachable for {Registration}: {Message}", upstream.Id, reg.Key, e.Message);
                 await Fail(Upstream(context, protocol, "upstream_unavailable", "The model service is not reachable."));
                 return;
@@ -535,6 +557,7 @@ internal static class DataPlane
         }
 
         // 7. Response.
+        if (!response.IsSuccessStatusCode) NotBilled();
         using (response)
         {
             context.Response.StatusCode = (int)response.StatusCode;
@@ -559,7 +582,7 @@ internal static class DataPlane
                 // Spec §9.4 [D9.4-10]: the served model is checked on every event. Nothing is sent before the first
                 // event, so a mismatch found there is still a whole 502; later, the stream ends with the surface's
                 // error event carrying model_unavailable instead of completing normally.
-                var relay = await RelayEvents(upstreamStream, context, protocol, callerModel!, dropUsageChunk, json => provider.SanitizeAnswer(upstream, json),
+                var relay = await RelayEvents(upstreamStream, context, protocol, callerModel!, dropUsageChunk, relayed, json => provider.SanitizeAnswer(upstream, json),
                     json =>
                     {
                         if (OtherModel(provider.ServedModels(upstream, json), model.Deployment) is not { } other) return false;
@@ -656,6 +679,13 @@ internal static class DataPlane
     private static string? OtherModel(IReadOnlyCollection<string> served, string deployment) =>
         served.FirstOrDefault(s => !string.Equals(s, deployment, StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>Runs an action when disposed: a <c>finally</c> without re-indenting what it guards.</summary>
+    internal sealed class OnExit(Action action) : IDisposable
+    {
+        private int _done;
+        public void Dispose() { if (Interlocked.Exchange(ref _done, 1) == 0) action(); }
+    }
+
     /// <summary>What <see cref="RelayEvents"/> did: the last usage it saw, and whether it stopped on a served-model
     /// mismatch (then, if the response has started, it has written the surface's error event).</summary>
     private readonly record struct Relayed(TokenCount? Usage, bool Mismatch);
@@ -667,7 +697,7 @@ internal static class DataPlane
     /// relayed and the stream stops: before anything was sent, the caller answers instead (<see cref="Relayed.Mismatch"/>);
     /// after, the stream ends here with the surface's error event carrying <c>model_unavailable</c> (spec §9.4).</summary>
     private static async Task<Relayed> RelayEvents(Stream upstream, HttpContext context, string protocol, string callerModel, bool dropUsageChunk,
-        Func<JsonObject, bool>? sanitize = null, Func<JsonObject, bool>? mismatch = null)
+        StrongBox<TokenCount?>? seen = null, Func<JsonObject, bool>? sanitize = null, Func<JsonObject, bool>? mismatch = null)
     {
         TokenCount? usage = null;
         var ct = context.RequestAborted;
@@ -714,6 +744,7 @@ internal static class DataPlane
                     if (r["model"] is JsonValue) r["model"] = callerModel;
                 }
                 if (json["model"] is JsonValue) json["model"] = callerModel;
+                if (seen is not null) seen.Value = usage;   // what a caller that goes away mid-stream has consumed so far
                 if (dropUsageChunk && json["choices"] is JsonArray { Count: 0 } && json["usage"] is JsonObject) { skip = true; break; }
                 sanitize?.Invoke(json);
                 output.Append("data: ").Append(json.ToJsonString(Wire.Options)).Append('\n');
