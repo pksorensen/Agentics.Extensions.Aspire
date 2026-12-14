@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1](https://github.com/pksorensen/Agentics.Extensions.Aspire/compare/v0.5.0...v0.5.1) (2026-12-14)
+
+
+### Features
+
+* **vercel:** per-registration AI Gateway keys, emulated account API ([4c14510](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/4c14510e5f24afc5768acc66c7d3a843efad4fcb))
+
 ## [0.5.0](https://github.com/pksorensen/Agentics.Extensions.Aspire/compare/v0.4.0...v0.5.0) (2026-12-14)
 
 
