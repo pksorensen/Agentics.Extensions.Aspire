@@ -97,7 +97,8 @@ public sealed class AnthropicEmulatorChainTests : IAsyncLifetime
                 "settings": { "upstreamKeys": "{{mode}}", "attribution": "{{attribution}}", "accessType": "application", "instance": "{{Instance}}" } } }
           ],
           "models": [
-            { "id": "chat-fast", "family": "claude-haiku", "protocols": ["anthropic.messages", "openai.chat"], "geography": ["global"], "upstream": "anthropic", "deployment": "claude-haiku-5-5" }
+            { "id": "chat-fast", "family": "claude-haiku", "protocols": ["anthropic.messages", "openai.chat"], "geography": ["global"], "upstream": "anthropic", "deployment": "claude-haiku-5-5" },
+            { "id": "chat-us", "family": "claude-haiku", "protocols": ["anthropic.messages"], "geography": ["US"], "upstream": "anthropic", "deployment": "claude-haiku-5-5" }
           ],
           "mirrorIntervalSeconds": 3600
         }
@@ -252,6 +253,35 @@ public sealed class AnthropicEmulatorChainTests : IAsyncLifetime
         lock (_upstreamBodies) Assert.DoesNotContain(_upstreamBodies, b => b.Contains(victim.Id, StringComparison.Ordinal));
         if (attribution == "on") Assert.All(Org.Ledger, r => Assert.NotNull(r.UserProfileId));
         else Assert.All(Org.Ledger, r => Assert.Null(r.UserProfileId));
+        AssertNoKeyLeaked();
+    }
+
+    /// <summary>A model declared US carries <c>inference_geo: "us"</c> to the emulator, which (like the API) takes it
+    /// on Messages and refuses it on count_tokens; the platform adds it to the one and not the other, on both planes.</summary>
+    [Theory]
+    [InlineData("full")]
+    [InlineData("passthrough")]
+    public async Task A_us_model_reaches_the_emulator_pinned_to_us_and_count_tokens_without_it(string plane)
+    {
+        var c = Platform(Seed("shared", "on", plane));
+        var token = await TokenAsync(c, Mikkel);
+        var (_, key, _) = await RegisterAsync(c, token, "us", "app", new { roles = new object[] { new { name = "chat-us" } }, dataBoundary = new[] { "global" } });
+        void Headers(HttpRequestMessage r) { r.Headers.TryAddWithoutValidation("x-api-key", key); r.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01"); }
+        var messages = await SendAsync(c, HttpMethod.Post, "/anthropic/v1/messages", null,
+            new { model = "chat-us", max_tokens = 64, messages = new[] { new { role = "user", content = "Hallo" } } }, Headers);
+        Assert.Equal(HttpStatusCode.OK, messages.Status);
+        lock (_upstreamBodies)
+        {
+            var sent = _upstreamBodies.Last(b => b.StartsWith("/v1/messages ", StringComparison.Ordinal));
+            Assert.Equal("us", JsonNode.Parse(sent[(sent.IndexOf(' ') + 1)..])!["inference_geo"]!.GetValue<string>());
+        }
+        var count = await SendAsync(c, HttpMethod.Post, "/anthropic/v1/messages/count_tokens", null,
+            new { model = "chat-us", messages = new[] { new { role = "user", content = "Hallo" } } }, Headers);
+        Assert.Equal(HttpStatusCode.OK, count.Status);
+        var fast = await SendAsync(c, HttpMethod.Post, "/anthropic/v1/messages", null,
+            new { model = "chat-us", max_tokens = 64, speed = "fast", messages = new[] { new { role = "user", content = "Hallo" } } }, Headers);
+        Assert.Equal(HttpStatusCode.BadRequest, fast.Status);
+        Assert.StartsWith("speed:", fast.Body!["error"]!["message"]!.GetValue<string>());
         AssertNoKeyLeaked();
     }
 

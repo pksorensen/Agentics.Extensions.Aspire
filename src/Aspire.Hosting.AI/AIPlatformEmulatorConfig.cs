@@ -160,6 +160,17 @@ public sealed record AIPlatformUpstream(string Id, string Kind, string BaseUrl, 
     public IReadOnlyList<string>? UpstreamOnlyHeaders { get; init; }
     /// <summary>Whether caller-context headers (spec §9.5) go to this upstream; null keeps the emulator's default.</summary>
     public bool? CallerContext { get; init; }
+    /// <summary>The operator's rules for compliance-affecting request members, by member path; null for the platform's own.</summary>
+    public IReadOnlyDictionary<string, AIPlatformRequestField>? RequestFields { get; init; }
+}
+
+/// <summary><c>upstreams[].requestFields.&lt;path&gt;</c> in the emulator config.</summary>
+public sealed record AIPlatformRequestField(string Action)
+{
+    public IReadOnlyList<System.Text.Json.Nodes.JsonNode?>? Values { get; init; }
+    public System.Text.Json.Nodes.JsonNode? Value { get; init; }
+    public IReadOnlyList<string>? Protocols { get; init; }
+    public string? Reason { get; init; }
 }
 
 /// <summary><c>upstreams[].native</c> in the emulator config: the admin key is named by its environment variable.</summary>

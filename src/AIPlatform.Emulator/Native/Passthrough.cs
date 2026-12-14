@@ -10,8 +10,10 @@ namespace AIPlatform.Emulator.Native;
 /// against the grant and the boundary (§9.4, §12.3) and the limit windows (§9.7), all from memory.
 /// <para>What it then changes: the credential header (the upstream's key instead of the caller's, unless
 /// <c>native.keys</c> is <c>caller</c>), the bytes of the <c>model</c> value when the route maps it to another
-/// upstream name, the caller-context request headers (§9.5) and the response headers (§9.6, §9.8). Everything
-/// else, request body and response body, is forwarded as bytes.</para>
+/// upstream name, the members the platform pins when the caller left them out (<see cref="RequestFields"/>, e.g.
+/// <c>store: false</c> on a Responses request), the caller-context request headers (§9.5) and the response headers
+/// (§9.6, §9.8). Everything else, request body and response body, is forwarded as bytes. A member the platform
+/// would strip on the full plane is refused here instead.</para>
 /// <para>What it gives up against <c>full</c>, because each needs the body: the response's <c>model</c> stays
 /// the upstream's name (§9.4 SHOULD); usage is not read from the answer (§14.1), so it must come from the
 /// upstream (<see cref="INativeKeyProvider.UsageAsync"/>) or stays a request count; the platform's token limits
@@ -24,7 +26,7 @@ namespace AIPlatform.Emulator.Native;
 internal static class Passthrough
 {
     public static async Task ForwardAsync(HttpContext context, UpstreamConfig upstream, ModelConfig model, DataPlane.Holder holder,
-        byte[] raw, ModelPeek peek, string path, string protocol, bool countOnly, DateTimeOffset now)
+        byte[] raw, ModelPeek peek, string path, string protocol, bool countOnly, DateTimeOffset now, RequestFields.Verdict? verdict = null)
     {
         var services = context.RequestServices;
         var native = services.GetRequiredService<NativeKeys>();
@@ -43,6 +45,8 @@ internal static class Passthrough
 
         // The body as it came, except the bytes of the model value when the upstream calls the model something else.
         var body = peek.Model == model.Deployment ? raw : ModelPeek.Replace(raw, peek, model.Deployment);
+        // And the members the platform pins when the caller left them out (RequestFields), inserted as bytes.
+        if (verdict is { Inserts.Count: > 0 }) body = RequestFields.Apply(body, verdict);
         var target = protocol == DataPlane.Anthropic ? $"{upstream.AnthropicBaseUrl!.TrimEnd('/')}/{path}" : $"{upstream.BaseUrl.TrimEnd('/')}/{path}";
         var presented = DataPlane.Presented(context)!.Value;
 
@@ -177,27 +181,6 @@ internal readonly record struct ModelPeek(bool IsObject, string? Model, int Star
             return new ModelPeek(true, model, start, length, count);
         }
         catch (JsonException) { return default; }
-    }
-
-    /// <summary>The first top-level member of the JSON object whose (unescaped) name is one of
-    /// <paramref name="names"/>, or null. Read with a JSON reader, so an escaped name is found too.</summary>
-    public static string? FirstTopLevel(ReadOnlySpan<byte> json, IReadOnlyList<string> names)
-    {
-        try
-        {
-            var reader = new Utf8JsonReader(json);
-            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) return null;
-            while (reader.Read())
-            {
-                if (reader.TokenType != JsonTokenType.PropertyName || reader.CurrentDepth != 1) continue;
-                foreach (var name in names)
-                    if (reader.ValueTextEquals(name)) return name;
-                reader.Read();
-                reader.Skip();
-            }
-            return null;
-        }
-        catch (JsonException) { return null; }
     }
 
     /// <summary>The same bytes with the model value replaced.</summary>

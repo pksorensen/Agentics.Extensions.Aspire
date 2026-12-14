@@ -37,7 +37,41 @@ public sealed class NativeKeys : BackgroundService
             if (caps.PerCredentialKeys) _managed.Add(upstream);
             if (caps.Maintained) _maintained.Add(upstream);
         }
+        // An operator's requestFields may not relax a rule that is the platform's own: stopped here, not per request.
+        foreach (var upstream in config.Upstreams)
+        {
+            if (upstream.OperatorFieldRules.Count == 0 && upstream.OperatorForwardedFields.Count == 0) continue;
+            foreach (var model in config.Models.Where(m => config.FindUpstream(m.Upstream)?.Id == upstream.Id))
+                foreach (var protocol in model.Protocols)
+                {
+                    var locked = OwnRules(upstream, protocol, model).Where(r => r.Locked).Select(r => r.Path).ToHashSet(StringComparer.Ordinal);
+                    var touched = upstream.OperatorFieldRules.Select(r => r.Path).Concat(upstream.OperatorForwardedFields)
+                        .Where(p => AppliesTo(upstream, p, protocol)).FirstOrDefault(locked.Contains);
+                    if (touched is not null)
+                        throw new InvalidOperationException(
+                            $"Upstream '{upstream.Id}' requestFields '{touched}': the platform sets this member itself for '{model.Id}' over {protocol} (an attribution id, or a value derived from the model's declared geography); an operator rule cannot change it.");
+                }
+        }
     }
+
+    /// <summary>The compliance rules of one request (<see cref="RequestFields"/>): the protocol's baseline, the
+    /// provider's, and the operator's <c>requestFields</c> for this upstream and protocol.</summary>
+    public IReadOnlyList<FieldRule> RequestFieldsFor(UpstreamConfig upstream, string protocol, ModelConfig model) =>
+        RequestFields.Merge(RequestFields.Baseline(protocol), OwnRules(upstream, protocol, model),
+            upstream.OperatorFieldRules.Where(r => AppliesTo(upstream, r.Path, protocol)),
+            upstream.OperatorForwardedFields.Where(p => AppliesTo(upstream, p, protocol)).ToHashSet(StringComparer.Ordinal));
+
+    private IEnumerable<FieldRule> OwnRules(UpstreamConfig upstream, string protocol, ModelConfig model)
+    {
+        var provider = ProviderOf(upstream);
+        var owned = provider.CapabilitiesFor(upstream).PlatformOwnedBodyFields ?? [];
+        return RequestFields.Baseline(protocol).Where(r => r.Locked)
+            .Concat(provider.RequestFields(upstream, protocol, model))
+            .Concat(owned.Select(f => FieldRule.Refuse(f, RequestFields.OwnedReason, locked: true)));
+    }
+
+    private static bool AppliesTo(UpstreamConfig upstream, string path, string protocol) =>
+        !upstream.OperatorFieldProtocols.TryGetValue(path, out var only) || only.Contains(protocol);
 
     public INativeKeyProvider ProviderOf(UpstreamConfig upstream) => _byUpstream[upstream.Id];
 

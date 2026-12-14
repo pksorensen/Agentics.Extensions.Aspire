@@ -63,6 +63,12 @@ public sealed record AIUpstreamDefinition(
     /// default (the emulator sends them to Foundry and the fake, not to a third-party OpenAI-compatible service).
     /// True for a gateway the organisation runs itself and wants the project, app and stage in.</summary>
     public bool? CallerContext { get; init; }
+
+    /// <summary>The operator's rules for request members that change where a request is processed, what the model
+    /// service keeps, what it costs, how it is routed or who it is attributed to, by member path; they replace the
+    /// platform's rule of the same path unless the platform sets that member itself. Null: the platform's own rules.
+    /// Set with <see cref="AIGatewayThinPlatformExtensions.WithRequestField"/>.</summary>
+    public IReadOnlyDictionary<string, AIPlatformRequestField>? RequestFields { get; init; }
 }
 
 /// <summary>The values of <see cref="AIUpstreamDefinition.DataPlane"/>.</summary>

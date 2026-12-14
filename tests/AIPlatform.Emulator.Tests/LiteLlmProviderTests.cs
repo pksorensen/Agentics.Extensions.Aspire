@@ -240,16 +240,36 @@ public sealed class LiteLlmProviderTests : IAsyncLifetime
     [Theory]
     [InlineData("full")]
     [InlineData("passthrough")]
-    public async Task A_caller_cannot_route_the_proxy_to_another_model_group_by_header_or_on_the_full_plane_by_fallbacks(string dataPlane)
+    public async Task A_caller_cannot_route_the_proxy_to_another_model_group_by_header_or_by_body_on_either_plane(string dataPlane)
     {
         var (_, c) = Platform(Seed(dataPlane));
         var (_, key, _) = await RegisterAllAsync(c);
-        Assert.Equal(HttpStatusCode.OK, (await SteeringChatAsync(c, key, "lite-chat")).Status);
+        // The proxy's client fallbacks (and guardrail and deployment choices) are the platform's 400 on both planes:
+        // a caller who asks for them is told, never quietly served without them.
+        var before = _stub.LastInference;
+        var steered = await SteeringChatAsync(c, key, "lite-chat");
+        Assert.Equal(HttpStatusCode.BadRequest, steered.Status);
+        Assert.Equal("fallbacks", steered.Body!["error"]!["param"]!.GetValue<string>());
+        Assert.Same(before, _stub.LastInference);   // nothing was sent
+        foreach (var (field, value) in new (string, JsonNode)[]
+        {
+            ("guardrails", new JsonArray("none")), ("metadata", new JsonObject { ["guardrails"] = new JsonObject { ["hide_secrets"] = false } }),
+            ("api_base", "http://elsewhere.test"), ("user_config", new JsonObject()), ("router_settings_override", new JsonObject()),
+        })
+        {
+            var body = new JsonObject { ["model"] = "lite-chat", ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "Hej" }), [field] = value };
+            var answer = await SendAsync(c, HttpMethod.Post, "/openai/v1/chat/completions", null, body, r => r.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", key));
+            Assert.Equal(HttpStatusCode.BadRequest, answer.Status);
+            Assert.StartsWith(field, answer.Body!["error"]!["param"]!.GetValue<string>());
+        }
+        Assert.Same(before, _stub.LastInference);
+        // The header way is closed too, and ordinary metadata still goes.
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(c, HttpMethod.Post, "/openai/v1/chat/completions", null,
+            new JsonObject { ["model"] = "lite-chat", ["metadata"] = new JsonObject { ["team"] = "kundeservice" }, ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "Hej" }) },
+            r => { r.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", key); r.Headers.TryAddWithoutValidation("ai-model-id", SteeredModel); })).Status);
         Assert.Equal("lite-chat", _stub.LastModel);
         Assert.False(_stub.LastHeaders!.ContainsKey("ai-model-id"));
-        // Full: the proxy's client fallbacks are removed. Passthrough sends the body as it came; there the virtual
-        // key's model scope (the grant) is the bound, which the proxy also checks client fallbacks against.
-        Assert.Equal(dataPlane == "passthrough", _stub.LastInference!.ContainsKey("fallbacks"));
+        Assert.Equal("kundeservice", _stub.LastInference!["metadata"]!["team"]!.GetValue<string>());
     }
 
     private sealed class StubKey

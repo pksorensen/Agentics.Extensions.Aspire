@@ -574,7 +574,7 @@ public static class AIGatewayHostingExtensions
             switch (u.Kind)
             {
                 case AIUpstreamKinds.Fake:
-                    return new AIPlatformUpstream(u.Id, u.Kind, "", "", "", Reply: u.Reply);
+                    return new AIPlatformUpstream(u.Id, u.Kind, "", "", "", Reply: u.Reply) { RequestFields = u.RequestFields };
                 case AIUpstreamKinds.OpenAICompatible:
                     // An upstream backed by a resource (an emulator) is read now: its address may be an endpoint known
                     // only at start, and its keys may have been replaced by seeded ones after the verb ran.
@@ -603,6 +603,7 @@ public static class AIGatewayHostingExtensions
                         Native = u.Native is { } n ? new AIPlatformNativeKeys(n.Kind, n.Keys, adminUrl, adminVariable, n.Settings) { PoolKeyVariables = poolVariables } : null,
                         UpstreamOnlyHeaders = u.UpstreamOnlyHeaders,
                         CallerContext = u.CallerContext,
+                        RequestFields = u.RequestFields,
                     };
                 case AIUpstreamKinds.Foundry:
                     var foundry = gateway.FoundryBindings[u.Id];
@@ -610,7 +611,7 @@ public static class AIGatewayHostingExtensions
                     tokens.Add((token, foundry.Endpoint));
                     // A Foundry container reaches a host-side platform at host.docker.internal (P§4.5 pipelineUrl).
                     return new AIPlatformUpstream(u.Id, "foundry-emulator", token, foundry.Account, foundry.AccountKey(),
-                        foundry.Endpoint.Resource.IsContainer() ? AIPlatformBinding.ForContainer(publicUrl) : null);
+                        foundry.Endpoint.Resource.IsContainer() ? AIPlatformBinding.ForContainer(publicUrl) : null) { RequestFields = u.RequestFields };
                 default:
                     throw new DistributedApplicationException($"The emulator does not run upstream kind '{u.Kind}' ('{u.Id}').");
             }

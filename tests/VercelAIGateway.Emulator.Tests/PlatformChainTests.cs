@@ -250,17 +250,35 @@ public sealed class PlatformChainTests : IAsyncLifetime
         var c = Platform(Seed("\"upstreamKeys\": \"shared\""));
         var key = await RegisterAsync(c);
 
+        void Steer(HttpRequestMessage r)
+        {
+            r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+            r.Headers.TryAddWithoutValidation("ai-model-id", "openai/gpt-5-nano");
+        }
+        // Body steering is the platform's 400 naming the member: nothing reaches the gateway.
+        var before = Gateway.Requests.Count;
+        foreach (var (field, value) in new (string, JsonNode)[]
+        {
+            ("models", new JsonArray("mistral/mistral-small")),
+            ("providerOptions", new JsonObject { ["gateway"] = new JsonObject { ["models"] = new JsonArray("mistral/mistral-small"), ["order"] = new JsonArray("mistral") } }),
+        })
+        {
+            var refused = await SendAsync(c, HttpMethod.Post, "/openai/v1/chat/completions", null, new JsonObject
+            {
+                ["model"] = "chat-fast",
+                ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "Sig hej." }),
+                [field] = value,
+            }, Steer);
+            Assert.Equal(HttpStatusCode.BadRequest, refused.Status);
+            Assert.StartsWith(field, refused.Body!["error"]!["param"]!.GetValue<string>());
+        }
+        Assert.Equal(before, Gateway.Requests.Count);
+        // Header steering is removed: the model is the grant's.
         var steered = await SendAsync(c, HttpMethod.Post, "/openai/v1/chat/completions", null, new JsonObject
         {
             ["model"] = "chat-fast",
             ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "Sig hej." }),
-            ["models"] = new JsonArray("mistral/mistral-small"),
-            ["providerOptions"] = new JsonObject { ["gateway"] = new JsonObject { ["models"] = new JsonArray("mistral/mistral-small"), ["order"] = new JsonArray("mistral") } },
-        }, r =>
-        {
-            r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
-            r.Headers.TryAddWithoutValidation("ai-model-id", "openai/gpt-5-nano");
-        });
+        }, Steer);
         Assert.Equal(HttpStatusCode.OK, steered.Status);
         Assert.Contains("openai/gpt-5-mini", steered.Body!["choices"]![0]!["message"]!["content"]!.GetValue<string>());
 

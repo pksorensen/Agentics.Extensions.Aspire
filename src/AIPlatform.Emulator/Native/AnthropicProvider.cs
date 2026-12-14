@@ -69,6 +69,14 @@ namespace AIPlatform.Emulator.Native;
 /// organisation's <c>anthropic-ratelimit-*</c> numbers: none of them reaches the caller (spec §9.8; the rate-limit
 /// numbers are the whole organisation's, not the caller's).
 /// </para>
+/// <para>
+/// <b>Compliance-affecting members</b> (<see cref="RequestFields"/>, both data planes): <c>user_profile_id</c> is the
+/// platform's (400); <c>inference_geo</c> follows the model's declared geography (US: pinned to <c>us</c>, added when
+/// absent; global: only <c>global</c>; anything else stops the platform at start); <c>speed</c> other than
+/// <c>standard</c> (fast mode, premium priced) and <c>service_tier</c> other than <c>auto</c>/<c>standard_only</c>
+/// are refused unless the operator allows them in <c>requestFields</c>. <c>anthropic-workspace-id</c> and
+/// <c>anthropic-user-profile-id</c> request headers never go upstream.
+/// </para>
 /// <para>Config:</para>
 /// <code>
 /// { "id": "anthropic", "kind": "openai-compatible", "baseUrl": "https://api.anthropic.com/v1",
@@ -155,7 +163,46 @@ public sealed class AnthropicProvider : INativeKeyProvider, INativeKeyAdmin, INa
                 if (upstream.ApiKey is { Length: > 0 } first) secrets.Add(first);
                 foreach (var k in upstream.Native!.PoolKeys) if (!secrets.Contains(k, StringComparer.Ordinal)) secrets.Add(k);
                 _pools[upstream.Id] = secrets.Select((secret, i) => new Member(i + 1, secret)).ToList();
+                foreach (var model in config.Models.Where(m => config.FindUpstream(m.Upstream)?.Id == upstream.Id)) InferenceGeoOf(upstream, model);
             }
+    }
+
+    // =============================================================================================
+    // compliance-affecting request members
+    // =============================================================================================
+
+    /// <summary>The <c>inference_geo</c> the platform enforces for a model, from its declared geography: <c>us</c>
+    /// when it declares the US only (pinned on every Messages request, so the workspace's default cannot send it
+    /// elsewhere), <c>global</c> when it declares global (a caller's <c>us</c> is refused: it costs 1.1× and is not
+    /// what the platform declares). Anthropic offers no other inference geography, and the OpenAI SDK compatibility
+    /// endpoint takes none, so any other declaration, or a US model over <c>openai.chat</c>, stops the platform at
+    /// start: discovery must publish only what the platform enforces (spec §12.1).</summary>
+    internal static string InferenceGeoOf(UpstreamConfig upstream, ModelConfig model)
+    {
+        var geo = model.Geography;
+        if (geo.Count > 0 && geo.All(g => string.Equals(g, "US", StringComparison.OrdinalIgnoreCase)))
+        {
+            if (model.Protocols.Contains("openai.chat"))
+                throw new InvalidOperationException(
+                    $"Model '{model.Id}' on upstream '{upstream.Id}' declares geography US, but Anthropic's OpenAI SDK compatibility endpoint takes no inference_geo, so openai.chat could not keep it there. Serve it over anthropic.messages only.");
+            return "us";
+        }
+        if (geo.Any(g => string.Equals(g, "global", StringComparison.OrdinalIgnoreCase))) return "global";
+        throw new InvalidOperationException(
+            $"Model '{model.Id}' on upstream '{upstream.Id}' declares geography {string.Join(", ", geo)}, but the Anthropic API runs inference only 'global' or in the 'US' (inference_geo). Declare global or US.");
+    }
+
+    /// <summary><c>user_profile_id</c> is the platform's (<see cref="NativeCapabilities.PlatformOwnedBodyFields"/>);
+    /// <c>inference_geo</c> follows the model (<see cref="InferenceGeoOf"/>) and is locked; <c>speed</c> and
+    /// <c>service_tier</c> keep the protocol's baseline (standard speed; <c>auto</c> or <c>standard_only</c>).</summary>
+    public IReadOnlyList<FieldRule> RequestFields(UpstreamConfig upstream, string protocol, ModelConfig model)
+    {
+        if (protocol == DataPlane.Anthropic)
+            return InferenceGeoOf(upstream, model) == "us"
+                ? [FieldRule.Pin("inference_geo", "us", "this model is declared to run in the US", locked: true)]
+                : [new FieldRule("inference_geo", FieldAction.Allow, "this model is declared global; US-only inference is priced at 1.1× and is not what the platform declares") { Allowed = ["global"], Locked = true }];
+        // The compatibility endpoint takes no inference_geo; a caller's would be ignored or refused there.
+        return [FieldRule.Refuse("inference_geo", "not available over the OpenAI SDK compatibility endpoint", locked: true)];
     }
 
     public string Kind => ProviderKind;

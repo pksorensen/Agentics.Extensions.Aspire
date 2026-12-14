@@ -335,23 +335,26 @@ internal static class DataPlane
             await Fail(Refuse(context, protocol, 502, null, $"No model service is configured for '{callerModel}'.", "api_error"));
             return;
         }
-        // A body member the platform owns (e.g. an attribution id): the caller's 400 on both planes, never sent on.
-        if (native.CapabilitiesOf(upstream!).PlatformOwnedBodyFields is { Count: > 0 } owned
-            && Native.ModelPeek.FirstTopLevel(raw, owned) is { } ownedField)
+        // Members that change where the request is processed, what the service keeps, what it costs, how it is routed
+        // or who it is attributed to (Native.RequestFields): judged on the raw body, so both planes enforce the same.
+        // A caller asking for something the platform does not allow gets the platform's 400, never a quiet rewrite.
+        var verdict = Native.RequestFields.Check(raw, native.RequestFieldsFor(upstream!, protocol, model), upstream!.IsPassthrough, countOnly);
+        if (verdict.Refused)
         {
-            await Fail(Refuse(context, protocol, 400, null,
-                $"{ownedField}: set by the platform; a request must not carry it.", "invalid_request_error", ownedField));
+            log.LogInformation("Refused {Field} for {Registration} on {Upstream} ({Protocol})", verdict.Field, reg.Key, upstream.Id, protocol);
+            await Fail(Refuse(context, protocol, 400, null, verdict.Message!, "invalid_request_error", verdict.Field));
             return;
         }
-        if (upstream!.IsPassthrough)
+        if (upstream.IsPassthrough)
         {
-            await Native.Passthrough.ForwardAsync(context, upstream, model, holder, raw, peek, path, protocol, countOnly, now);
+            await Native.Passthrough.ForwardAsync(context, upstream, model, holder, raw, peek, path, protocol, countOnly, now, verdict);
             return;
         }
 
         // 6. Forward: upstream model id in `model`, usage requested for streamed chat (gap G-16).
         var body = (JsonObject)JsonNode.Parse(raw)!;
         body["model"] = model.Deployment;
+        Native.RequestFields.Apply(body, verdict);
         var stream = body["stream"] is JsonValue sv && sv.GetValueKind() == JsonValueKind.True;
         var dropUsageChunk = false;
         if (protocol == "openai.chat" && stream)

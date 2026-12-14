@@ -31,11 +31,21 @@ public sealed class LiteLlmProvider(IHttpClientFactory http) : INativeKeyProvide
     // The proxy only takes key values that start with "sk-", so a derived key does, and `keys: caller` needs the
     // platform's own keyPrefix to be "sk-". Authorization alone is enough on both API surfaces.
     /// <summary>Request members by which a caller routes the proxy to other model groups than the one asked for
-    /// (read in v1.113.4's <c>proxy/auth/auth_utils.py</c>, <c>_FALLBACK_FIELDS</c> and <c>router_settings_override</c>).
-    /// The proxy checks client fallbacks against the key's models, so a caller cannot leave its grant, but it could
-    /// move a request to another granted model that the platform then counts as the one asked for. Full data plane
-    /// only: in passthrough the body goes as it came and the key's model scope is the bound.</summary>
-    private static readonly string[] RoutingBodyMembers = ["fallbacks", "context_window_fallbacks", "content_policy_fallbacks", "router_settings_override"];
+    /// (read in v1.113.4's <c>proxy/auth/auth_utils.py</c>, <c>_FALLBACK_FIELDS</c> and <c>router_settings_override</c>),
+    /// chooses or turns off the proxy's guardrails (<c>guardrails</c>, <c>metadata.guardrails</c>, documented), or
+    /// brings its own deployment (<c>user_config</c>, <c>api_base</c>, <c>base_url</c>, documented client-side
+    /// configuration). The proxy checks client fallbacks against the key's models, so a caller cannot leave its grant,
+    /// but it could move a request to another granted model that the platform then counts as the one asked for.
+    /// Refused on both data planes.</summary>
+    private static readonly FieldRule[] ProxyFields =
+    [
+        .. new[] { "fallbacks", "context_window_fallbacks", "content_policy_fallbacks", "router_settings_override" }
+            .Select(f => FieldRule.Refuse(f, "the proxy's routing is set by the platform", locked: true)),
+        FieldRule.Refuse("guardrails", "the proxy's guardrails are set by the platform", locked: true),
+        FieldRule.Refuse("metadata.guardrails", "the proxy's guardrails are set by the platform", locked: true),
+        .. new[] { "user_config", "api_base", "base_url" }
+            .Select(f => FieldRule.Refuse(f, "the proxy's deployments are set by the platform", locked: true)),
+    ];
 
     /// <summary>Anything shaped like a virtual key (<c>sk-…</c>), not only the one presented: another credential's key
     /// or the master key echoed in an error body or a header never reaches the caller. Not inside a word.</summary>
@@ -47,10 +57,7 @@ public sealed class LiteLlmProvider(IHttpClientFactory http) : INativeKeyProvide
     internal static string Scrub(string text) =>
         text.Contains("sk-", StringComparison.Ordinal) ? KeyShape.Replace(text, "[redacted]") : text;
 
-    public void PrepareBody(UpstreamConfig upstream, string protocol, string registration, JsonObject body)
-    {
-        foreach (var member in RoutingBodyMembers) body.Remove(member);
-    }
+    public IReadOnlyList<FieldRule> RequestFields(UpstreamConfig upstream, string protocol, ModelConfig model) => ProxyFields;
 
     public NativeCapabilities Capabilities { get; } = new(
         PerCredentialKeys: true, CallerChosenKey: true, ModelScope: true, Limits: true, Suspend: true, Usage: true,

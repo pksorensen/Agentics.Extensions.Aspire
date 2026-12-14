@@ -356,6 +356,98 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
         AssertNoKeyLeaked();
     }
 
+    // ---- compliance-affecting members: inference_geo, speed, service_tier ----
+
+    private const string UsModel = """
+        ,
+            { "id": "chat-us", "family": "claude-fake", "protocols": ["anthropic.messages"], "geography": ["US"], "upstream": "anthropic", "deployment": "claude-fake-large" }
+        """;
+
+    private static string OnPlane(string seed, string plane, string fields = "") =>
+        seed.Replace("\"apiKeyVariable\": \"ANTHROPIC_KEY\",", $"\"apiKeyVariable\": \"ANTHROPIC_KEY\", \"dataPlane\": \"{plane}\"{(fields.Length > 0 ? $", \"requestFields\": {fields}" : "")},");
+
+    private JsonObject LastSent => (JsonObject)JsonNode.Parse(LastInference.Body)!;
+
+    [Theory]
+    [InlineData("full")]
+    [InlineData("passthrough")]
+    public async Task A_global_model_takes_only_global_standard_speed_and_its_own_tier_and_a_caller_asking_for_more_is_told(string plane)
+    {
+        var (_, c) = Platform(OnPlane(Seed(), plane), adminKey: false);
+        var (_, key) = await RegisterAllAsync(c);
+        // What the platform allows goes as it came; nothing is added for a global model.
+        var ok = new Dictionary<string, object> { ["model"] = "chat-fast", ["max_tokens"] = 64, ["messages"] = new[] { new { role = "user", content = "Hej" } },
+            ["inference_geo"] = "global", ["speed"] = "standard", ["service_tier"] = "standard_only", ["metadata"] = new { user_id = "opaque-7" } };
+        Assert.Equal(HttpStatusCode.OK, (await Messages(c, key, ok)).Status);
+        Assert.Equal("global", LastSent["inference_geo"]!.GetValue<string>());
+        Assert.Equal("standard_only", LastSent["service_tier"]!.GetValue<string>());
+        Assert.Equal(HttpStatusCode.OK, (await Messages(c, key, Body("chat-fast"))).Status);
+        Assert.Null(LastSent["inference_geo"]);
+        Assert.Null(LastSent["speed"]);
+
+        var before = Inferences;
+        foreach (var (field, value) in new (string, object)[] { ("inference_geo", "us"), ("speed", "fast"), ("service_tier", "priority"), ("inference_geo", 1) })
+        {
+            var answer = await Messages(c, key, BodyWith(field, value));
+            Assert.Equal(HttpStatusCode.BadRequest, answer.Status);
+            Assert.Equal("invalid_request_error", answer.Body!["error"]!["type"]!.GetValue<string>());
+            Assert.StartsWith(field + ":", answer.Body["error"]!["message"]!.GetValue<string>());
+        }
+        // Over the OpenAI SDK compatibility endpoint there is no inference_geo at all.
+        var compat = await SendAsync(c, HttpMethod.Post, "/openai/v1/chat/completions", null,
+            new { model = "chat-large", inference_geo = "global", messages = new[] { new { role = "user", content = "Hej" } } },
+            r => r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key));
+        Assert.Equal(HttpStatusCode.BadRequest, compat.Status);
+        Assert.Equal("inference_geo", compat.Body!["error"]!["param"]!.GetValue<string>());
+        Assert.Equal(before, Inferences);
+    }
+
+    [Theory]
+    [InlineData("full")]
+    [InlineData("passthrough")]
+    public async Task A_model_declared_us_is_pinned_to_us_on_every_message_but_not_on_count_tokens(string plane)
+    {
+        var (_, c) = Platform(OnPlane(Seed(extraModels: UsModel), plane), adminKey: false);
+        var token = await TokenAsync(c, Mikkel);
+        var (_, key, _) = await RegisterAsync(c, token, "us", "app", new { roles = new object[] { new { name = "chat-us" } }, dataBoundary = new[] { "global" } });
+        Assert.Equal(HttpStatusCode.OK, (await Messages(c, key, Body("chat-us"))).Status);
+        Assert.Equal("us", LastSent["inference_geo"]!.GetValue<string>());     // the workspace default can no longer send it elsewhere
+        Assert.Equal(HttpStatusCode.OK, (await Messages(c, key, new { model = "chat-us", max_tokens = 64, inference_geo = "us", messages = new[] { new { role = "user", content = "Hej" } } })).Status);
+        var global = await Messages(c, key, new { model = "chat-us", max_tokens = 64, inference_geo = "global", messages = new[] { new { role = "user", content = "Hej" } } });
+        Assert.Equal(HttpStatusCode.BadRequest, global.Status);
+        Assert.StartsWith("inference_geo:", global.Body!["error"]!["message"]!.GetValue<string>());
+        // count_tokens does not take the member (the API refuses it there); the check still holds.
+        Assert.Equal(HttpStatusCode.OK, (await Messages(c, key, new { model = "chat-us", messages = new[] { new { role = "user", content = "Hej" } } }, path: "/anthropic/v1/messages/count_tokens")).Status);
+        var counted = (JsonObject)JsonNode.Parse(_state.Seen.Last(s => s.Path.StartsWith("/v1/messages/count_tokens")).Body)!;
+        Assert.Null(counted["inference_geo"]);
+    }
+
+    [Fact]
+    public async Task The_operator_may_allow_fast_mode_and_the_premium_reaches_the_service()
+    {
+        var (_, c) = Platform(OnPlane(Seed(), "full", """{ "speed": { "action": "allow", "values": ["standard", "fast"] } }"""), adminKey: false);
+        var (_, key) = await RegisterAllAsync(c);
+        Assert.Equal(HttpStatusCode.OK, (await Messages(c, key, BodyWith("speed", "fast"))).Status);
+        Assert.Equal("fast", LastSent["speed"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData("""{ "inference_geo": { "action": "forward" } }""", "", "requestFields 'inference_geo'")]
+    [InlineData("""{ "user_profile_id": { "action": "allow", "values": ["uprof_x"] } }""", "", "requestFields 'user_profile_id'")]
+    [InlineData("", """
+        ,
+            { "id": "chat-eu", "family": "claude-fake", "protocols": ["anthropic.messages"], "geography": ["EU"], "upstream": "anthropic", "deployment": "claude-fake-large" }
+        """, "only 'global' or in the 'US'")]
+    [InlineData("", """
+        ,
+            { "id": "chat-us", "family": "claude-fake", "protocols": ["anthropic.messages", "openai.chat"], "geography": ["US"], "upstream": "anthropic", "deployment": "claude-fake-large" }
+        """, "takes no inference_geo")]
+    public void What_the_platform_cannot_enforce_or_the_operator_may_not_relax_stops_it_at_start(string fields, string models, string expected)
+    {
+        var failure = Assert.ThrowsAny<Exception>(() => Platform(OnPlane(Seed(extraModels: models), "full", fields), adminKey: false));
+        Assert.Contains(expected, failure.ToString());
+    }
+
     private static Dictionary<string, object> BodyWith(string field, object value, bool count = false)
     {
         var body = new Dictionary<string, object> { ["model"] = "chat-fast", ["messages"] = new[] { new { role = "user", content = "Say hello." } }, [field] = value };

@@ -66,6 +66,15 @@ ai.WithAnthropic(anthropic, a =>
 It does not matter whether `RunAsEmulator` comes before or after `WithAnthropic`: the catalog is stamped again
 before start, pool keys included.
 
+The platform keeps a model where its catalog entry says it runs. A model declared `US` gets `inference_geo: "us"`
+on every Messages request (so the workspace's `default_inference_geo` cannot move it), a model declared `global`
+takes only `global`, and any other geography, or a `US` model offered over `openai.chat` (the compatibility endpoint
+takes no `inference_geo`), stops the platform at start. `speed: "fast"` and a `service_tier` other than `auto` or
+`standard_only` are the platform's `400` unless the operator allows them (`WithRequestField`; see the
+`Aspire.Hosting.AI` README, *What a caller may not ask for*). The emulator accepts these members on Messages and
+refuses them on `count_tokens`, like the API, but its usage always answers `service_tier: "standard"` and
+`inference_geo: "global"`: test what the platform sent, not what came back.
+
 ## What is emulated, what is measured, what is not
 
 The measured facts are from the live Anthropic API on 2026-12-13, recorded in the AI Platform Protocol workstream's

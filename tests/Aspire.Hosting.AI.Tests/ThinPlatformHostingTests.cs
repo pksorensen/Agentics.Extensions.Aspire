@@ -107,6 +107,28 @@ public sealed class ThinPlatformHostingTests
     }
 
     [Fact]
+    public async Task The_operators_request_field_rules_reach_the_platform_as_written()
+    {
+        var (_, ai, key, _) = Sample();
+        ai.WithHetzner(key, m => m.Model("open-eu", "some-open-model", "open", ["DE"]))
+            .WithRequestField("hetzner", "prompt_cache_retention", AIRequestFieldAction.Pin, ["in_memory"], "Tangkraft keeps no cache beyond memory")
+            .WithRequestField("hetzner", "service_tier", AIRequestFieldAction.Allow, ["auto", "default", "flex"], protocols: "openai.responses")
+            .WithRequestField("hetzner", "metadata", AIRequestFieldAction.Strip);
+        var (_, config) = await ConfigAsync(ai);
+        var fields = config["upstreams"]!.AsArray().Single(u => u!["id"]!.GetValue<string>() == "hetzner")!["requestFields"]!;
+        Assert.Equal(("pin", "in_memory", "Tangkraft keeps no cache beyond memory"),
+            (fields["prompt_cache_retention"]!["action"]!.GetValue<string>(), fields["prompt_cache_retention"]!["value"]!.GetValue<string>(), fields["prompt_cache_retention"]!["reason"]!.GetValue<string>()));
+        Assert.Equal(["auto", "default", "flex"], fields["service_tier"]!["values"]!.AsArray().Select(v => v!.GetValue<string>()));
+        Assert.Equal(["openai.responses"], fields["service_tier"]!["protocols"]!.AsArray().Select(v => v!.GetValue<string>()));
+        Assert.Equal("strip", fields["metadata"]!["action"]!.GetValue<string>());
+        // Untouched upstreams carry none.
+        Assert.False(config["upstreams"]!.AsArray().Single(u => u!["id"]!.GetValue<string>() == "fake")!.AsObject().ContainsKey("requestFields"));
+        Assert.Throws<ArgumentException>(() => ai.WithRequestField("hetzner", "speed", AIRequestFieldAction.Allow));
+        Assert.Throws<ArgumentException>(() => ai.WithRequestField("hetzner", "speed", AIRequestFieldAction.Pin, ["a", "b"]));
+        Assert.Contains("no upstream 'nope'", Assert.Throws<DistributedApplicationException>(() => ai.WithRequestField("nope", "store", AIRequestFieldAction.Refuse)).Message);
+    }
+
+    [Fact]
     public void What_cannot_work_is_refused_when_the_AppHost_is_built()
     {
         var (builder, ai, _, admin) = Sample();

@@ -279,7 +279,21 @@ public sealed class VercelGatewayTests : IAsyncLifetime
                 ["openai"] = new JsonObject { ["reasoningEffort"] = "low" },
             },
         };
+        var before = _gw.Last;
         var chat = await SendAsync(c, HttpMethod.Post, "/openai/v1/chat/completions", null, body, r =>
+        {
+            r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+            r.Headers.TryAddWithoutValidation("ai-reporting-user", "anders.berg@tangkraft.test");
+            r.Headers.TryAddWithoutValidation("ai-reporting-tags", "team:kundeservice");
+            r.Headers.TryAddWithoutValidation("x-session-id", "steer-me");
+        });
+        // The caller's gateway options are the platform's 400: a fallback list, a provider filter or request-scoped
+        // keys are never quietly dropped, so the caller is not told it got what it asked for.
+        Assert.Equal(HttpStatusCode.BadRequest, chat.Status);
+        Assert.Equal("providerOptions.gateway", chat.Body!["error"]!["param"]!.GetValue<string>());
+        Assert.Same(before, _gw.Last);
+        ((JsonObject)body["providerOptions"]!).Remove("gateway");
+        chat = await SendAsync(c, HttpMethod.Post, "/openai/v1/chat/completions", null, body, r =>
         {
             r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
             r.Headers.TryAddWithoutValidation("ai-reporting-user", "anders.berg@tangkraft.test");
@@ -290,7 +304,7 @@ public sealed class VercelGatewayTests : IAsyncLifetime
         var seen = LastUpstreamBody;
         Assert.Null(seen["providerOptions"]!["gateway"]);
         Assert.Equal("low", seen["providerOptions"]!["openai"]!["reasoningEffort"]!.GetValue<string>());   // other vendors' options stay
-        Assert.Null(seen["user"]);
+        Assert.Null(seen["user"]);   // an end-user id for the gateway's spend reporting is removed, not refused
         Assert.False(_gw.Last!.Headers.ContainsKey("ai-reporting-user"));   // attribution is off by default
         Assert.False(_gw.Last.Headers.ContainsKey("ai-reporting-tags"));
         Assert.False(_gw.Last.Headers.ContainsKey("x-session-id"));
@@ -421,22 +435,27 @@ public sealed class VercelGatewayTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Top_level_fallback_models_provider_and_end_user_ids_are_removed()
+    public async Task Top_level_fallback_models_and_provider_are_refused_and_end_user_ids_removed()
     {
         var c = Platform(Seed());
         var (_, key) = await RegisterAllAsync(c);
-        var body = new JsonObject
+        JsonObject Body(string field, JsonNode value) => new()
         {
-            ["model"] = "chat-fast", ["models"] = new JsonArray("google/fake-eu-chat"), ["provider"] = new JsonObject { ["sort"] = "cost" },
-            ["safety_identifier"] = "anders.berg@tangkraft.test", ["temperature"] = 0.2,
+            ["model"] = "chat-fast", [field] = value, ["safety_identifier"] = "anders.berg@tangkraft.test", ["temperature"] = 0.2,
             ["tools"] = new JsonArray(new JsonObject { ["type"] = "function", ["function"] = new JsonObject { ["name"] = "price", ["parameters"] = new JsonObject { ["type"] = "object" } } }),
             ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "Hej" }),
         };
-        var chat = await SendAsync(c, HttpMethod.Post, "/openai/v1/chat/completions", null, body, r => r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key));
+        var before = _gw.Last;
+        foreach (var (field, value) in new (string, JsonNode)[] { ("models", new JsonArray("google/fake-eu-chat")), ("provider", new JsonObject { ["sort"] = "cost" }), ("provider_options", new JsonObject()) })
+        {
+            var refused = await SendAsync(c, HttpMethod.Post, "/openai/v1/chat/completions", null, Body(field, value), r => r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key));
+            Assert.Equal(HttpStatusCode.BadRequest, refused.Status);
+            Assert.Equal(field, refused.Body!["error"]!["param"]!.GetValue<string>());
+        }
+        Assert.Same(before, _gw.Last);
+        var chat = await SendAsync(c, HttpMethod.Post, "/openai/v1/chat/completions", null, Body("seed", 7), r => r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key));
         Assert.Equal(HttpStatusCode.OK, chat.Status);
         var seen = LastUpstreamBody;
-        Assert.Null(seen["models"]);
-        Assert.Null(seen["provider"]);
         Assert.Null(seen["safety_identifier"]);
         Assert.Equal(0.2, seen["temperature"]!.GetValue<double>());   // ordinary parameters stay
         Assert.NotNull(seen["tools"]);
@@ -444,8 +463,8 @@ public sealed class VercelGatewayTests : IAsyncLifetime
         // The fake obeys the top-level list when the primary fails: forwarded, an unknown primary would be served by it.
         var raw = new JsonObject { ["model"] = "chat-fast", ["models"] = new JsonArray("google/fake-eu-chat"), ["input"] = "Hej" };
         var responses = await SendAsync(c, HttpMethod.Post, "/openai/v1/responses", null, raw, r => r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key));
-        Assert.Equal(HttpStatusCode.OK, responses.Status);
-        Assert.Null(LastUpstreamBody["models"]);
+        Assert.Equal(HttpStatusCode.BadRequest, responses.Status);
+        Assert.Equal("models", responses.Body!["error"]!["param"]!.GetValue<string>());
         AssertNoLeak();
     }
 
@@ -696,11 +715,15 @@ public sealed class VercelGatewayTests : IAsyncLifetime
         var (_, key, _) = await RegisterAsync(c, token, "eu", "app",
             new { roles = new object[] { new { name = "chat-eu" }, new { name = "embed-eu", kind = "embedding", protocols = new[] { "openai.embeddings" } } }, dataBoundary = new[] { "EU" } });
 
-        var chat = await Post(c, key, "/openai/v1/chat/completions", new
+        // A caller's own region (here outside the model's) is the platform's 400, never quietly replaced by the pin.
+        var asked = await Post(c, key, "/openai/v1/chat/completions", new
         {
             model = "chat-eu", messages = new[] { new { role = "user", content = "Hej" } },
-            providerOptions = new { gateway = new { inferenceRegion = new { scope = "zone", geoRegion = "us" } } },   // the caller's own pin goes
+            providerOptions = new { gateway = new { inferenceRegion = new { scope = "zone", geoRegion = "us" } } },
         });
+        Assert.Equal(HttpStatusCode.BadRequest, asked.Status);
+        Assert.Equal("providerOptions.gateway", asked.Body!["error"]!["param"]!.GetValue<string>());
+        var chat = await Post(c, key, "/openai/v1/chat/completions", new { model = "chat-eu", messages = new[] { new { role = "user", content = "Hej" } } });
         Assert.Equal(HttpStatusCode.OK, chat.Status);
         Assert.Equal("EU", chat.Response.Headers.GetValues("ai-platform-geography").Single());
         var gateway = LastUpstreamBody["providerOptions"]!["gateway"]!;

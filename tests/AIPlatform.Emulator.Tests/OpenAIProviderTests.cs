@@ -121,6 +121,91 @@ public sealed class OpenAIProviderTests : IAsyncLifetime
         Assert.Equal("gpt-5-mini", JsonNode.Parse(_oa.Last.Body)!["model"]!.GetValue<string>());
     }
 
+    // ---- compliance-affecting members (RequestFields) ----
+
+    private static string WithPlane(string seed, string fields = "") => fields.Length == 0 ? seed
+        : seed.Replace("\"apiKeyVariable\": \"OPENAI_SHARED\",", $"\"apiKeyVariable\": \"OPENAI_SHARED\", \"requestFields\": {fields},");
+
+    private int Inferences => _oa.Seen.Count(s => s.Path is "/v1/responses" or "/v1/chat/completions");
+
+    private JsonObject LastSent => (JsonObject)JsonNode.Parse(_oa.Seen.Last(s => s.Path is "/v1/responses" or "/v1/chat/completions").Body)!;
+
+    [Theory]
+    [InlineData("full")]
+    [InlineData("passthrough")]
+    public async Task A_responses_request_is_never_stored_at_openai_and_a_caller_asking_for_storage_is_told(string dataPlane)
+    {
+        var (_, c) = Platform(Seed(dataPlane));
+        var (_, key, _) = await RegisterAllAsync(c);
+        // Absent: OpenAI's default is to store for 30 days; the platform sends store:false on both planes.
+        Assert.Equal(HttpStatusCode.OK, (await Raw(c, key, """{"model":"chat","input":"Hej"}""", "/openai/v1/responses")).Status);
+        Assert.False(LastSent["store"]!.GetValue<bool>());
+        Assert.Equal(HttpStatusCode.OK, (await Raw(c, key, """{"model":"chat","input":"Hej","store":false}""", "/openai/v1/responses")).Status);
+        var sent = Inferences;
+        foreach (var (json, field) in new[]
+        {
+            ("""{"model":"chat","input":"Hej","store":true}""", "store"),
+            ("""{"model":"chat","input":"Hej","background":true}""", "background"),
+            ("""{"model":"chat","input":"Hej","previous_response_id":"resp_abc"}""", "previous_response_id"),
+            ("""{"model":"chat","input":"Hej","conversation":"conv_abc"}""", "conversation"),
+            ("""{"model":"chat","input":"Hej","prompt":{"id":"pmpt_abc"}}""", "prompt"),
+            ("""{"model":"chat","input":"Hej","service_tier":"priority"}""", "service_tier"),
+            ("""{"model":"chat","input":"Hej","service_tier":"flex"}""", "service_tier"),
+        })
+        {
+            var answer = await Raw(c, key, json, "/openai/v1/responses");
+            Assert.Equal(HttpStatusCode.BadRequest, answer.Status);
+            Assert.Equal("invalid_request_error", answer.Body!["error"]!["type"]!.GetValue<string>());
+            Assert.Equal(field, answer.Body["error"]!["param"]!.GetValue<string>());
+        }
+        Assert.Equal(sent, Inferences);   // none of them reached OpenAI
+    }
+
+    [Theory]
+    [InlineData("full")]
+    [InlineData("passthrough")]
+    public async Task A_chat_request_may_not_ask_for_storage_or_another_tier_and_gets_no_member_it_did_not_send(string dataPlane)
+    {
+        var (_, c) = Platform(Seed(dataPlane));
+        var (_, key, _) = await RegisterAllAsync(c);
+        Assert.Equal(HttpStatusCode.OK, (await Raw(c, key, """{"model":"chat","messages":[{"role":"user","content":"Hej"}],"service_tier":"default","user":"u-1"}""")).Status);
+        Assert.Null(LastSent["store"]);                               // chat completions are not stored by default: nothing added
+        Assert.Equal("u-1", LastSent["user"]!.GetValue<string>());     // the caller's own end-user id for OpenAI's abuse checks stays
+        foreach (var (json, field) in new[]
+        {
+            ("""{"model":"chat","messages":[{"role":"user","content":"Hej"}],"store":true}""", "store"),
+            ("""{"model":"chat","messages":[{"role":"user","content":"Hej"}],"service_tier":"scale"}""", "service_tier"),
+        })
+        {
+            var answer = await Raw(c, key, json);
+            Assert.Equal(HttpStatusCode.BadRequest, answer.Status);
+            Assert.Equal(field, answer.Body!["error"]!["param"]!.GetValue<string>());
+        }
+    }
+
+    [Theory]
+    [InlineData("full")]
+    [InlineData("passthrough")]
+    public async Task The_operator_pins_prompt_cache_retention_and_allows_flex(string dataPlane)
+    {
+        var fields = """{ "prompt_cache_retention": { "action": "pin", "value": "in_memory", "reason": "Tangkraft keeps no cache beyond memory" }, "service_tier": { "action": "allow", "values": ["auto", "default", "flex"] } }""";
+        var (_, c) = Platform(WithPlane(Seed(dataPlane), fields));
+        var (_, key, _) = await RegisterAllAsync(c);
+        Assert.Equal(HttpStatusCode.OK, (await Raw(c, key, """{"model":"chat","input":"Hej","service_tier":"flex"}""", "/openai/v1/responses")).Status);
+        Assert.Equal("in_memory", LastSent["prompt_cache_retention"]!.GetValue<string>());
+        Assert.False(LastSent["store"]!.GetValue<bool>());           // the baseline's pin stays beside the operator's
+        var refused = await Raw(c, key, """{"model":"chat","input":"Hej","prompt_cache_retention":"24h"}""", "/openai/v1/responses");
+        Assert.Equal(HttpStatusCode.BadRequest, refused.Status);
+        Assert.Contains("Tangkraft keeps no cache beyond memory", refused.Body!["error"]!["message"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void An_operator_rule_that_names_no_valid_action_stops_the_platform_at_start()
+    {
+        var failure = Assert.ThrowsAny<Exception>(() => Platform(WithPlane(Seed(), """{ "store": { "action": "maybe" } }""")));
+        Assert.Contains("requestFields 'store'", failure.ToString());
+    }
+
     // ---- mint ----
 
     [Fact]

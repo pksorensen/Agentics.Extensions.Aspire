@@ -80,7 +80,7 @@ All on `RunAsEmulator(e => …)`. The defaults are a free-tier (hobby) team as m
 - `GET /keys` (name and 12-character prefix only), `POST /keys/{name}`: `budget`, `clearBudget`, `revoked`, `resetSpend`.
 - `GET/DELETE /requests`: every inference request as the gateway received it: key name, body model, `ai-model-id`,
   fallback lists, `providerOptions.gateway`, served model, status, `ai-reporting-user`/`-tags`, and the headers
-  (without `authorization` and `x-api-key`). This is how a test proves a platform stripped a caller's steering.
+  (without `authorization` and `x-api-key`). This is how a test proves a platform kept a caller's steering away from the gateway.
 - `GET /generations`, `GET/POST/DELETE /faults` (`{status, model?, type?, message?, count, retryAfterSeconds?}`).
 - Body triggers for platform tests: `[[vercel:402]]`, `[[vercel:402-budget]]`, `[[vercel:429]]`, `[[vercel:500]]`,
   `[[vercel:other-model]]` (the gateway answers with another model than the one asked for).

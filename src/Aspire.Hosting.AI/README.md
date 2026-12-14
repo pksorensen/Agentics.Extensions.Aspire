@@ -165,8 +165,10 @@ There is no key per registration: creating AI Gateway keys takes a Vercel accoun
 (`api.vercel.com/v1/api-keys`), not an AI Gateway key, so the platform never mints Vercel keys.
 
 The data plane is always full, because the gateway takes routing instructions from the request body and its
-headers: a caller's `providerOptions.gateway` (fallback models, provider order, request-scoped keys), the top-level
-`models` fallback list, `provider`, `user` and `safety_identifier` are removed, and of the caller's headers only
+headers: a caller's `providerOptions.gateway` (fallback models, provider order, request-scoped keys, region,
+retention and training options), the top-level `models` fallback list, `provider` and `provider_options` are the
+platform's `400` naming the member (see [what a caller may not ask for](#what-a-caller-may-not-ask-for)), `user` and
+`safety_identifier` (labels in Vercel's spend report, billed there) are removed, and of the caller's headers only
 `anthropic-version`, `anthropic-beta` and `accept` are forwarded (the gateway takes the model from an
 `ai-model-id` header over the body's `model`, and lists some thirty more control headers). A grant names the only
 model a caller can reach; a non-streamed answer whose routing block names another model is refused with `502`.
@@ -199,6 +201,51 @@ gateway's `Retry-After`.
 **A Vercel key never reaches a consumer**: apps get `aip_` keys only. The older
 `WithVercelAIGateway(key, m => m.Model(...))` overload stays: a chat-only OpenAI-compatible upstream with no
 provider behind it.
+
+## What a caller may not ask for
+
+Some request members change where a request is processed, what the model service keeps, what it costs, how it is
+routed or who it is billed to. The platform checks them on every upstream and on both data planes, before the
+request leaves. **A caller who asks for something the platform does not allow gets the platform's `400` naming the
+member** (`error.param` on the OpenAI surfaces, `"<member>: …"` in the message on both): the platform never quietly
+drops or rewrites what the caller explicitly asked for. It only fills in a member the caller left out.
+
+| Protocol | Member | The platform's rule | Why |
+| --- | --- | --- | --- |
+| Responses | `store` | `false`, sent when absent | OpenAI and Azure store a response for 30 days by default |
+| Responses | `background` | only `false` | the response is kept at the service until it is collected |
+| Responses | `previous_response_id`, `conversation`, `prompt` | refused | state stored at the model service, shared by every registration on the upstream's key |
+| Chat, Responses | `service_tier` | `auto` or `default` | `flex`, `scale` and `priority` change price and processing |
+| Chat | `store` | only `false`, nothing added | stored completions are opt-in |
+| Messages | `speed` | only `standard` | fast mode is premium-priced |
+| Messages | `service_tier` | `auto` or `standard_only` | Priority Tier capacity is the operator's commitment |
+| Messages | `inference_geo` | Anthropic: `us` when the model is declared `US` (sent when absent), `global` when declared `global`; everywhere else refused | US-only inference is 1.1× and must match the published geography |
+| Messages | `user_profile_id` | refused, always | the platform's own attribution |
+| Vercel | `providerOptions.gateway`, `models`, `provider`, `provider_options` | refused, always | the gateway's routing, region, retention and training are the platform's |
+| Vercel | `user`, `safety_identifier` | removed (full plane only; Vercel is never passthrough) | reporting labels billed in the operator's spend report, no effect on processing |
+| LiteLLM | `fallbacks`, `context_window_fallbacks`, `content_policy_fallbacks`, `router_settings_override`, `guardrails`, `metadata.guardrails`, `user_config`, `api_base`, `base_url` | refused, always | routing, guardrails and deployments are the proxy's operator's |
+
+A member removed on the full plane is refused on the passthrough plane, which does not rewrite bodies; a member
+sent when absent is inserted as bytes there, as the model name is replaced. `count_tokens` is checked but gets no
+inserted member (the API refuses `inference_geo` there). Headers that select an organisation, project, workspace or
+user profile (`openai-organization`, `openai-project`, `anthropic-workspace-id`, `anthropic-user-profile-id`, the
+gateway's `ai-*` and `x-vercel-*`) never leave the platform.
+
+The operator changes a rule per upstream, unless the platform sets the member itself ("always" above, and
+Anthropic's `inference_geo`): such an attempt stops the platform at start.
+
+```csharp
+ai.WithRequestField("anthropic", "speed", AIRequestFieldAction.Allow, ["standard", "fast"])
+  .WithRequestField("openai", "prompt_cache_retention", AIRequestFieldAction.Pin, ["in_memory"],
+                    reason: "Tangkraft keeps no prompt cache beyond memory")
+  .WithRequestField("openai", "service_tier", AIRequestFieldAction.Allow, ["auto", "default", "flex"], protocols: "openai.responses");
+```
+
+`Refuse`, `Strip`, `Allow`, `Pin` and `Forward` (no rule) are the actions; in the emulator config they are
+`upstreams[].requestFields.<member>: { "action", "values"?, "value"?, "protocols"?, "reason"? }`. Not checked yet,
+and worth an operator rule where it matters: `prompt_cache_retention` (OpenAI's default for non-ZDR organisations
+is `24h`), `metadata`, `include`, nested `cache_control.ttl`, hosted tools in `tools[]` (`web_search`, `mcp`,
+`code_interpreter`), `mcp_servers` and `container`.
 
 ## Sign-in at an Entra tenant: `WithSignIn`
 

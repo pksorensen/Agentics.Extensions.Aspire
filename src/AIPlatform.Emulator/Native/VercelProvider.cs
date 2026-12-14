@@ -41,8 +41,9 @@ namespace AIPlatform.Emulator.Native;
 /// (<c>providerOptions.gateway</c>: fallback <c>models</c>, <c>only</c>, <c>order</c>, request-scoped <c>byok</c>,
 /// <c>inferenceRegion</c>, …; measured 2026-12-13: a fallback list makes it serve a model the platform never granted)
 /// and attribution from headers (<c>ai-reporting-user</c>, <c>ai-reporting-tags</c>) and the Chat Completions
-/// <c>user</c> field. In the full data plane the platform removes all of them and sets its own. The passthrough data
-/// plane cannot read the body, so this provider refuses it.
+/// <c>user</c> field. A caller's routing members are the platform's 400 (<see cref="RequestFields"/>), its reporting
+/// headers and <c>user</c>/<c>safety_identifier</c> are removed, and the platform sets its own. The passthrough data
+/// plane could not remove them, so this provider refuses it.
 /// </para>
 /// <para>
 /// <b>Platform-set gateway options</b> (settings): <c>inferenceRegion</c> (<c>eu</c> | <c>us</c> | <c>au</c> |
@@ -90,7 +91,7 @@ namespace AIPlatform.Emulator.Native;
 /// <c>Retry-After</c> and <c>Cache-Control</c> of the gateway's response headers are relayed, and only
 /// <c>anthropic-version</c>, <c>anthropic-beta</c> and <c>accept</c> of the caller's request headers are forwarded:
 /// the gateway takes the model from an <c>ai-model-id</c> header over the body (measured), and the top-level
-/// <c>models</c> fallback list (measured) and <c>provider</c> (documented) are removed with
+/// <c>models</c> fallback list (measured) and <c>provider</c> (documented) are refused with
 /// <c>providerOptions.gateway</c>. An answer whose routing block or model names another model than the one asked for
 /// is refused with 502 (logged when it was streamed). <c>GET /v1/credits</c> reads the balance; <c>GET /v1/report</c> (spend per
 /// user, model, key, …) answers 403 below the Pro plan and is billed per query, so it is only asked when
@@ -148,8 +149,6 @@ public sealed class VercelProvider : INativeKeyProvider, INativeKeyAdmin, IHoste
     /// obeyed when the primary fails), provider sorting (<c>provider</c>, documented shorthand for
     /// <c>providerOptions.gateway.sort</c>), and end-user identifiers that land in the gateway's reporting
     /// (<c>user</c>, <c>safety_identifier</c>, documented as mapped to <c>providerOptions.gateway.safetyIdentifier</c>).</summary>
-    private static readonly string[] RoutingBodyMembers = ["models", "provider", "provider_options", "user", "safety_identifier"];
-
     /// <summary>A secret per process: a gateway generation id becomes a platform id through it, the same for every
     /// event of one answer, and cannot be turned back.</summary>
     private static readonly byte[] IdSalt = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
@@ -229,7 +228,7 @@ public sealed class VercelProvider : INativeKeyProvider, INativeKeyAdmin, IHoste
 
             if (upstream.IsPassthrough)
                 throw new InvalidOperationException(
-                    $"Upstream '{upstream.Id}' (vercel) cannot use the passthrough data plane: Vercel AI Gateway takes routing instructions from the request body (fallback models, provider order, request-scoped keys), and only the full data plane removes a caller's.");
+                    $"Upstream '{upstream.Id}' (vercel) cannot use the passthrough data plane: Vercel AI Gateway takes routing instructions from the request body (fallback models, provider order, request-scoped keys), and only the full data plane can add the platform's own region, retention and training options to it.");
             if (upstream.Native.IsCaller)
                 throw new InvalidOperationException($"Upstream '{upstream.Id}' (vercel) cannot use native.keys 'caller': the gateway's keys are the operator's.");
 
@@ -284,20 +283,29 @@ public sealed class VercelProvider : INativeKeyProvider, INativeKeyAdmin, IHoste
     // the request: what the caller may not steer, and what the platform sets
     // =============================================================================================
 
+    /// <summary>The caller's routing instructions to the gateway are refused, all of them: fallback models (a model
+    /// the grant does not name), provider order and filters, request-scoped keys, regions, retention and training
+    /// options (<c>providerOptions.gateway</c>, which carries the platform's own pins). Other vendors' options stay.
+    /// A Chat Completions <c>user</c> (and <c>safety_identifier</c>) lands in Vercel's spend reporting (and is billed
+    /// there), and the caller may have put a person's address in it: removed, because it changes nothing about how
+    /// the request is processed. The platform's own attribution, if any, goes in a header.</summary>
+    public IReadOnlyList<FieldRule> RequestFields(UpstreamConfig upstream, string protocol, ModelConfig model) => GatewayFields;
+
+    private static readonly FieldRule[] GatewayFields =
+    [
+        FieldRule.Refuse("providerOptions.gateway", "the gateway's routing, region, retention and training options are set by the platform", locked: true),
+        FieldRule.Refuse("models", "a fallback model list routes around the grant", locked: true),
+        FieldRule.Refuse("provider", "provider order and filters are set by the platform", locked: true),
+        FieldRule.Refuse("provider_options", "provider options are set by the platform", locked: true),
+        FieldRule.Strip("user", "an end-user id lands in the gateway's spend reporting"),
+        FieldRule.Strip("safety_identifier", "an end-user id lands in the gateway's spend reporting"),
+    ];
+
     public void PrepareBody(UpstreamConfig upstream, string protocol, string registration, JsonObject body)
     {
         var s = S(upstream);
-        // The caller's routing instructions to the gateway go, all of them: fallback models (a model the grant does
-        // not name), provider order and filters, request-scoped keys, regions. Other vendors' options stay.
-        if (body["providerOptions"] is JsonObject options)
-        {
-            options.Remove("gateway");
-            if (options.Count == 0) body.Remove("providerOptions");
-        }
-        else body.Remove("providerOptions");
-        // A Chat Completions `user` (and `safety_identifier`) lands in Vercel's spend reporting (and is billed there);
-        // the caller may have put a person's address in it. The platform's own attribution, if any, goes in a header.
-        foreach (var member in RoutingBodyMembers) body.Remove(member);
+        // RequestFields refused a caller's providerOptions.gateway; a providerOptions that is no object goes.
+        if (body["providerOptions"] is not (null or JsonObject)) body.Remove("providerOptions");
 
         var gateway = new JsonObject();
         if (s.InferenceRegion is { } region) gateway["inferenceRegion"] = new JsonObject { ["scope"] = "zone", ["geoRegion"] = region };

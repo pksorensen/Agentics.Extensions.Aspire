@@ -106,16 +106,25 @@ public interface INativeKeyProvider
     /// changes is dropped). Never applied to a successful body.</summary>
     string ScrubText(UpstreamConfig upstream, string text) => text;
 
-    // ---- optional: a provider that shapes the full data plane's traffic (default: as it comes) ----
-    // None of these run on the passthrough plane, which sends the caller's body as it came. A provider whose
-    // upstream routes on body members must therefore either refuse passthrough at start (Vercel) or rely on a bound
-    // the upstream enforces itself (LiteLLM: the virtual key's model scope). The caller's ai-model-id header is
-    // removed for every upstream by the platform's own denylist (DataPlane.UpstreamOnly).
+    // ---- optional: compliance-affecting request members (default: the protocol's baseline only) ----
 
-    /// <summary>Full data plane only, after <c>model</c> was set to the upstream model: the provider may remove
-    /// fields by which a caller could steer the upstream around the platform (e.g. a routing gateway's own fallback
-    /// list) and add the platform's own (e.g. a pinned region). <paramref name="registration"/> is the registration
-    /// id (<c>project/app/stage</c>), never a person.</summary>
+    /// <summary>Request body members of this upstream that change where a request is processed, what the service
+    /// keeps, what it costs, how it is routed or who it is attributed to, with what the platform does about each
+    /// (<see cref="FieldRule"/>). They replace <see cref="RequestFields.Baseline"/> rules of the same path, and an
+    /// operator's <c>requestFields</c> replace them in turn unless <see cref="FieldRule.Locked"/>. Checked on the raw
+    /// body before the data plane is chosen, so both planes enforce them; asked once per request.</summary>
+    IReadOnlyList<FieldRule> RequestFields(UpstreamConfig upstream, string protocol, ModelConfig model) => [];
+
+    // ---- optional: a provider that shapes the full data plane's traffic (default: as it comes) ----
+    // None of these run on the passthrough plane, which sends the caller's body as it came. Body members by which a
+    // caller could steer the upstream belong in RequestFields, which both planes check; PrepareBody is for what the
+    // platform adds itself. The caller's ai-model-id header is removed for every upstream by the platform's own
+    // denylist (DataPlane.UpstreamOnly).
+
+    /// <summary>Full data plane only, after <c>model</c> was set to the upstream model and the
+    /// <see cref="RequestFields"/> verdict was applied: the provider may add the platform's own members (e.g. a pinned
+    /// region inside a member the caller may not send). <paramref name="registration"/> is the registration id
+    /// (<c>project/app/stage</c>), never a person.</summary>
     void PrepareBody(UpstreamConfig upstream, string protocol, string registration, JsonObject body) { }
 
     /// <summary>Full data plane only, after the caller's headers were copied and before the key is added: headers
@@ -211,7 +220,9 @@ public interface INativeKeyPoolAdmin
 /// <param name="PlatformOwnedBodyFields">Top-level request body members with the meaning of something the platform
 /// sets itself (e.g. Anthropic's <c>user_profile_id</c>, the body form of the attribution header). A caller's
 /// request that carries one is the platform's own 400, on the full and the passthrough data plane alike, whatever
-/// the provider's settings: neither plane may send a caller-chosen value on.</param>
+/// the provider's settings: neither plane may send a caller-chosen value on. Shorthand for a
+/// <see cref="FieldRule.Locked"/> <see cref="FieldAction.Refuse"/> rule on every protocol
+/// (<see cref="INativeKeyProvider.RequestFields"/>).</param>
 public sealed record NativeCapabilities(
     bool PerCredentialKeys = false,
     bool CallerChosenKey = false,

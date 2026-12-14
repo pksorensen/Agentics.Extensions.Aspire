@@ -131,6 +131,49 @@ public static class AIGatewayThinPlatformExtensions
         return gateway;
     }
 
+    /// <summary>
+    /// The operator's rule for one request member of an upstream that changes where a request is processed, what
+    /// the model service keeps, what it costs, how it is routed or who it is attributed to (e.g. <c>speed</c>,
+    /// <c>service_tier</c>, <c>prompt_cache_retention</c>). It replaces the platform's rule of the same
+    /// <paramref name="field"/> (a top-level member or one level below one, <c>providerOptions.gateway</c>). A caller
+    /// whose request the rule does not allow gets the platform's 400 naming the member; the platform never quietly
+    /// changes what the caller asked for. A member the platform sets itself (an attribution id, a region derived from
+    /// a model's declared geography) cannot be changed: the platform stops at start.
+    /// </summary>
+    /// <param name="gateway">The gateway.</param>
+    /// <param name="upstream">An upstream already declared on it.</param>
+    /// <param name="field">The member's path.</param>
+    /// <param name="action">What the platform does with the member.</param>
+    /// <param name="values">For <see cref="AIRequestFieldAction.Allow"/>: the values a caller may send (JSON values:
+    /// strings, numbers, booleans). For <see cref="AIRequestFieldAction.Pin"/>: exactly one, the value sent when the
+    /// caller sends none.</param>
+    /// <param name="reason">Why, as the caller's 400 says it.</param>
+    /// <param name="protocols">Only for these protocols (<c>openai.chat</c>, <c>openai.responses</c>,
+    /// <c>anthropic.messages</c>); all when none.</param>
+    public static IResourceBuilder<AIGatewayResource> WithRequestField(this IResourceBuilder<AIGatewayResource> gateway, string upstream, string field,
+        AIRequestFieldAction action, object?[]? values = null, string? reason = null, params string[] protocols)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(field);
+        var nodes = (values ?? []).Select(v => v is null ? null : System.Text.Json.JsonSerializer.SerializeToNode(v)).ToList();
+        var rule = action switch
+        {
+            AIRequestFieldAction.Allow when nodes.Count == 0 => throw new ArgumentException("Allow needs the values a caller may send (Refuse allows none).", nameof(values)),
+            AIRequestFieldAction.Pin when nodes.Count != 1 || nodes[0] is null => throw new ArgumentException("Pin needs exactly one value.", nameof(values)),
+            AIRequestFieldAction.Allow => new AIPlatformRequestField("allow") { Values = nodes },
+            AIRequestFieldAction.Pin => new AIPlatformRequestField("pin") { Value = nodes[0] },
+            AIRequestFieldAction.Refuse => new AIPlatformRequestField("refuse"),
+            AIRequestFieldAction.Strip => new AIPlatformRequestField("strip"),
+            AIRequestFieldAction.Forward => new AIPlatformRequestField("forward"),
+            _ => throw new ArgumentOutOfRangeException(nameof(action)),
+        };
+        rule = rule with { Reason = reason, Protocols = protocols is { Length: > 0 } ? protocols : null };
+        Update(gateway, upstream, u => u with
+        {
+            RequestFields = new Dictionary<string, AIPlatformRequestField>(u.RequestFields ?? new Dictionary<string, AIPlatformRequestField>()) { [field] = rule },
+        });
+        return gateway;
+    }
+
     private static void Update(IResourceBuilder<AIGatewayResource> gateway, string upstream, Func<AIUpstreamDefinition, AIUpstreamDefinition> change)
     {
         ArgumentNullException.ThrowIfNull(gateway);
@@ -145,4 +188,19 @@ public static class AIGatewayThinPlatformExtensions
                 $"Upstream '{upstream}' is of kind '{changed.Kind}': passthrough and native keys are for {AIUpstreamKinds.OpenAICompatible} upstreams.");
         upstreams[index] = changed;
     }
+}
+
+/// <summary>What the platform does with a request member (<see cref="AIGatewayThinPlatformExtensions.WithRequestField"/>).</summary>
+public enum AIRequestFieldAction
+{
+    /// <summary>Present: the platform's 400 naming the member.</summary>
+    Refuse,
+    /// <summary>Present: removed before the request goes upstream (full data plane); refused on the passthrough plane.</summary>
+    Strip,
+    /// <summary>Only the given values; anything else is refused.</summary>
+    Allow,
+    /// <summary>Exactly the given value, added when the caller sends none; anything else is refused.</summary>
+    Pin,
+    /// <summary>No rule: the member goes as it came (never for a member the platform sets itself).</summary>
+    Forward,
 }
