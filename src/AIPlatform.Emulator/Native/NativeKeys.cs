@@ -57,13 +57,19 @@ public sealed class NativeKeys : BackgroundService
     /// <summary>The compliance rules of one request (<see cref="RequestFields"/>): the protocol's baseline, the
     /// provider's, and the operator's <c>requestFields</c> for this upstream and protocol.</summary>
     public IReadOnlyList<FieldRule> RequestFieldsFor(UpstreamConfig upstream, string protocol, ModelConfig model) =>
-        RequestFields.Merge(RequestFields.Baseline(protocol), OwnRules(upstream, protocol, model),
+        RulesFor(ProviderOf(upstream), upstream, protocol, model);
+
+    /// <summary><see cref="RequestFieldsFor"/> for a given provider: what a provider that enforces the rules itself
+    /// (API Management) writes into its policy.</summary>
+    public static IReadOnlyList<FieldRule> RulesFor(INativeKeyProvider provider, UpstreamConfig upstream, string protocol, ModelConfig model) =>
+        RequestFields.Merge(RequestFields.Baseline(protocol), OwnRules(provider, upstream, protocol, model),
             upstream.OperatorFieldRules.Where(r => AppliesTo(upstream, r.Path, protocol)),
             upstream.OperatorForwardedFields.Where(p => AppliesTo(upstream, p, protocol)).ToHashSet(StringComparer.Ordinal));
 
-    private IEnumerable<FieldRule> OwnRules(UpstreamConfig upstream, string protocol, ModelConfig model)
+    private IEnumerable<FieldRule> OwnRules(UpstreamConfig upstream, string protocol, ModelConfig model) => OwnRules(ProviderOf(upstream), upstream, protocol, model);
+
+    private static IEnumerable<FieldRule> OwnRules(INativeKeyProvider provider, UpstreamConfig upstream, string protocol, ModelConfig model)
     {
-        var provider = ProviderOf(upstream);
         var owned = provider.CapabilitiesFor(upstream).PlatformOwnedBodyFields ?? [];
         return RequestFields.Baseline(protocol).Where(r => r.Locked)
             .Concat(provider.RequestFields(upstream, protocol, model))

@@ -94,6 +94,8 @@ public static class AIGatewayAzurePublishExtensions
     public const string PlatformApiName = "aip-platform";
     /// <summary>The fragment every product policy the provider writes includes.</summary>
     public const string RegistrationGateFragment = "aip-registration-gate";
+    /// <summary>The fragment that judges request members and makes the body edits (fragment-aip-request-fields.xml).</summary>
+    public const string RequestFieldsFragment = "aip-request-fields";
     public const string FoundryBackendName = "aip-foundry";
 
     // API Management Service Contributor: the control plane writes products, product policies and subscriptions.
@@ -183,6 +185,8 @@ public static class AIGatewayAzurePublishExtensions
         apim.WithPolicy(Policy("global.policy.xml"));
         apim.AddPolicyFragment($"{name}-registration-gate", FragmentBody(Policy("fragment-aip-registration-gate.xml")),
             "ai-platform/1 data plane checks; included by every registration's product policy.", RegistrationGateFragment);
+        apim.AddPolicyFragment($"{name}-request-fields", FragmentBody(Policy("fragment-aip-request-fields.xml")),
+            "ai-platform/1 request member rules and body edits; included by every registration's product policy after the gate.", RequestFieldsFragment);
 
         // One backend for every deployment: the v1 surface takes the deployment in the body ("model"), and the gate
         // has rewritten it to the deployment name by the time the request is forwarded. AddFoundryBackend gives the

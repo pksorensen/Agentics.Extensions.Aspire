@@ -79,8 +79,9 @@ Installed once, by whoever owns the API Management service (files in `samples/ai
 | `api-platform.policy.xml` | API `aip-platform` | forwards to the control plane, unbuffered |
 | `api-inference.policy.xml` | APIs `aip-openai`, `aip-anthropic` | strips credentials, managed identity, token metrics, response headers |
 | `fragment-aip-registration-gate.xml` | policy fragment | blocked check, `GET models`, model resolution, caller context |
+| `fragment-aip-request-fields.xml` | policy fragment | protocol from the path, strict JSON, request member rules, body edits (deployment name, strip, pin), header checks |
 
-`generate.py` beside them writes the four files from multi-line C#; the XML is what gets deployed.
+`generate.py` beside them writes the five files from multi-line C#; the XML is what gets deployed.
 
 Written on every mint and every grant change, by the control plane through Resource Manager
 (`AzureApimProvider`, `AzureApimPolicy`):

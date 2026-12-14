@@ -8,7 +8,8 @@ platform to Azure:
 - a **Microsoft Foundry** account with the model deployments you name;
 - **Azure API Management** as the platform's public origin: API `aip-openai` on `/openai` to Foundry with the
   gateway's managed identity, API `aip-platform` on the empty path to the control plane, the global policy, the
-  `aip-registration-gate` fragment, and bearer subscription keys on `aip-openai`;
+  `aip-registration-gate` and `aip-request-fields` fragments (the request member rules of `Aspire.Hosting.AI`'s
+  "What a caller may not ask for"), and bearer subscription keys on `aip-openai`;
 - the **control plane** (the same emulator) on Azure Container Apps with a volume for its state. It signs in to
   Resource Manager with its managed identity, which gets API Management Service Contributor on the service, so it
   creates a product per registration and a subscription per key at runtime (provider `azure-apim`, keys `caller`).

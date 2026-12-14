@@ -54,7 +54,8 @@
     var status = (int)context.Variables["aip-refuse-status"];
     if ((string)context.Variables["aip-surface"] == "anthropic")
     {
-        var type = status == 401 ? "authentication_error" : status == 403 ? "permission_error" : status == 404 ? "not_found_error" : status == 429 ? "rate_limit_error" : "api_error";
+        var type = status == 400 || status == 413 || status == 422 ? "invalid_request_error" : status == 401 ? "authentication_error" : status == 403 ? "permission_error"
+            : status == 404 ? "not_found_error" : status == 429 ? "rate_limit_error" : status == 529 ? "overloaded_error" : "api_error";
         return new JObject(
             new JProperty("type", "error"),
             new JProperty("error", new JObject(new JProperty("type", type), new JProperty("message", code + ": " + message)))).ToString(Newtonsoft.Json.Formatting.None);
@@ -62,7 +63,8 @@
     return new JObject(new JProperty("error", new JObject(
         new JProperty("message", message),
         new JProperty("type", status == 429 ? "rate_limit_error" : status &gt;= 500 ? "api_error" : "invalid_request_error"),
-        new JProperty("param", code == "model_not_allowed" ? (JToken)"model" : JValue.CreateNull()),
+        new JProperty("param", code == "model_not_allowed" ? (JToken)"model"
+            : context.Variables.GetValueOrDefault&lt;string&gt;("aip-refuse-param", "").Length &gt; 0 ? (JToken)context.Variables.GetValueOrDefault&lt;string&gt;("aip-refuse-param", "") : JValue.CreateNull()),
         new JProperty("code", code)))).ToString(Newtonsoft.Json.Formatting.None);
 }</set-body>
                         </return-response>
@@ -79,7 +81,8 @@
     var status = (int)context.Variables["aip-refuse-status"];
     if ((string)context.Variables["aip-surface"] == "anthropic")
     {
-        var type = status == 401 ? "authentication_error" : status == 403 ? "permission_error" : status == 404 ? "not_found_error" : status == 429 ? "rate_limit_error" : "api_error";
+        var type = status == 400 || status == 413 || status == 422 ? "invalid_request_error" : status == 401 ? "authentication_error" : status == 403 ? "permission_error"
+            : status == 404 ? "not_found_error" : status == 429 ? "rate_limit_error" : status == 529 ? "overloaded_error" : "api_error";
         return new JObject(
             new JProperty("type", "error"),
             new JProperty("error", new JObject(new JProperty("type", type), new JProperty("message", code + ": " + message)))).ToString(Newtonsoft.Json.Formatting.None);
@@ -87,7 +90,8 @@
     return new JObject(new JProperty("error", new JObject(
         new JProperty("message", message),
         new JProperty("type", status == 429 ? "rate_limit_error" : status &gt;= 500 ? "api_error" : "invalid_request_error"),
-        new JProperty("param", code == "model_not_allowed" ? (JToken)"model" : JValue.CreateNull()),
+        new JProperty("param", code == "model_not_allowed" ? (JToken)"model"
+            : context.Variables.GetValueOrDefault&lt;string&gt;("aip-refuse-param", "").Length &gt; 0 ? (JToken)context.Variables.GetValueOrDefault&lt;string&gt;("aip-refuse-param", "") : JValue.CreateNull()),
         new JProperty("code", code)))).ToString(Newtonsoft.Json.Formatting.None);
 }</set-body>
                         </return-response>

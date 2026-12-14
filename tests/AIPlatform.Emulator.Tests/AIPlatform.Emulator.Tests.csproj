@@ -14,6 +14,8 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/AIPlatform.Emulator/AIPlatform.Emulator.csproj" />
+    <!-- The API Management policy expressions, compiled as C# 7.3 (samples/ai-platform/apim/policies/expressions). -->
+    <ProjectReference Include="../../samples/ai-platform/apim/policies/expressions/ApimExpressions.csproj" />
     <!-- The real Foundry emulator, hosted in-process on a TestServer as the upstream. Referenced
          through its library (not Foundry.Emulator) so there is only one Program type here. -->
     <ProjectReference Include="../../src/Aspire.Hosting.Foundry/Aspire.Hosting.Foundry.csproj" />

@@ -458,7 +458,7 @@ public sealed class AzureApimProviderTests : IAsyncLifetime
 
     // ---- the files under samples/ ----
 
-    private static string Samples()
+    internal static string Samples()
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
             if (Directory.Exists(Path.Combine(dir.FullName, "samples", "ai-platform", "apim", "policies")))
@@ -505,7 +505,7 @@ public sealed class AzureApimProviderTests : IAsyncLifetime
     {
         var dir = Samples();
         var files = Directory.GetFiles(dir, "*.xml").Select(Path.GetFileName).Order(StringComparer.Ordinal).ToList();
-        Assert.Equal(["api-inference.policy.xml", "api-platform.policy.xml", "fragment-aip-registration-gate.xml", "global.policy.xml", "product-registration.sample.xml"], files);
+        Assert.Equal(["api-inference.policy.xml", "api-platform.policy.xml", "fragment-aip-registration-gate.xml", "fragment-aip-request-fields.xml", "global.policy.xml", "product-registration.sample.xml"], files);
         foreach (var file in files.Where(f => f!.EndsWith(".policy.xml")))
         {
             var root = XDocument.Load(Path.Combine(dir, file!)).Root!;
@@ -529,9 +529,13 @@ public sealed class AzureApimProviderTests : IAsyncLifetime
         // The retry-after variable the product's llm-token-limit writes is the one the global policy reads.
         Assert.Contains("aip-retry-after", XDocument.Load(Path.Combine(dir, "global.policy.xml")).ToString());
         Assert.Contains("retry-after-variable-name=\"aip-retry-after\"", AzureApimPolicy.Product(SampleRegistration, "ai-platform-"));
-        // Every expression is C# the gateway compiles; the one cheap check available here is balanced brackets.
+        // Every expression is C# the gateway compiles; the one cheap check available here is balanced brackets. The
+        // request-fields interpreter is compiled for real instead (ApimRequestFieldsTests), and holds brackets and
+        // quotes inside character and string literals that this count cannot tell apart.
         foreach (var file in files)
-            foreach (var expression in XDocument.Load(Path.Combine(dir, file!)).Descendants().SelectMany(e => e.Attributes().Select(a => a.Value).Append(e.HasElements ? "" : e.Value)).Where(v => v.TrimStart().StartsWith('@')))
+            foreach (var expression in XDocument.Load(Path.Combine(dir, file!)).Descendants()
+                .Where(e => !(e.Name.LocalName == "set-variable" && (string?)e.Attribute("name") == "aip-fields"))
+                .SelectMany(e => e.Attributes().Select(a => a.Value).Append(e.HasElements ? "" : e.Value)).Where(v => v.TrimStart().StartsWith('@')))
             {
                 Assert.Equal(expression.Count(ch => ch == '('), expression.Count(ch => ch == ')'));
                 Assert.Equal(expression.Count(ch => ch == '{'), expression.Count(ch => ch == '}'));

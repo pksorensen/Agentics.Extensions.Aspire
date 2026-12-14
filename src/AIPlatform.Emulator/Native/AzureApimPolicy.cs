@@ -13,15 +13,20 @@ namespace AIPlatform.Emulator.Native;
 /// <param name="PlatformModel">The platform model it resolves to (the unit of usage, spec §14.1).</param>
 /// <param name="Geography">The platform model's geography, as the response header states it (spec §9.6).</param>
 /// <param name="Protocols">The platform model's protocols (<c>openai.chat</c>, <c>anthropic.messages</c>, …).</param>
-public sealed record AzureApimModel(string Name, string Deployment, string PlatformModel, string Geography, IReadOnlyList<string> Protocols);
+/// <param name="Rules">Per protocol, the request member rules of this model (<see cref="RequestFields"/>: the
+/// baseline, the provider's and the operator's, merged). Only what differs from the baseline is written into the
+/// policy; the baseline itself is in the fragment <c>aip-request-fields</c>. Null: the baseline alone.</param>
+public sealed record AzureApimModel(string Name, string Deployment, string PlatformModel, string Geography, IReadOnlyList<string> Protocols,
+    IReadOnlyDictionary<string, IReadOnlyList<FieldRule>>? Rules = null);
 
 /// <summary>Everything API Management must know about one registration to serve it without asking the platform.</summary>
 /// <param name="Blocked">Null, or the protocol code every request is refused with: <c>registration_suspended</c>
 /// or <c>registration_pending</c> (spec §9.8).</param>
+/// <param name="Betas">The <c>anthropic-beta</c> values a caller may send; null: any.</param>
 public sealed record AzureApimRegistration(
     string Project, string App, string Stage, string PlatformUrl, DateTimeOffset CreatedAt, string? Blocked,
     long TokensPerMinute, long TokensPerMonth,
-    IReadOnlyList<AzureApimModel> Models, IReadOnlyDictionary<string, string> Context);
+    IReadOnlyList<AzureApimModel> Models, IReadOnlyDictionary<string, string> Context, IReadOnlyList<string>? Betas = null);
 
 /// <summary>
 /// Writes the product policy of one registration. In API Management a registration is a <b>product</b> and each of
@@ -36,6 +41,9 @@ public sealed record AzureApimRegistration(
 public static class AzureApimPolicy
 {
     public const string GateFragment = "aip-registration-gate";
+    /// <summary>The fragment that judges request members (<see cref="RequestFields"/>), headers and the protocol path,
+    /// and makes the body edits (the model's deployment name, an attribution id removed, a pinned member added).</summary>
+    public const string FieldsFragment = "aip-request-fields";
     public const string RegistrationVariable = "aip-registration";
 
     /// <summary>The product that stands for a registration.
@@ -66,11 +74,17 @@ public static class AzureApimPolicy
     {
         var models = new JsonObject();
         foreach (var model in registration.Models)
-            models[model.Name] = new JsonObject
+        {
+            var entry = models[model.Name] = new JsonObject
             {
                 ["d"] = model.Deployment, ["p"] = model.PlatformModel, ["g"] = model.Geography,
                 ["protocols"] = new JsonArray(model.Protocols.Select(p => (JsonNode)p).ToArray()),
             };
+            var fields = new JsonObject();
+            foreach (var (protocol, rules) in (model.Rules ?? new Dictionary<string, IReadOnlyList<FieldRule>>()).OrderBy(p => p.Key, StringComparer.Ordinal))
+                if (Delta(protocol, rules) is { } delta) fields[protocol] = delta;
+            if (fields.Count > 0) entry["fields"] = fields;
+        }
         var context = new JsonObject();
         foreach (var (key, value) in registration.Context.OrderBy(p => p.Key, StringComparer.Ordinal))
             if (Ids.IsContextKey(key)) context[key] = value;
@@ -82,8 +96,53 @@ public static class AzureApimPolicy
             ["blocked"] = registration.Blocked ?? "",
             ["models"] = models, ["context"] = context,
         };
+        if (registration.Betas is { } betas) document["betas"] = new JsonArray(betas.Select(b => (JsonNode)b).ToArray());
         var json = document.ToJsonString(new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
         return EscapeInStrings(json);
+    }
+
+    /// <summary>One rule as the fragment reads it: <c>p</c> path, <c>a</c> refuse/strip/allow, <c>r</c> reason,
+    /// <c>v</c> allowed values, <c>i</c> the value added when absent, <c>c</c> a type list's conditions (<c>t</c>
+    /// pattern, <c>m</c> member, <c>v</c> value, <c>r</c> reason, <c>f</c> from date). Lock state is not written: an
+    /// operator rule that would relax a locked one stops the platform at start, so what arrives here is final.</summary>
+    public static JsonObject RuleJson(FieldRule rule)
+    {
+        var json = new JsonObject { ["p"] = rule.Path, ["a"] = rule.Action.ToString().ToLowerInvariant(), ["r"] = rule.Reason };
+        if (rule.Action == FieldAction.Allow) json["v"] = new JsonArray(rule.Allowed.Select(v => v?.DeepClone()).ToArray());
+        if (rule.Insert is not null) json["i"] = rule.Insert.DeepClone();
+        if (rule.Conditions.Count > 0)
+            json["c"] = new JsonArray(rule.Conditions.Select(c =>
+            {
+                var condition = new JsonObject { ["t"] = c.Pattern, ["m"] = c.Member, ["v"] = c.Value.DeepClone(), ["r"] = c.Reason };
+                if (c.FromDate is not null) condition["f"] = c.FromDate;
+                return (JsonNode)condition;
+            }).ToArray());
+        return json;
+    }
+
+    /// <summary>The platform's baseline rules per protocol, as the fragment <c>aip-request-fields</c> embeds them
+    /// (<c>samples/ai-platform/apim/policies/request-fields.baseline.json</c>; the test suite keeps it in step).</summary>
+    public static string BaselineJson()
+    {
+        var document = new JsonObject();
+        foreach (var protocol in RequestFields.Protocols)
+            document[protocol] = new JsonArray(RequestFields.Baseline(protocol).Select(r => (JsonNode)RuleJson(r)).ToArray());
+        return EscapeInStrings(document.ToJsonString(new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
+    }
+
+    /// <summary>What <paramref name="rules"/> change against the baseline of <paramref name="protocol"/>: the rules
+    /// that are new or differ (<c>set</c>) and the baseline paths they no longer have (<c>drop</c>). Null: nothing.</summary>
+    private static JsonObject? Delta(string protocol, IReadOnlyList<FieldRule> rules)
+    {
+        var baseline = RequestFields.Baseline(protocol).ToDictionary(r => r.Path, r => RuleJson(r).ToJsonString(), StringComparer.Ordinal);
+        var paths = rules.Select(r => r.Path).ToHashSet(StringComparer.Ordinal);
+        var set = rules.Where(r => !baseline.TryGetValue(r.Path, out var same) || same != RuleJson(r).ToJsonString()).Select(r => (JsonNode)RuleJson(r)).ToArray();
+        var drop = baseline.Keys.Where(p => !paths.Contains(p)).Select(p => (JsonNode)p).ToArray();
+        if (set.Length == 0 && drop.Length == 0) return null;
+        var delta = new JsonObject();
+        if (set.Length > 0) delta["set"] = new JsonArray(set);
+        if (drop.Length > 0) delta["drop"] = new JsonArray(drop);
+        return delta;
     }
 
     private static string EscapeInStrings(string json)
@@ -110,7 +169,8 @@ public static class AzureApimPolicy
         var inbound = new XElement("inbound",
             new XElement("base"),
             new XElement("set-variable", new XAttribute("name", RegistrationVariable), new XAttribute("value", RegistrationJson(registration, contextPrefix))),
-            new XElement("include-fragment", new XAttribute("fragment-id", GateFragment)));
+            new XElement("include-fragment", new XAttribute("fragment-id", GateFragment)),
+            new XElement("include-fragment", new XAttribute("fragment-id", FieldsFragment)));
 
         // Spec §9.5: the registration's context keys go upstream. A key is a header name here, so it is checked
         // again; the value is read from the JSON variable at run time and never appears as policy text.

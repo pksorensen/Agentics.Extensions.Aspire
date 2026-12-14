@@ -94,6 +94,10 @@ public class PublishAsAzureApiManagementTests
         var fragment = AIGatewayAzurePublishExtensions.FragmentBody(AIGatewayAzurePublishExtensions.Policy("fragment-aip-registration-gate.xml"));
         Assert.DoesNotContain("<fragment", fragment);
         XDocument.Parse("<fragment>" + fragment + "</fragment>");
+        var fields = AIGatewayAzurePublishExtensions.FragmentBody(AIGatewayAzurePublishExtensions.Policy("fragment-aip-request-fields.xml"));
+        Assert.DoesNotContain("<fragment", fields);
+        Assert.Contains("name=\"aip-fields\"", fields);
+        XDocument.Parse("<fragment>" + fields + "</fragment>");
         Assert.StartsWith("<policies>", AIGatewayAzurePublishExtensions.Policy("global.policy.xml"));
     }
 }

@@ -12,6 +12,7 @@
     <base />
     <set-variable name="aip-registration" value="{&quot;project&quot;:&quot;invoice-bot&quot;,&quot;app&quot;:&quot;api&quot;,&quot;stage&quot;:&quot;prod&quot;,&quot;platform&quot;:&quot;https://ai.tangkraft.test&quot;,&quot;prefix&quot;:&quot;ai-platform-&quot;,&quot;created&quot;:1796083200,&quot;blocked&quot;:&quot;&quot;,&quot;models&quot;:{&quot;chat&quot;:{&quot;d&quot;:&quot;gpt-5-mini&quot;,&quot;p&quot;:&quot;gpt-5-mini&quot;,&quot;g&quot;:&quot;SE&quot;,&quot;protocols&quot;:[&quot;openai.chat&quot;,&quot;openai.responses&quot;]},&quot;code&quot;:{&quot;d&quot;:&quot;claude-sonnet-eu&quot;,&quot;p&quot;:&quot;sonnet&quot;,&quot;g&quot;:&quot;SE,DE&quot;,&quot;protocols&quot;:[&quot;anthropic.messages&quot;]},&quot;gpt-5-mini&quot;:{&quot;d&quot;:&quot;gpt-5-mini&quot;,&quot;p&quot;:&quot;gpt-5-mini&quot;,&quot;g&quot;:&quot;SE&quot;,&quot;protocols&quot;:[&quot;openai.chat&quot;,&quot;openai.responses&quot;]},&quot;sonnet&quot;:{&quot;d&quot;:&quot;claude-sonnet-eu&quot;,&quot;p&quot;:&quot;sonnet&quot;,&quot;g&quot;:&quot;SE,DE&quot;,&quot;protocols&quot;:[&quot;anthropic.messages&quot;]} },&quot;context&quot;:{&quot;costCenter&quot;:&quot;4711&quot;,&quot;team&quot;:&quot;finance&quot;} }" />
     <include-fragment fragment-id="aip-registration-gate" />
+    <include-fragment fragment-id="aip-request-fields" />
     <set-header name="ai-platform-costCenter" exists-action="override">
       <value>@((string)((JObject)context.Variables["aip-reg"])["context"]["costCenter"])</value>
     </set-header>

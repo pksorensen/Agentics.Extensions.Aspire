@@ -135,7 +135,10 @@ public static class AIGatewayThinPlatformExtensions
     /// The operator's rule for one request member of an upstream that changes where a request is processed, what
     /// the model service keeps, what it costs, how it is routed or who it is attributed to (e.g. <c>speed</c>,
     /// <c>service_tier</c>, <c>prompt_cache_retention</c>). It replaces the platform's rule of the same
-    /// <paramref name="field"/> (a top-level member or one level below one, <c>providerOptions.gateway</c>). A caller
+    /// <paramref name="field"/>: a top-level member or one level below one (<c>providerOptions.gateway</c>), a member
+    /// deeper down or in every element of an array (<c>messages[*].content[*].cache_control.ttl</c>; refuse or allow
+    /// only), or one family of typed elements (<c>tools[*]{type=web_search_*}</c>; refuse, or allow with no values to
+    /// let that family through). A caller
     /// whose request the rule does not allow gets the platform's 400 naming the member; the platform never quietly
     /// changes what the caller asked for. A member the platform sets itself (an attribution id, a region derived from
     /// a model's declared geography) cannot be changed: the platform stops at start.
@@ -157,7 +160,9 @@ public static class AIGatewayThinPlatformExtensions
         var nodes = (values ?? []).Select(v => v is null ? null : System.Text.Json.JsonSerializer.SerializeToNode(v)).ToList();
         var rule = action switch
         {
-            AIRequestFieldAction.Allow when nodes.Count == 0 => throw new ArgumentException("Allow needs the values a caller may send (Refuse allows none).", nameof(values)),
+            // A family of typed elements (tools[*]{type=web_search_*}) is allowed as a whole: it has no value list.
+            AIRequestFieldAction.Allow when nodes.Count == 0 && !field.Contains('=') =>
+                throw new ArgumentException("Allow needs the values a caller may send (Refuse allows none).", nameof(values)),
             AIRequestFieldAction.Pin when nodes.Count != 1 || nodes[0] is null => throw new ArgumentException("Pin needs exactly one value.", nameof(values)),
             AIRequestFieldAction.Allow => new AIPlatformRequestField("allow") { Values = nodes },
             AIRequestFieldAction.Pin => new AIPlatformRequestField("pin") { Value = nodes[0] },
