@@ -1,5 +1,85 @@
 # Changelog
 
+## [0.4.0](https://github.com/pksorensen/Agentics.Extensions.Aspire/compare/v0.3.1...v0.4.0) (2026-12-14)
+
+
+### Features
+
+* **ai-emulator:** hetzner native keys — shared, pool and one token per registration ([eef10d7](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/eef10d75e279258adad2be9c2c83427d1592a049))
+* **ai-emulator:** litellm native-key provider (virtual key per credential) ([3584847](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/358484721d2ffd87866651b57c9e8e4ccca06ed1))
+* **ai-emulator:** native keys at OpenAI through the organisation Admin API ([75b5748](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/75b57481551eaf69aafeba23de01f6e445b8bdf2))
+* **ai-emulator:** native-key seam and a passthrough data plane per upstream ([6cc3681](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/6cc36811f5b06424405612e30baca60b0bab611c))
+* **ai-emulator:** native-key seam per upstream: picked keys, maintenance, error classes, key scrub; /embeddings ([86ce4d9](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/86ce4d9a81439af6dd38148b0f072e161c594b0d))
+* **ai-emulator:** vercel ai gateway provider — shared/pool keys, caller cannot steer the gateway, routing and vck_ keys never reach the caller ([cb3cad2](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/cb3cad242a001fc9974c49552c3b05981fb023e8))
+* **ai-hosting:** export the platform and its model sources to TypeScript and Go AppHosts ([b92527b](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/b92527bf05fe0c093d9db5572f490aa2d4beec8b))
+* **ai-hosting:** RunAsEmulator(o =&gt; o.DataBoundary = [...]) sets the project policy's boundary ([2ea2c2a](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/2ea2c2a8399ec49cd86dbf65d61677faad698285))
+* **ai-hosting:** WithDataBoundary(...) ([c0e153c](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/c0e153c2f71d3bd1da6b63fb0386f6703fbc4ae8))
+* **ai-hosting:** WithFakeLlm, WithOpenAI, WithVercelAIGateway, WithScaleway, WithHetzner and WithOpenAICompatible ([f2c08d9](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/f2c08d9955da962a39cc2bd651e32f2a72ab8d59))
+* **ai-kit:** data-plane conformance probe; thin-platform verbs in the AppHost namespace ([5b9aed4](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/5b9aed4ab6c721c53711f09c82f9a8c053e21007))
+* **ai-platform-emulator:** several upstreams, routed per platform model, and the Anthropic surface ([ab03611](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/ab03611b74cf37e01d04a1f1f501aa4701012c06))
+* **ai-platform:** azure-apim native-key provider and API Management policies for Foundry (design, not run) ([6548a77](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/6548a772597af348982065e17530125b95b7ea63))
+* **ai:** the With* verbs build an implementation-neutral catalog; RunAsEmulator only translates it ([da5ff0a](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/da5ff0a9b0ece19922bd28ee28f3a7058c16fb65))
+* **ai:** WithOpenAIOrganization takes an AddOpenAIOrganization resource, real or emulated ([b44284b](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/b44284b428e2c6720ed893cf04f7ea98e60755a8))
+* **ai:** WithVercelAIGateway takes an AddVercelAIGateway resource ([cb04815](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/cb04815c91ec8585be37423271220fc98a5e6160))
+* **anthropic:** Anthropic emulator and Agentics.Extensions.Aspire.Anthropic hosting package ([16da192](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/16da192c1decd075fb1eb0812783eab553f511c2))
+* **aspire-ai:** VercelOptions.BudgetRetrySeconds/KeyRejectedSeconds; README says what the platform removes and that 402 is a 503 ([4c72a8d](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/4c72a8d866e4da2b3ad125c719be1b81aab2b782))
+* **aspire-ai:** WithHetzner takes an AddHetzner resource, real or RunAsEmulator ([8e4cd26](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/8e4cd26396a4e3eb3e78f0e7e40c17aceac66124))
+* **aspire-ai:** WithHetzner(key, h =&gt; …) with UpstreamKeys Shared, Pool(n), PerRegistration ([a292ea1](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/a292ea1efd98411092f87a76ec74ff2894326870))
+* **azure:** PublishAsAzureApiManagement — deploy the platform with API Management as its origin ([eb99f4b](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/eb99f4b1f608fa1409ae3551f3713d47ad9e67b6))
+* **emulator:** Anthropic provider with key pool, per-registration attribution and admin reconciliation ([268e723](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/268e723d3f1388f7d08a5d882111bff47fb3c361))
+* **emulator:** delegate the tool catalog and /mcp to a tool catalog implementation ([9c184d4](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/9c184d4d7f81b929de13a2a93b565a951b68dd6c))
+* **emulator:** OpenAI upstream-key toggle — shared, pool, registration, project ([db40659](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/db40659756d1db9674284ea8f66e4d6093a6da1e))
+* **hetzner:** Hetzner Inference API emulator with AddHetzner hosting ([96a2756](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/96a2756a7380bfa554731f217c525f35cc4e64ef))
+* **hosting-ai:** data-plane mode and native keys per upstream ([c280142](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/c280142993eb0071cf80058f22a95695e156cbfd))
+* **hosting-ai:** LiteLLM behind the platform: AsLiteLlm, WithLiteLlm, WithLiteLlmCatalog ([fde7eef](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/fde7eef0a7bab8e8cba5145370795469988c615e))
+* **hosting-ai:** WithAnthropic, a Messages-only upstream with one platform key ([f168820](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/f16882091f9b74f340c72b4f682c23555cfb3e92))
+* **hosting-ai:** WithOpenAIProjects, OpenAI with a native key per credential ([1357658](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/1357658fc881270880d2e4fa525b3399e1f8dc93))
+* **hosting:** AnthropicOptions.ReferencePrefix for the user profiles' reference_id ([6ef2ab2](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/6ef2ab2ef99f6f40fae6b8c543dafd0783563e37))
+* **hosting:** WithAnthropic(key, a =&gt; …) with key pool, admin key and attribution ([ddc521f](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/ddc521f512abd03a22beeb297c68c4df6c7fb53a))
+* **hosting:** WithToolCatalog wires a tool catalog implementation into the AI gateway ([1115959](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/1115959353e569202298d68a9479fab6c32cf0b8))
+* **openai:** OpenAI organisation emulator and Aspire hosting package ([9d78774](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/9d787748e0feb8373a6a07aa63a7b0ffdb62c59b))
+* **release:** pack and publish the Anthropic, OpenAI and Vercel AI Gateway packages and emulators; emulated samples ([99ffc33](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/99ffc332f80bd6bb3d962651fbf8ec1b7e6c5b91))
+* **samples:** the Tangkraft sample puts a tool catalog behind its platform ([2bb0537](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/2bb053796885dca713ffa5c35e487007c831ea8c))
+* **vercel:** Vercel AI Gateway hosting package and emulator ([499011b](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/499011bb402d70e98d64973613e5fb54d119c972))
+
+
+### Bug Fixes
+
+* **ai-emulator:** a key the upstream chose survives a re-scope ([e6d49b7](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/e6d49b7c18b47e0a990ba68234e49c440490ed52))
+* **ai-emulator:** a provider can never fail a mint; key header and control headers belong to the provider ([05450ae](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/05450ae60eae2b47fc54da45c22eb02beb3e2568))
+* **ai-emulator:** an upstream cap that is no registration's own answers 503, for every provider ([a678e5e](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/a678e5e71eb2a650731c70c7949f0ff439591853))
+* **ai-emulator:** Hetzner and LiteLLM scrub any key of their shape, like the other providers ([cf3a93c](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/cf3a93cde7de9b9479098a4784d5464bc68b97f2))
+* **ai-emulator:** hetzner keys survive a flipped toggle, an empty pool and a bad catalogue without burning the API budget ([10d3a26](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/10d3a26a18fdea88b72618f70b4abb63a12b1bfa))
+* **ai-emulator:** no caller steers any upstream's model by header, nor LiteLLM by client fallbacks ([9bae6bc](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/9bae6bccefdf5cb06fa68085edcb4d8f5d7f8ff7))
+* **ai-emulator:** upstream refusals carry Retry-After, a model-not-served class and a scrubbed model id ([2dac266](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/2dac2668b1dfa0011e4eb8d53de4da2355fa8e81))
+* **ai-emulator:** vercel — callers cannot pick the model by header or top-level fallback; no gateway headers, billing or gen_ ids in answers; 402 is a 503, not a registration limit ([de28971](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/de289711b89f163309d5a017af5c79fab12b8709))
+* **ai-emulator:** vercel — the served-model check reads routing.originalModelId only; canonicalSlug may differ for an alias id ([20d9297](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/20d92973a5656b9cf93b12688012b0fa5a1be1f3))
+* **anthropic-emulator:** the compatibility endpoint sends the six x-ratelimit-* headers ([641fb14](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/641fb144c36f348ffe80bb161059631bca2d12d9))
+* **apim:** fixes from the first live run against API Management Basic v2 ([97e5175](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/97e5175056fac4e083ae4866d3b3ce71752c3c63))
+* **aspire-ai:** hetzner label keys checked at build; sample refuses an unknown key mode; docs on mode flips ([08dd133](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/08dd13393dce625e07f1eade27caaff7a56e6b40))
+* **aspire-ai:** restamp the Hetzner upstream in the neutral catalog before start ([3182ab2](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/3182ab2c67cd71924a913f535244b74ed71d2806))
+* **azure:** bearer step warns instead of failing the deploy; one non-admin sign-in user by default; refuse brokered sign-in in publish ([3844a72](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/3844a72d0014d21b955f2ce31d20cc9a69d47455))
+* **emulator:** Anthropic attribution repair only on the exact id sent; deadline-owned profile creates; no suspend in shared mode; betas refused, never edited ([89d32fd](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/89d32fd767353685fe5ea67ac30d892611d27892))
+* **emulator:** keep the compatibility endpoint's x-request-id and x-ratelimit-* behind ([6cc6794](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/6cc67948ba74ed151866448f01bb1685d2501d38))
+* **emulator:** OpenAI mode flips strand nothing; archived platform project; legacy revoke ([994ef05](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/994ef051102eac3eda1b9a0f7751c8866e78e655))
+* **emulator:** OpenAI settings without upstreamKeys keep meaning project mode ([cad7e09](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/cad7e09423149f59bd96ab88fcc9cc589d101992))
+* **hetzner:** VAT defaults to 0 as measured; measured cost_cap error text ([b32b283](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/b32b283d64c09a13922fbeb6307921138d2c6b0f))
+* **hosting:** OpenAI usdPerMillionTokens keeps every digit, so a tiny price is not written as 0 ([8b0cc04](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/8b0cc04d478fe557f31624cb1cb5bc4ccc58a52d))
+* **hosting:** RequireAttribution without Attribution fails at build; warn about global models outside the data boundary ([c51d9a0](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/c51d9a0336273404a3056a57253e25133b4348fc))
+* **litellm:** one enforcer for the token limit, and wildcard deployments are not a catalogue ([1937e24](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/1937e24df406aca09e38ce86308b80495c8d3e8e))
+* **platform:** a caller's body user_profile_id is the platform's 400 on both data planes ([5ae7d68](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/5ae7d68d730549257a7ed33690aa5f6fa98c7f5a))
+* **platform:** key the git provisioning lock per project ([ea902e7](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/ea902e78e4bbe33f527c60e99c1abfec39c36042))
+* **platform:** one git provisioning at a time ([a4f8136](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/a4f8136f9b625838557094c21a0ba1d116dd0433))
+* **platform:** one OpenAI platform project when its creators race ([bc95253](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/bc952531bd0f817d18349b9af81b088e23609bcd))
+* **release:** pack and publish Agentics.Extensions.Aspire.AI.Azure ([9134a11](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/9134a114379609bb3f6b867c7e1e61e12bab3867))
+* **vercel:** a chat request without messages is 400 param "messages", ahead of the rate limit ([ef69ca3](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/ef69ca317751cad7c7e7d6df72b06a5c4cd536f0))
+* **vercel:** measured error shapes and only the declared keys are seeded ([3273ebc](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/3273ebccf4217e04216f3852b55e4973008dd15b))
+
+
+### Miscellaneous Chores
+
+* **release:** release 0.4.0 — four AI upstreams with emulators ([70ee866](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/70ee86619799e47f5eb8ebb09bc679c56740eeed))
+
 ## [0.3.1](https://github.com/pksorensen/Agentics.Extensions.Aspire/compare/v0.3.0...v0.3.1) (2026-12-12)
 
 
