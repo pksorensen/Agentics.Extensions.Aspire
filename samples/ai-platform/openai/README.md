@@ -35,6 +35,8 @@ Run on 2026-12-14 with `aspire start` (Aspire 17 CLI), the conformance probe wit
 OpenAI's models speak only the OpenAI surface, so the Anthropic-surface rows are n-a, as are the rows that need
 `--inspect` or a second stage.
 
+With the Draft 3 probe (more rows, `registration` mode, 2026-12-14): **MUST 32 pass, 0 fail, 26 n-a; SHOULD 7 pass, 0 fail, 3 n-a**. The rows only a fixture upstream can provoke (D9.7-5/6, D9.8-11..13, D14-2) are judged in `tests/AIPlatform.Emulator.Tests/ConformanceProbeTests.cs`, not here.
+
 ## The key toggle
 
 `OpenAI:UpstreamKeys` in `appsettings.json` (or `--OpenAI:UpstreamKeys=pool`); any other value stops the AppHost:

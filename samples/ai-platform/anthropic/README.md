@@ -36,6 +36,8 @@ Run on 2026-12-14 with `aspire start` (Aspire 17 CLI), the conformance probe wit
 The n-a rows need `--inspect` or a second stage. In shared mode the platform made one user profile per probe
 registration at the emulator; in pool mode it spread requests over all three keys.
 
+With the Draft 3 probe (more rows, `shared` mode, 2026-12-14): **MUST 37 pass, 0 fail, 21 n-a; SHOULD 7 pass, 0 fail, 3 n-a**. The rows only a fixture upstream can provoke (D9.7-5/6, D9.8-11..13, D14-2) are judged in `tests/AIPlatform.Emulator.Tests/ConformanceProbeTests.cs`, not here.
+
 ## The key toggle
 
 `Anthropic:UpstreamKeys` in `appsettings.json` (or `--Anthropic:UpstreamKeys=pool`); any other value stops the AppHost:
