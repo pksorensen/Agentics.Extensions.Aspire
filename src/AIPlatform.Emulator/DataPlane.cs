@@ -346,9 +346,10 @@ internal static class DataPlane
             await Fail(Forbidden(context, "model_not_allowed", $"Model '{callerModel}' is not reachable over {protocol} for {Name(holder)}.", "model", protocol));
             return;
         }
-        // anthropic-beta is platform-owned (spec §9.1 [D9.1-3]): every value on the allow-list, or nothing is sent.
-        if (protocol == Anthropic
-            && AnthropicBetas.Refused(context.Request.Headers[AnthropicBetas.Header], AnthropicBetas.For(config, config.FindUpstream(model.Upstream))) is { } beta)
+        // anthropic-beta is platform-owned (spec §9.1 [D9.1-3], §9.10): every value on the allow-list, or nothing is
+        // sent. On every surface, not only Messages: an upstream that reads the header on its OpenAI-compatible
+        // surface too (a gateway that routes to Anthropic models) would otherwise get an unchecked value.
+        if (AnthropicBetas.Refused(context.Request.Headers[AnthropicBetas.Header], AnthropicBetas.For(config, config.FindUpstream(model.Upstream))) is { } beta)
         {
             await Fail(Refuse(context, protocol, 400, "field_not_allowed",
                 $"anthropic-beta: '{beta}' is not on this platform's allow-list; the request was not sent.", "invalid_request_error", AnthropicBetas.Header));

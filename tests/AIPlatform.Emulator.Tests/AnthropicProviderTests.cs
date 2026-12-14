@@ -795,6 +795,30 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
         Assert.Equal("claude-code-20250219,interleaved-thinking-2025-05-14", LastInference.Headers["anthropic-beta"]);
     }
 
+    [Theory]
+    [InlineData("context-1m-2025-08-07")]
+    [InlineData("extended-cache-ttl-2025-04-11")]
+    public async Task A_beta_off_the_allow_list_is_refused_on_the_OpenAI_compatibility_endpoint_too(string beta)
+    {
+        // Spec §9.1, §9.10: the header is platform-owned on every surface. The upstream's OpenAI-compatible surface
+        // relays it as well, so a value judged only on /anthropic would reach it unchecked over /openai.
+        var (_, c) = Platform(Seed(), adminKey: false);
+        var (_, key) = await RegisterAllAsync(c);
+        var before = Inferences;
+        var refused = await SendAsync(c, HttpMethod.Post, "/openai/v1/chat/completions", null,
+            new { model = "chat-large", messages = new[] { new { role = "user", content = "Hej" } } },
+            r => { r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key); r.Headers.TryAddWithoutValidation("anthropic-beta", beta); });
+        Assert.Equal(HttpStatusCode.BadRequest, refused.Status);
+        Assert.Equal("field_not_allowed", refused.Body!["error"]!["code"]!.GetValue<string>());
+        Assert.Equal("anthropic-beta", refused.Body["error"]!["param"]!.GetValue<string>());
+        Assert.Equal(before, Inferences);
+
+        // An allowed value is relayed unchanged there too.
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(c, HttpMethod.Post, "/openai/v1/chat/completions", null,
+            new { model = "chat-large", messages = new[] { new { role = "user", content = "Hej" } } },
+            r => { r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key); r.Headers.TryAddWithoutValidation("anthropic-beta", "claude-code-20250219"); })).Status);
+    }
+
     [Fact]
     public async Task The_OpenAI_compatibility_endpoint_serves_a_model_that_lists_openai_chat()
     {

@@ -4,7 +4,8 @@ namespace AIPlatform.Emulator;
 /// The platform's <c>anthropic-beta</c> allow-list (spec §9.1, §19.17 [D9.1-3]). <c>anthropic-beta</c> is a
 /// platform-owned header: a beta flag can switch on a longer cache lifetime, server-side tools that call addresses
 /// the caller names, files stored at the upstream or another price class. Every comma-separated value of a request
-/// on <c>/anthropic</c> must be on the list, or the request is refused whole with <c>400 field_not_allowed</c>
+/// must be on the list, on <c>/anthropic</c> and on <c>/openai</c> alike (an upstream may read the header on its
+/// OpenAI-compatible surface too), or the request is refused whole with <c>400 field_not_allowed</c>
 /// naming the value, before any upstream is called. A list whose values are all allowed travels unchanged: the
 /// platform never edits it.
 /// <para>The list is the platform's <c>anthropicBetas</c>; absent, <see cref="Default"/>. An upstream whose
