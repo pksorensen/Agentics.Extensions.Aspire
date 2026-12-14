@@ -1,5 +1,44 @@
 # Changelog
 
+## [0.7.0](https://github.com/pksorensen/Agentics.Extensions.Aspire/compare/v0.6.0...v0.7.0) (2026-12-14)
+
+
+### ⚠ BREAKING CHANGES
+
+* **hosting:** (dd82f67) a model nothing pins is published, and answered in ai-platform-geography, as `unknown` rather than `global`; a Draft 2 `global` declaration is read as `unknown`.
+* **emulator:** state.json written by this release holds the upstream credentials an upstream chose itself (NativeKeyState.Secret, PooledKeyRecord.Secret) sealed as `enc:v1:{kid}:…`, and releases up to 0.5.1 cannot read them. Before rolling back to 0.5.1 or earlier, start this release once with AIP_STATE_SEAL=off.
+* **emulator:** since 9705c0a a token limit refuses a request while the reservations of requests in flight hold it (429 token_limit_exceeded, ai-platform-limit tokensPerMinute/tokensPerMonth, Retry-After: 1), before any token is consumed. Callers that fan out in parallel see 429s they did not see in 0.5.x; the reservation is now an estimate, not an upper bound.
+* **emulator:** anthropic-beta is an allow-list since d4db746. An Anthropic upstream with no AllowBeta(...) values no longer relays every value; it uses the platform's list (WithAnthropicBetas, else the default above), and a value off it is 400 field_not_allowed before anything is sent.
+* **emulator:** an anthropic-beta value off the allow-list is now refused with 400 field_not_allowed on /openai as well, where it used to be relayed.
+
+### Features
+
+* **emulator:** AIP_STATE_SEAL=off writes the state secrets in plain, for a rollback ([3263acc](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/3263acc6e91c44abf20977cac2ef0053a2329689))
+* **emulator:** bound a token limit's overshoot by reserving each request's budget ([9705c0a](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/9705c0ad913293d50f69c9ba99483c15843e05cc))
+* **emulator:** count requestsPerMinute and answer it as token_limit_exceeded ([fe64b96](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/fe64b96396998d992ac71065bf0c7562b5031045))
+* **emulator:** send completeThrough and unmeteredRequests on /usage ([2f3b19d](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/2f3b19d57840ae01a8aad1df4f30734f75835029))
+
+
+### Bug Fixes
+
+* **emulator:** a resume never unblocks a pending registration's upstream keys ([8578783](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/857878318385862807c0832f8aac5150af3468b0))
+* **emulator:** admit what Claude Code sends in the default anthropic-beta list ([6f92bdf](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/6f92bdf8c5aa909e915efad8253e254f310e2e16))
+* **emulator:** an unmetered request reports no tokens on /usage ([c849aa7](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/c849aa79457cea961b54be977d24cef946c90085))
+* **emulator:** count a request refused after the upstream answered it ([3fdbf4d](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/3fdbf4d6f89ec11bd9b0e772e237fbd2d6a84884))
+* **emulator:** count a request whose caller goes away after it left ([89f7a9b](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/89f7a9b456dba4437bbce2a2b9f56eaf4e10d844))
+* **emulator:** judge anthropic-beta on the OpenAI surface too ([a37b96e](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/a37b96e8b02cd14e2219581c01e99a9a78fb6f46))
+* **emulator:** never relay a caller's anthropic-workspace-id or anthropic-user-profile-id ([4fc62e4](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/4fc62e4eafc5e4cb41ea17827e3f9a53199b20e2))
+* **emulator:** read a generic upstream's 404 model_not_found and scrub its ids from relayed errors ([8dd8079](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/8dd80794a46c69ae3448f2e8cb45bfbf6d50ef0c))
+* **emulator:** read an API Management refusal as a token limit only when it names tokens ([88a4afc](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/88a4afcd2f2aa99ed16071a7334b7d8f163fd4e6))
+* **emulator:** reserve a request's estimated text, not its byte length ([8a13497](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/8a134979c65ef4e9020f765eb82b8aff15854216))
+* **emulator:** scrub only id-shaped upstream identifiers, not error codes ([a105acf](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/a105acff68f96bc51173653c2d1ef14955e771a0))
+* **emulator:** stretch AIP_STATE_KEY with PBKDF2 and take the key id from the stretched key ([050eeae](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/050eeae1b697fcec7a99773a78067785787a5268))
+
+
+### Documentation
+
+* **hosting:** what changed for a consumer of 0.5.1 ([11cff35](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/11cff35ecf8a6a84330bf608f02a43c41b4fb089))
+
 ## [0.6.0](https://github.com/pksorensen/Agentics.Extensions.Aspire/compare/v0.5.1...v0.6.0) (2026-12-14)
 
 
