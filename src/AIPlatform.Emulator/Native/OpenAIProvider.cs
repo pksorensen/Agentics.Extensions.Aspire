@@ -893,7 +893,8 @@ public sealed partial class OpenAIProvider : INativeKeyProvider, INativeKeyAdmin
     /// OpenAI's error bodies, by their documented codes: 401 <c>invalid_api_key</c> is a key refusal (the default);
     /// 404 <c>model_not_found</c>, and a 403 naming a model the project has no access to, are a model this key cannot
     /// use (→ 502, no repair); 429 <c>insufficient_quota</c> or a message naming a spend/hard limit is the key's
-    /// monthly spend limit or the organisation's credit (→ 429 <c>token_limit_exceeded</c>); any other 429 is a rate
+    /// monthly spend limit or the organisation's credit (→ 429 <c>token_limit_exceeded</c> when the key or project is one
+    /// registration's, else 503 with no protocol limit: <see cref="UpstreamRefusal.AccountWide"/>); any other 429 is a rate
     /// limit (→ 429 with Retry-After). The exact wording of a key's spend limit being hit is NOT documented; see
     /// <see cref="KeyRefusedAsync"/> for how a pool confirms it before parking a key.
     /// </summary>
@@ -910,8 +911,14 @@ public sealed partial class OpenAIProvider : INativeKeyProvider, INativeKeyAdmin
         if (status == 404 && code == "model_not_found") return new UpstreamRefusal(UpstreamRefusalKind.ModelNotServed);
         if (status == 403 && (code == "model_not_found" || text.Contains("does not have access to model"))) return new UpstreamRefusal(UpstreamRefusalKind.ModelNotServed);
         if (status != 429) return null;
+        // Whose cap: with a key (registration) or a project (project) per registration, the spend limit is that
+        // registration's monthly limit (spec §9.7). In shared and pool mode it is the operator's: a pool key's own
+        // limit or the organisation's credit, no registration's, so 503 with no protocol limit named. Residual: an
+        // organisation out of credit in a per-registration mode still reads as the registration's limit.
         if (code == "insufficient_quota" || type == "insufficient_quota" || text.Contains("spend limit") || text.Contains("hard limit") || text.Contains("exceeded your current quota"))
-            return new UpstreamRefusal(UpstreamRefusalKind.CostCap);
+            return ModeOf(upstream) is KeyMode.Registration or KeyMode.Project
+                ? new UpstreamRefusal(UpstreamRefusalKind.CostCap)
+                : new UpstreamRefusal(UpstreamRefusalKind.CostCap, AccountWide: true);
         return new UpstreamRefusal(UpstreamRefusalKind.RateLimit);
     }
 

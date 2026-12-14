@@ -670,13 +670,18 @@ public sealed class AnthropicProvider : INativeKeyProvider, INativeKeyAdmin, INa
             case 400 when message.Contains("user_profile_id", StringComparison.OrdinalIgnoreCase) || message.Contains(ProfileHeader, StringComparison.OrdinalIgnoreCase):
                 return new UpstreamRefusal(UpstreamRefusalKind.AttributionRejected);
             // A spend limit the organisation set itself is a 400 at this API, with the date access returns.
+            // Neither it nor the tier's monthly cap is a registration's own limit (Anthropic has no per-key cap): the
+            // organisation's, so 503 with Retry-After to the access date and no protocol limit named (spec §9.7).
             case 400 when message.Contains("specified API usage limits", StringComparison.OrdinalIgnoreCase):
-                return new UpstreamRefusal(UpstreamRefusalKind.CostCap, Regains(message));
+                return new UpstreamRefusal(UpstreamRefusalKind.CostCap, Regains(message), AccountWide: true);
             // Measured: Messages answers not_found_error "model: x"; the compatibility path the same text, OpenAI-shaped.
             case 404 when message.StartsWith("model:", StringComparison.Ordinal) || (type == "not_found_error" || code == "not_found_error") && message.Contains("model", StringComparison.OrdinalIgnoreCase):
                 return new UpstreamRefusal(UpstreamRefusalKind.ModelNotServed);
+            // The organisation's credit: the operator's to top up, never the caller's 402.
+            case 402 when type == "billing_error" || code == "billing_error":
+                return new UpstreamRefusal(UpstreamRefusalKind.CostCap, AccountWide: true);
             case 429 when code == "enforced_spend_limit_reached" || message.Contains("API usage limits", StringComparison.OrdinalIgnoreCase):
-                return new UpstreamRefusal(UpstreamRefusalKind.CostCap, Regains(message));
+                return new UpstreamRefusal(UpstreamRefusalKind.CostCap, Regains(message), AccountWide: true);
             case 429:
                 return new UpstreamRefusal(UpstreamRefusalKind.RateLimit);
             default:

@@ -284,15 +284,16 @@ public sealed class HetznerProviderTests : IAsyncLifetime
         Assert.Null((string?)rate.Body["error"]!["code"]);
         Assert.Equal("7", rate.Response.Headers.GetValues("Retry-After").Single());
 
-        // Cost cap: the protocol's monthly limit, on both surfaces.
+        // Cost cap of the operator's shared token: no registration's limit (spec §9.7 limits are per registration),
+        // so 503 with Retry-After and no protocol limit named, on both surfaces. (Registration mode: see below.)
         var cap = await Post(c, key, "/openai/v1/chat/completions", Chat("chat", "[[fake:cap]]"));
-        Assert.Equal((HttpStatusCode)429, cap.Status);
-        Assert.Equal("token_limit_exceeded", cap.Body!["error"]!["code"]!.GetValue<string>());
-        Assert.Equal("tokensPerMonth", cap.Response.Headers.GetValues("ai-platform-limit").Single());
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, cap.Status);
+        Assert.Null((string?)cap.Body!["error"]!["code"]);
+        Assert.False(cap.Response.Headers.Contains("ai-platform-limit"));
         Assert.InRange(int.Parse(cap.Response.Headers.GetValues("Retry-After").Single(), CultureInfo.InvariantCulture), 1, 31 * 86400);
         var capMessages = await Post(c, key, "/anthropic/v1/messages", new { model = "chat-de", max_tokens = 8, messages = new[] { new { role = "user", content = "x" } } }, anthropicStyle: true);
-        Assert.Equal((HttpStatusCode)429, capMessages.Status);
-        Assert.StartsWith("token_limit_exceeded:", capMessages.Body!["error"]!["message"]!.GetValue<string>());
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, capMessages.Status);
+        Assert.DoesNotContain("token_limit_exceeded", capMessages.Body!["error"]!["message"]!.GetValue<string>());
         _operatorToken.Capped = false;
 
         // Any other error is relayed, scrubbed: the fake repeats the key in it.
@@ -310,7 +311,8 @@ public sealed class HetznerProviderTests : IAsyncLifetime
         var (_, key, _) = await RegisterAllAsync(c);
         Assert.Equal(HttpStatusCode.OK, (await Post(c, key, "/openai/v1/chat/completions", Chat("chat"))).Status);
         var cap = await Post(c, key, "/openai/v1/chat/completions", Chat("chat", "[[fake:cap]]"));
-        Assert.Equal(((HttpStatusCode)429, "token_limit_exceeded"), (cap.Status, cap.Body!["error"]!["code"]!.GetValue<string>()));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, cap.Status);
+        Assert.False(cap.Response.Headers.Contains("ai-platform-limit"));
         _operatorToken.Capped = false;
         var boom = await Post(c, key, "/openai/v1/chat/completions", Chat("chat", "[[fake:500]]"));
         Assert.Equal(HttpStatusCode.InternalServerError, boom.Status);
@@ -436,7 +438,7 @@ public sealed class HetznerProviderTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task A_capped_pool_token_is_skipped_and_when_all_are_capped_the_caller_gets_token_limit_exceeded()
+    public async Task A_capped_pool_token_is_skipped_and_when_all_are_capped_the_caller_gets_503()
     {
         var (_, c) = Platform(Seed("pool", ", \"poolSize\": \"2\""), sharedKey: null);
         var (_, key, _) = await RegisterAllAsync(c);
@@ -449,8 +451,10 @@ public sealed class HetznerProviderTests : IAsyncLifetime
             Assert.Equal(pool[1].Key, PresentedUpstream);
         }
         pool[1].Capped = true;
+        // The pool's caps are the operator's, no registration's: 503, no protocol limit named.
         var capped = await Post(c, key, "/openai/v1/chat/completions", Chat("chat"));
-        Assert.Equal(((HttpStatusCode)429, "token_limit_exceeded"), (capped.Status, capped.Body!["error"]!["code"]!.GetValue<string>()));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, capped.Status);
+        Assert.False(capped.Response.Headers.Contains("ai-platform-limit"));
         AssertNoKeyLeaked();
     }
 
@@ -527,6 +531,20 @@ public sealed class HetznerProviderTests : IAsyncLifetime
         Assert.Equal(mine.Id, Assert.Single(Ours, t => t.Labels["aip-registration"] == "hz.app.dev").Id);
         Assert.Equal(mine.Id.ToString(CultureInfo.InvariantCulture),
             factory.Services.GetRequiredService<PlatformStore>().Doc.Credentials.Single(x => x.Id == id).Native!["hetzner"].KeyId);
+        AssertNoKeyLeaked();
+    }
+
+    [Fact]
+    public async Task A_registrations_own_token_at_its_cap_is_the_protocols_monthly_limit()
+    {
+        // Registration mode: the cap is tokensPerMonth × price, the registration's own limit (spec §9.7).
+        var (_, c) = Platform(Seed("registration", PerRegistration), sharedKey: null);
+        var (_, key, _) = await RegisterAllAsync(c);
+        Assert.Equal(HttpStatusCode.OK, (await Post(c, key, "/openai/v1/chat/completions", Chat("chat"))).Status);
+        Assert.Single(Ours).Capped = true;
+        var capped = await Post(c, key, "/openai/v1/chat/completions", Chat("chat"));
+        Assert.Equal(((HttpStatusCode)429, "token_limit_exceeded"), (capped.Status, capped.Body!["error"]!["code"]!.GetValue<string>()));
+        Assert.Equal("tokensPerMonth", capped.Response.Headers.GetValues("ai-platform-limit").Single());
         AssertNoKeyLeaked();
     }
 
@@ -733,7 +751,7 @@ public sealed class HetznerProviderTests : IAsyncLifetime
         // "token limit exceeded", but usage is far below the cap: a rate limit, skipped for its Retry-After only.
         // (The fake answers it on both members, so the caller sees it; with the upstream's Retry-After, not a month.)
         var limited = await Post(c, key, "/openai/v1/chat/completions", Chat("chat", "[[fake:limit]]"));
-        Assert.Equal((HttpStatusCode)429, limited.Status);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, limited.Status);   // pool mode: the cap wording is the operator's
         Assert.Equal("3", limited.Response.Headers.GetValues("Retry-After").Single());
         Assert.All(store.Doc.NativePools!["hetzner"], k => Assert.Null(k.CappedUntil));
         var provider = factory.Services.GetServices<INativeKeyProvider>().OfType<HetznerProvider>().Single();

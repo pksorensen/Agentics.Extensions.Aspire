@@ -305,22 +305,26 @@ public sealed class VercelAnthropicTests : IAsyncLifetime
         Assert.Null(limited.Json["request_id"]);
         Assert.DoesNotContain("req_", limited.Text);
 
-        // The tier's monthly cap (429 without Retry-After) and a spend limit the organisation set itself (a 400 at this
-        // provider) are both the protocol's monthly limit (§9.7): 429 token_limit_exceeded, with a Retry-After that
-        // runs to the access date the provider names.
+        // The tier's monthly cap (429 without Retry-After), a spend limit the organisation set itself (a 400 at this
+        // provider) and an organisation out of credit (402) are the organisation's, not a registration's limit
+        // (§9.7 limits are per registration): 503 api_error, no protocol limit named, with a Retry-After that runs
+        // to the access date the provider names.
         foreach (var trigger in new[] { "spend-cap", "spend-limit" })
         {
             var capped = await Call(c, key, Messages, Body("claude", $"[[fake:{trigger}]]"));
-            Assert.Equal((HttpStatusCode)429, capped.Status);
-            Assert.StartsWith("token_limit_exceeded:", capped.Json!["error"]!["message"]!.GetValue<string>());
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, capped.Status);
+            Assert.DoesNotContain("token_limit_exceeded", capped.Json!["error"]!["message"]!.GetValue<string>());
+            Assert.Null(Header(capped.Response, "ai-platform-limit"));
             var wait = int.Parse(Header(capped.Response, "Retry-After")!);
             Assert.InRange(wait, 1, (int)(new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero) - DateTimeOffset.UtcNow).TotalSeconds + 1);
         }
 
-        // The platform's billing problem and the provider's overload pass in the provider's shape, without its request id.
+        // The platform's billing problem is the operator's, not the caller's: 503 with Retry-After, never a 402.
         var broke = await Call(c, key, Messages, Body("claude", "[[fake:402]]"));
-        Assert.Equal(HttpStatusCode.PaymentRequired, broke.Status);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, broke.Status);
+        Assert.NotNull(Header(broke.Response, "Retry-After"));
         Assert.Null(broke.Json!["request_id"]);
+        // The provider's overload passes in the provider's shape, without its request id.
         var overloaded = await Call(c, key, Messages, Body("claude", "[[fake:529]]"));
         Assert.Equal(((HttpStatusCode)529, "overloaded_error"), (overloaded.Status, overloaded.Json!["error"]!["type"]!.GetValue<string>()));
         // A 403 from the provider is taken for a refusal of the platform's key and becomes 502.

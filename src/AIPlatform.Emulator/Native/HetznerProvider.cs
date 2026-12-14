@@ -659,8 +659,14 @@ public sealed class HetznerProvider : INativeKeyProvider, INativeKeyAdmin
         // cap of 1.00 EUR was never spent in a test). A wrong guess either way is bounded: a pool parks a token only
         // after GET /inference_tokens/{id} confirms usage ≥ cap, and a cap read as a rate limit still answers 429 and
         // skips the token for its Retry-After. A rate limit is anything else.
+        // Whose cap: in registration mode each token's cap is tokensPerMonth × price, the registration's own monthly
+        // limit (spec §9.7). In shared and pool mode the cap is the operator's per token, no registration's: the
+        // platform answers 503 and names no protocol limit. No Retry-After of its own: the wording is a guess, and a
+        // pool that finds the cap unspent treats it as a rate limit for the upstream's Retry-After.
         if (text.Contains("token limit exceeded") || text.Contains("cost cap") || text.Contains("cost_cap"))
-            return new UpstreamRefusal(UpstreamRefusalKind.CostCap);
+            return ModeOf(upstream) == KeyMode.Registration
+                ? new UpstreamRefusal(UpstreamRefusalKind.CostCap)
+                : new UpstreamRefusal(UpstreamRefusalKind.CostCap, AccountWide: true);
         return new UpstreamRefusal(UpstreamRefusalKind.RateLimit);
     }
 

@@ -312,17 +312,18 @@ public sealed class OpenAIKeyModeTests : IAsyncLifetime
 
         // The second request hits whichever key spent, or the fresh one: either way it answers.
         Assert.Equal(HttpStatusCode.OK, (await Post(c, key, "/openai/v1/chat/completions", Chat())).Status);
-        // Both spent now: OpenAI's 429 insufficient_quota is the protocol's monthly limit (spec §9.7).
+        // Both spent now: the pool keys' limits are the operator's budget, no registration's (spec §9.7 limits are
+        // per registration), so 503 with Retry-After and no protocol limit named.
         var spent = await Post(c, key, "/openai/v1/chat/completions", Chat());
-        Assert.Equal((HttpStatusCode)429, spent.Status);
-        Assert.Equal("token_limit_exceeded", spent.Body!["error"]!["code"]!.GetValue<string>());
-        Assert.Equal("tokensPerMonth", spent.Response.Headers.GetValues("ai-platform-limit").Single());
-        Assert.True(spent.Response.Headers.RetryAfter!.Delta > TimeSpan.FromMinutes(1));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, spent.Status);
+        Assert.Null((string?)spent.Body!["error"]!["code"]);
+        Assert.False(spent.Response.Headers.Contains("ai-platform-limit"));
+        Assert.NotNull(spent.Response.Headers.RetryAfter);
         AssertNoKeyLeaked();
     }
 
     [Fact]
-    public async Task An_organisation_out_of_credit_is_a_429_but_parks_no_key_for_the_month()
+    public async Task An_organisation_out_of_credit_is_a_503_and_parks_no_key_for_the_month()
     {
         var (factory, c) = Platform(Seed("pool"));
         var (_, key, _) = await RegisterAllAsync(c);
@@ -330,8 +331,9 @@ public sealed class OpenAIKeyModeTests : IAsyncLifetime
         _oa.OrganizationOutOfCredit = true;
         _oa.EchoKeys = true;
         var refused = await Post(c, key, "/openai/v1/chat/completions", Chat());
-        Assert.Equal((HttpStatusCode)429, refused.Status);
-        Assert.Equal("token_limit_exceeded", refused.Body!["error"]!["code"]!.GetValue<string>());
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, refused.Status);   // the organisation's credit: no registration's limit
+        Assert.Null((string?)refused.Body!["error"]!["code"]);
+        Assert.False(refused.Response.Headers.Contains("ai-platform-limit"));
         // Not the keys' own limit (enforcement is not "enforcing"), so none is parked until the month ends.
         var pool = factory.Services.GetRequiredService<PlatformStore>().Doc.NativePools!["openai"];
         Assert.All(pool, k => Assert.Null(k.CappedUntil));
@@ -362,6 +364,21 @@ public sealed class OpenAIKeyModeTests : IAsyncLifetime
     // =========================================================================================
     // registration (1:1)
     // =========================================================================================
+
+    [Fact]
+    public async Task A_registrations_own_key_at_its_spend_limit_is_the_protocols_monthly_limit()
+    {
+        // Registration mode: the key's limit is tokensPerMonth × price, the registration's own (spec §9.7).
+        _oa.UsdPerMillionTokens = 1_000_000m;   // a dollar a token: one request spends the limit
+        var (_, c) = Platform(Seed("registration", ", \"usdPerMillionTokens\": \"0.000002\""));
+        var (_, key, _) = await RegisterAllAsync(c);
+        Assert.Equal(HttpStatusCode.OK, (await Post(c, key, "/openai/v1/chat/completions", Chat())).Status);
+        var spent = await Post(c, key, "/openai/v1/chat/completions", Chat());
+        Assert.Equal((HttpStatusCode)429, spent.Status);
+        Assert.Equal("token_limit_exceeded", spent.Body!["error"]!["code"]!.GetValue<string>());
+        Assert.Equal("tokensPerMonth", spent.Response.Headers.GetValues("ai-platform-limit").Single());
+        AssertNoKeyLeaked();
+    }
 
     [Fact]
     public async Task Registration_mode_gives_each_registration_one_service_account_with_a_spend_limit_from_its_tier()

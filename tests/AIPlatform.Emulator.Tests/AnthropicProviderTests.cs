@@ -529,9 +529,13 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
         Assert.Equal((HttpStatusCode)429, limited.Status);
         Assert.Equal("17", limited.Response.Headers.GetValues("Retry-After").Single());
 
+        // The organisation's monthly cap is no registration's limit (Anthropic has no per-key cap): 503 with
+        // Retry-After to the access date, and no protocol limit named (spec §9.7 limits are per registration).
         var capped = await Messages(c, key, Body("chat-fast", "[[fake:spend-cap]]"));
-        Assert.Equal((HttpStatusCode)429, capped.Status);
-        Assert.StartsWith("token_limit_exceeded:", capped.Body!["error"]!["message"]!.GetValue<string>());
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, capped.Status);
+        Assert.Equal("api_error", capped.Body!["error"]!["type"]!.GetValue<string>());
+        Assert.DoesNotContain("token_limit_exceeded", capped.Body!["error"]!["message"]!.GetValue<string>());
+        Assert.False(capped.Response.Headers.Contains("ai-platform-limit"));
         Assert.True(int.Parse(capped.Response.Headers.GetValues("Retry-After").Single()) > 0);
 
         var overloaded = await Messages(c, key, Body("chat-fast", "[[fake:529]]"));

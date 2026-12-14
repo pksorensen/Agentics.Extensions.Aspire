@@ -69,9 +69,11 @@ deletes its own tokens of the earlier mode, also in `Shared` when `h.ApiToken` i
 derived from the platform's data directory (or `h.Instance`) and must be unique per running platform; a platform
 whose data directory was lost cannot see its old tokens, so delete those in the Hetzner Console. Hetzner allows 20
 tokens per account; at the limit a request answers `502` with a clear message, not a `500`, and the platform waits a
-minute before asking Hetzner again. A used-up cost cap answers `429 token_limit_exceeded` (`tokensPerMonth`; the
-cap's wording is not yet captured live, and a pool parks a token only once Hetzner's numbers confirm the cap is
-spent). A catalogue entry Hetzner does not serve is a `502`, never `invalid_credential`, and costs no Hetzner API
+minute before asking Hetzner again. A used-up cost cap is the registration's own limit only in `PerRegistration`
+mode, where it answers `429 token_limit_exceeded` (`tokensPerMonth`); in `Shared` and `Pool` mode the cap is the
+operator's, so it answers `503` with `Retry-After` and names no protocol limit (spec §9.7 limits are per
+registration). The cap's wording is not yet captured live, and a pool parks a token only once Hetzner's numbers
+confirm the cap is spent. A catalogue entry Hetzner does not serve is a `502`, never `invalid_credential`, and costs no Hetzner API
 call. Answers and error bodies name the caller's model alias. Models default to geography `EU`.
 
 **A Hetzner key never reaches a consumer** (credential, discovery, error body, log, header): apps get `aip_` keys
@@ -123,7 +125,10 @@ A platform whose data directory was lost cannot see its old service accounts: de
 The admin key itself is organisation-wide, so give the platform an organisation of its own where that matters.
 
 Errors are classified by OpenAI's codes: a model the key may not use (`404`/`403 model_not_found`) is a `502`; a
-`429 insufficient_quota` or a spend-limit refusal is `429 token_limit_exceeded` (`tokensPerMonth`); any other `429`
+`429 insufficient_quota` or a spend-limit refusal is `429 token_limit_exceeded` (`tokensPerMonth`) when the key or
+project is one registration's (`PerRegistration`, `ProjectPerRegistration`), and `503` with `Retry-After` and no
+protocol limit in `Shared` and `Pool` mode, where it is the operator's budget or the organisation's credit (an
+organisation out of credit in a per-registration mode still reads as the registration's limit); any other `429`
 is the platform's own `429` with OpenAI's `Retry-After`. Relayed error bodies lose anything key-shaped (`sk-…`, also
 OpenAI's masked `sk-svcac*******abcd`) and organisation and project ids. `GET /api/v1/admin/upstreams/openai/native-usage`
 gives admins month-to-date usage and cost per platform key (from `/organization/usage/*` and `/organization/costs`).

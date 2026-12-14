@@ -60,5 +60,5 @@ hand out the upstream key is open for spec Draft 3 and is not implemented.
 | --- | --- |
 | (a model the platform does not grant) | `403 model_not_allowed` from the platform's own gate, before Hetzner is asked |
 | 401 `inference error: …` (a catalogue entry Hetzner does not serve, e.g. a retired id) | `502`, never `invalid_credential`; no Hetzner API call, no second request |
-| 429 naming the cost cap (wording not yet captured live) | `429 token_limit_exceeded`, `ai-platform-limit: tokensPerMonth`, Hetzner's `Retry-After` or else to the end of the month; a pool parks the token only once Hetzner's usage confirms the cap is spent |
+| 429 naming the cost cap (wording not yet captured live) | registration mode: `429 token_limit_exceeded`, `ai-platform-limit: tokensPerMonth`, Hetzner's `Retry-After` or else to the end of the month. Shared and pool mode (the operator's cap, no registration's): `503 api_error` with Hetzner's `Retry-After` or else 300 s, no protocol limit named. A pool parks the token only once Hetzner's usage confirms the cap is spent |
 | 429 rate limit | a native `429` with Hetzner's `Retry-After` |
