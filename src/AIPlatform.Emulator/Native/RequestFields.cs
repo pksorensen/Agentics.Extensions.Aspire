@@ -144,7 +144,7 @@ public static class RequestFields
     /// <summary>The outcome of <see cref="Check"/>.</summary>
     /// <param name="Field">The refused member, or null when the request may go.</param>
     /// <param name="Message">The 400's message.</param>
-    /// <param name="Strip">Members to remove (full plane).</param>
+    /// <param name="Strip">Members to remove (both planes).</param>
     /// <param name="Inserts">Top-level members to add (or whose null to replace).</param>
     public sealed record Verdict(string? Field, string? Message, IReadOnlyList<string> Strip, IReadOnlyList<(string Member, JsonNode Value)> Inserts)
     {
@@ -267,9 +267,13 @@ public static class RequestFields
         var stripTop = new HashSet<string>(StringComparer.Ordinal);
         var stripChild = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         foreach (var path in verdict.Strip)
+            if (path.IndexOf('.') < 0) stripTop.Add(path);
+        var covered = 0;   // a child whose parent goes too is removed with it
+        foreach (var path in verdict.Strip)
         {
             var dot = path.IndexOf('.');
-            if (dot < 0) stripTop.Add(path);
+            if (dot < 0) continue;
+            if (stripTop.Contains(path[..dot])) covered++;
             else
             {
                 if (!stripChild.TryGetValue(path[..dot], out var children)) stripChild[path[..dot]] = children = new HashSet<string>(StringComparer.Ordinal);
@@ -294,7 +298,7 @@ public static class RequestFields
             else r.Skip();
         });
         removed += Delete(top, stripTop, splices);
-        if (removed != verdict.Strip.Count)
+        if (removed + covered != verdict.Strip.Count)
             throw new InvalidOperationException($"Expected to remove {verdict.Strip.Count} member(s), found {removed}.");
 
         var remaining = top.Count - top.Count(m => stripTop.Contains(m.Name));

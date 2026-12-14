@@ -120,6 +120,15 @@ public sealed class RequestFieldsTests
         Assert.Equal("""{"model":"m","store":false}""", Passthrough("""{"model":"m","store":null,"user":"x"}""", rules));
     }
 
+    [Fact]
+    public void A_parent_and_its_child_both_removed_go_as_one_on_the_passthrough_plane()
+    {
+        // An operator's Strip on metadata next to the locked metadata.user_id: one deletion, not two that overlap.
+        var rules = new[] { FieldRule.Strip("metadata", "operator"), FieldRule.Strip("metadata.user_id", "end-user id") };
+        Assert.Equal("""{"model":"m","n":1}""", Passthrough("""{"model":"m","metadata":{"user_id":"u","t":1},"n":1}""", rules));
+        Assert.Equal("""{"model":"m"}""", Passthrough("""{"model":"m","metadata":{"t":1}}""", rules));
+    }
+
     [Theory]
     [InlineData("""{"model":"m","user":"x","user":"y"}""", "user")]
     [InlineData("""{"model":"m","user":"x","us\u0065r":"y"}""", "user")]

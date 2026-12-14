@@ -559,6 +559,19 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
         else Assert.False(LastSent.ContainsKey("metadata"));
     }
 
+    [Theory]
+    [InlineData("full")]
+    [InlineData("passthrough")]
+    public async Task An_operators_strip_on_metadata_and_the_locked_user_id_strip_go_together(string plane)
+    {
+        var (_, c) = Platform(OnPlane(Seed(), plane, """{ "metadata": { "action": "strip" } }"""), adminKey: false);
+        var (_, key) = await RegisterAllAsync(c);
+        var answer = await Messages(c, key, new Dictionary<string, object> { ["model"] = "chat-fast", ["max_tokens"] = 64,
+            ["messages"] = new[] { new { role = "user", content = "Hi" } }, ["metadata"] = new { user_id = "u-7", trace = "t" } });
+        Assert.Equal(HttpStatusCode.OK, answer.Status);
+        Assert.False(LastSent.ContainsKey("metadata"));
+    }
+
     [Fact]
     public async Task A_restricted_profile_the_service_refuses_is_kept_and_never_made_again()
     {
