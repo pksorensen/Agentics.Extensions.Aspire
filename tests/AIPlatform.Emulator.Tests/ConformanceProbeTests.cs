@@ -70,17 +70,18 @@ public sealed class ConformanceProbeTests(ITestOutputHelper output) : IAsyncLife
         if (_fixture is not null) await _fixture.DisposeAsync();
     }
 
-    private async Task<Dictionary<string, ProbeRow>> RunAsync(bool callerContext)
+    private async Task<Dictionary<string, ProbeRow>> RunAsync(bool callerContext, Func<HttpMessageHandler, HttpMessageHandler>? between = null)
     {
         await StartAsync(callerContext);
         var options = Options.Parse([PlatformUrl, "--admin-user", Anders, "--inspect", "http://fixture.test/_fake/requests/last",
             "--inspect-header", $"x-admin-key={FixtureAdmin}", "--fixture", "--project", "probe-fixture"])!;
-        var probe = new Probe(options, _platform!.Server.CreateHandler(), _fixture!.GetTestServer().CreateHandler());
+        var handler = _platform!.Server.CreateHandler();
+        var probe = new Probe(options, between?.Invoke(handler) ?? handler, _fixture!.GetTestServer().CreateHandler());
         try { await probe.RunAsync(); }
         catch (Exception e) { probe.Stopped = e.Message; }
         output.WriteLine(probe.Table());
         Assert.Null(probe.Stopped);
-        Assert.DoesNotContain(probe.Rows, r => r is { Level: "MUST", Result: "FAIL" });
+        if (between is null) Assert.DoesNotContain(probe.Rows, r => r is { Level: "MUST", Result: "FAIL" });
         return probe.Rows.ToDictionary(r => r.Id);
     }
 
@@ -102,5 +103,34 @@ public sealed class ConformanceProbeTests(ITestOutputHelper output) : IAsyncLife
             Assert.True(rows[id].Result == "PASS", $"{id}: {rows[id].Result} {rows[id].Detail}");
         // The fixture's planted identifiers never reach a caller in an error body.
         Assert.False(rows["D9.8-11"] is { Level: "MUST", Result: "FAIL" }, rows["D9.8-11"].Detail);
+    }
+
+    /// <summary>A platform that enforces its own limits but labels the refusal as the upstream's throttling.</summary>
+    private sealed class MislabelsItsLimit(HttpMessageHandler inner) : DelegatingHandler(inner)
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var response = await base.SendAsync(request, ct);
+            if ((int)response.StatusCode != 429) return response;
+            var body = await response.Content.ReadAsStringAsync(ct);
+            if (!body.Contains("token_limit_exceeded", StringComparison.Ordinal)) return response;
+            var relabelled = new HttpResponseMessage(response.StatusCode)
+            {
+                Content = new StringContent(body.Replace("token_limit_exceeded", "upstream_rate_limited"), System.Text.Encoding.UTF8, "application/json"),
+            };
+            foreach (var (name, values) in response.Headers)
+                if (!name.Equals("ai-platform-limit", StringComparison.OrdinalIgnoreCase)) relabelled.Headers.TryAddWithoutValidation(name, values);
+            return relabelled;
+        }
+    }
+
+    [Fact]
+    public async Task A_platform_that_labels_its_own_limit_as_the_upstreams_fails_the_limit_rows()
+    {
+        // One call was served before the 429, so the registration's limit of one token per minute had been reached:
+        // the refusal is the platform's own. n-a here would hide a platform that mislabels its limit.
+        var rows = await RunAsync(callerContext: false, between: h => new MislabelsItsLimit(h));
+        Assert.True(rows["D9.7-1"].Result == "FAIL", $"D9.7-1: {rows["D9.7-1"].Result} {rows["D9.7-1"].Detail}");
+        Assert.True(rows["D9.7-3"].Result == "FAIL", $"D9.7-3: {rows["D9.7-3"].Result} {rows["D9.7-3"].Detail}");
     }
 }

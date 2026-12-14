@@ -1072,10 +1072,19 @@ sealed class Probe(Options o, HttpMessageHandler? platform = null, HttpMessageHa
                     Row("D9.7-1", false, $"tokensPerMinute 1, {statuses.Count} calls answered {string.Join(", ", statuses)}: the limit never bit");
                     Row("D9.7-2", null, "no 429 to read"); Row("D9.7-3", null, "no 429 to read");
                 }
+                else if (hit.AnyCode == "upstream_rate_limited" && statuses.Take(statuses.Count - 1).Any(s => s is >= 200 and < 300))
+                {
+                    // A call was served first, so the registration's own limit of one token per minute was reached
+                    // before this one: the platform must answer it as its own (token_limit_exceeded), not forward it
+                    // and relay the upstream's throttling, nor label its own refusal as the upstream's.
+                    Row("D9.7-1", false, $"429 upstream_rate_limited after {statuses.Count} call(s) ({string.Join(", ", statuses)}): the registration's limit was already reached, so the refusal is the platform's own and must be token_limit_exceeded: {Short(hit.Body)}");
+                    Row("D9.7-2", int.TryParse(hit.Header("Retry-After"), out var s2) && s2 >= 0, $"Retry-After: {hit.Header("Retry-After") ?? "(absent)"}");
+                    Row("D9.7-3", false, $"{_prefix}limit: {hit.Header(_prefix + "limit") ?? "(absent)"} on a refusal labelled upstream_rate_limited");
+                }
                 else if (hit.AnyCode == "upstream_rate_limited")
                 {
-                    // The upstream throttled the platform before the registration's own limit could bite (a free-tier
-                    // account, say): right for D9.7-5, and no evidence either way about the registration's limit.
+                    // The upstream throttled the platform on the first call, before the registration's own limit could
+                    // bite (a free-tier account, say): right for D9.7-5, and no evidence either way about the limit.
                     foreach (var id in new[] { "D9.7-1", "D9.7-2", "D9.7-3" })
                         Row(id, null, $"the upstream throttled the platform (429 upstream_rate_limited after {statuses.Count} call(s)) before the limit could bite");
                 }
