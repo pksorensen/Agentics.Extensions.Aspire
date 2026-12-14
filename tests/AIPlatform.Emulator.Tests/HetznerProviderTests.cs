@@ -260,6 +260,14 @@ public sealed class HetznerProviderTests : IAsyncLifetime
         Assert.DoesNotContain("\"usage\"", text);   // the platform asked for usage, the caller did not
     }
 
+    [Fact]
+    public void Any_token_shaped_text_is_scrubbed_not_only_the_presented_one()
+    {
+        Assert.Equal("a [redacted] b", HetznerProvider.Scrub("a hit_" + new string('x', 48) + " b"));
+        Assert.Equal("white_hit_ and hit_short", HetznerProvider.Scrub("white_hit_ and hit_short"));
+        Assert.Equal("nothing here", HetznerProvider.Scrub("nothing here"));
+    }
+
     [Theory]
     [InlineData("full")]
     [InlineData("passthrough")]

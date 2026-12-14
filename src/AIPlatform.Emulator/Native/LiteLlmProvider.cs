@@ -37,6 +37,16 @@ public sealed class LiteLlmProvider(IHttpClientFactory http) : INativeKeyProvide
     /// only: in passthrough the body goes as it came and the key's model scope is the bound.</summary>
     private static readonly string[] RoutingBodyMembers = ["fallbacks", "context_window_fallbacks", "content_policy_fallbacks", "router_settings_override"];
 
+    /// <summary>Anything shaped like a virtual key (<c>sk-…</c>), not only the one presented: another credential's key
+    /// or the master key echoed in an error body or a header never reaches the caller. Not inside a word.</summary>
+    private static readonly System.Text.RegularExpressions.Regex KeyShape =
+        new(@"(?<![A-Za-z0-9])sk-[A-Za-z0-9_\-]{8,}", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    public string ScrubText(UpstreamConfig upstream, string text) => Scrub(text);
+
+    internal static string Scrub(string text) =>
+        text.Contains("sk-", StringComparison.Ordinal) ? KeyShape.Replace(text, "[redacted]") : text;
+
     public void PrepareBody(UpstreamConfig upstream, string protocol, string registration, JsonObject body)
     {
         foreach (var member in RoutingBodyMembers) body.Remove(member);

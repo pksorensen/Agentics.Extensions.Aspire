@@ -230,6 +230,13 @@ public sealed class LiteLlmProviderTests : IAsyncLifetime
 
     // ---- the stub ----
 
+    [Fact]
+    public void Any_virtual_key_shaped_text_is_scrubbed_not_only_the_presented_one()
+    {
+        Assert.Equal("key [redacted] refused", LiteLlmProvider.Scrub("key sk-someone0elses0key refused"));
+        Assert.Equal("task-summary risk-high", LiteLlmProvider.Scrub("task-summary risk-high"));
+    }
+
     [Theory]
     [InlineData("full")]
     [InlineData("passthrough")]

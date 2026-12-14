@@ -643,6 +643,16 @@ public sealed class HetznerProvider : INativeKeyProvider, INativeKeyAdmin
     // errors and reports
     // =============================================================================================
 
+    /// <summary>Anything shaped like an inference token (<c>hit_…</c>), not only the one presented: a pool's or another
+    /// registration's token echoed in an error body or a header never reaches the caller.</summary>
+    private static readonly System.Text.RegularExpressions.Regex TokenShape =
+        new(@"(?<![A-Za-z0-9])hit_[A-Za-z0-9]{8,}", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    public string ScrubText(UpstreamConfig upstream, string text) => Scrub(text);
+
+    internal static string Scrub(string text) =>
+        text.Contains("hit_", StringComparison.Ordinal) ? TokenShape.Replace(text, "[redacted]") : text;
+
     public UpstreamRefusal? Classify(UpstreamConfig upstream, int status, string body)
     {
         if (status == 401)
