@@ -55,7 +55,8 @@ public sealed class HostingTests
         {
             var builder = DistributedApplication.CreateBuilder();
             var scaleway = builder.AddScaleway("scaleway").RunAsEmulator(e => e
-                .WithRequestsPerMinute(30).WithTokensPerMinute(5000).WithLockedModels().WithKeyBudget("default", 1000)
+                .WithRequestsPerMinute(30).WithTokensPerMinute(5000).WithLockedModels().WithUserBudget("mistral-small-3.2-24b-instruct-2506", 1000)
+                .WithReroute("tangkraft-old-1", "tangkraft-havn-1")
                 .WithModel("tangkraft-havn-1", legacyErrors: true).WithStreaming(4, 10)
                 .WithPort(7772).WithDataDir(dir));
             var resource = scaleway.Resource;
@@ -73,10 +74,12 @@ public sealed class HostingTests
             var env = await Environment(runner);
             var seed = Seed(env);
             var seeded = Assert.Single(seed.Keys!);
-            Assert.Equal(("default", access, secret, 1000L), (seeded.Name, seeded.AccessKey, seeded.SecretKey, seeded.TokenBudget));
+            Assert.Equal(("default", access, secret), (seeded.Name, seeded.AccessKey, seeded.SecretKey));
             var b = seed.Behaviour!;
             Assert.Equal((30, 5000, true, 4, 10), (b.RequestsPerMinute, b.TokensPerMinute, b.Locked, b.ChunkSize, b.ChunkDelayMs));
             Assert.True(Assert.Single(b.Models!).LegacyErrors);
+            Assert.Equal(1000L, b.UserBudgets!["mistral-small-3.2-24b-instruct-2506"]);
+            Assert.Equal("tangkraft-havn-1", b.Reroutes!["tangkraft-old-1"]);
             Assert.Equal("/data", env["SCALEWAY_DATA_DIR"]);
             Assert.Equal("http://+:8080", env["ASPNETCORE_URLS"]);
             Assert.Contains(resource.Annotations, a => a is EmulatorResourceAnnotation);
@@ -101,7 +104,7 @@ public sealed class HostingTests
             var scaleway = builder.AddScaleway("scaleway");
             var before = scaleway.AddKey("2");
             scaleway.WithProjectId();
-            scaleway.RunAsEmulator(e => e.WithDataDir(dir).WithKeyBudget("2", 10));
+            scaleway.RunAsEmulator(e => e.WithDataDir(dir));
             var after = scaleway.AddKey("3");
 
             Assert.Equal(["2", "3"], scaleway.Resource.Keys.Keys.Order());
@@ -113,7 +116,6 @@ public sealed class HostingTests
 
             var seed = Seed(await Environment(builder.Resources.Single(r => r.Name == "scaleway-emulator")));
             Assert.Equal(["default", "2", "3"], seed.Keys!.Select(k => k.Name));
-            Assert.Equal(10L, seed.Keys!.Single(k => k.Name == "2").TokenBudget);
             Assert.Equal(project, seed.ProjectId);
             Assert.Equal(3, seed.Keys!.Select(k => k.SecretKey).Distinct().Count());
             Assert.Throws<InvalidOperationException>(() => scaleway.AddKey("2"));
@@ -142,16 +144,11 @@ public sealed class HostingTests
     }
 
     [Fact]
-    public async Task A_budget_on_a_key_that_does_not_exist_fails_when_the_emulator_is_configured()
+    public void A_user_budget_is_per_model_and_never_negative()
     {
-        var dir = TempDir();
-        try
-        {
-            var builder = DistributedApplication.CreateBuilder();
-            builder.AddScaleway("scaleway").RunAsEmulator(e => e.WithKeyBudget("nope", 1).WithDataDir(dir));
-            await Assert.ThrowsAsync<InvalidOperationException>(() => Environment(builder.Resources.Single(r => r.Name == "scaleway-emulator")));
-        }
-        finally { Clean(dir); }
+        var builder = DistributedApplication.CreateBuilder();
+        Assert.Throws<ArgumentOutOfRangeException>(() => builder.AddScaleway("scaleway").RunAsEmulator(e => e.WithUserBudget("mistral-small-3.2-24b-instruct-2506", -1)));
+        Assert.ThrowsAny<ArgumentException>(() => builder.AddScaleway("scaleway-2").RunAsEmulator(e => e.WithUserBudget(" ", 1)));
     }
 
     [Fact]

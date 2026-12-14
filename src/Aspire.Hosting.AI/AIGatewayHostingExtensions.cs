@@ -279,7 +279,10 @@ public static class AIGatewayHostingExtensions
         IResourceBuilder<ParameterResource> apiKey, Action<AIModelCatalogBuilder> models, string name = "vercel") =>
         WithOpenAICompatible(gateway, name, "https://ai-gateway.vercel.sh/v1", apiKey, models, "https://ai-gateway.vercel.sh", ChatOnly);
 
-    /// <summary>Scaleway Generative APIs (<c>https://api.scaleway.ai/v1</c>), served in the EU.</summary>
+    /// <summary>Scaleway Generative APIs (<c>https://api.scaleway.ai/v1</c>) as a plain OpenAI-compatible upstream: the
+    /// geography is what <paramref name="models"/> declares, and nothing Scaleway-specific is checked or mapped. The
+    /// overload taking <c>Action&lt;ScalewayOptions&gt;</c> adds the platform's Scaleway provider (geography checked
+    /// against Scaleway's documentation, its refusals mapped, its keys scrubbed by exact value, a key pool).</summary>
     [AspireExport(RunSyncOnBackgroundThread = true)]
     public static IResourceBuilder<AIGatewayResource> WithScaleway(this IResourceBuilder<AIGatewayResource> gateway,
         IResourceBuilder<ParameterResource> apiKey, Action<AIModelCatalogBuilder> models, string name = "scaleway") =>

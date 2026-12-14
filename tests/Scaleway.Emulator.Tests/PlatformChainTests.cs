@@ -20,8 +20,9 @@ namespace Scaleway.Emulator.Tests;
 /// The whole chain with no Scaleway account: the AI platform in front of the Scaleway emulator (the one
 /// <c>AddScaleway(...).RunAsEmulator()</c> runs), both in-process on TestServers. It checks that the platform's
 /// Scaleway provider and the emulator agree: the three surfaces through the shared key, a Project in the URL, a pool of
-/// two moving off a key Scaleway refuses (403), a locked model (423) as the platform's 503, the Project rate limit
-/// (429) relayed, the service's headers kept back, and no secret key or Project id in any answer or log line.
+/// two moving off a key Scaleway refuses (403) but not off a 423 or 429, a locked model (423) as the platform's 503, the
+/// Project rate limit (429) as upstream_rate_limited, a rerouted model refused, the service's headers kept back, and no
+/// secret key or Project id in any answer or log line.
 /// </summary>
 [Collection(nameof(PlatformChainCollection))]
 public sealed class PlatformChainTests : IAsyncLifetime
@@ -66,7 +67,7 @@ public sealed class PlatformChainTests : IAsyncLifetime
         if (_scaleway is not null) await _scaleway.DisposeAsync();
     }
 
-    private static string Seed(string settings, string baseUrl = "http://scaleway-emulator.test/v1", string pool = "", string geography = "EU", string chatProtocols = "\"openai.chat\", \"openai.responses\"", string dataPlane = "full") => $$"""
+    private static string Seed(string settings, string baseUrl = "http://scaleway-emulator.test/v1", string pool = "", string geography = "\"FR\"", string chatProtocols = "\"openai.chat\", \"openai.responses\"", string dataPlane = "full") => $$"""
         {
           "publicUrl": "{{PlatformUrl}}",
           "platform": { "name": "Tangkraft AI", "operator": "Tangkraft IT", "instance": "twin" },
@@ -81,7 +82,7 @@ public sealed class PlatformChainTests : IAsyncLifetime
               "native": { "kind": "scaleway", {{pool}} "settings": { {{settings}} } } }
           ],
           "models": [
-            { "id": "chat-eu", "family": "mistral-small", "kinds": ["chat"], "protocols": [{{chatProtocols}}], "geography": ["{{geography}}"], "upstream": "scaleway", "deployment": "mistral-small-3.2-24b-instruct-2506" },
+            { "id": "chat-eu", "family": "mistral-small", "kinds": ["chat"], "protocols": [{{chatProtocols}}], "geography": [{{geography}}], "upstream": "scaleway", "deployment": "mistral-small-3.2-24b-instruct-2506" },
             { "id": "chat-gone", "family": "retired", "kinds": ["chat"], "protocols": ["openai.chat"], "geography": ["EU"], "upstream": "scaleway", "deployment": "tangkraft-retired-1" },
             { "id": "embed-eu", "family": "bge", "kinds": ["embedding"], "protocols": ["openai.embeddings"], "geography": ["EU"], "upstream": "scaleway", "deployment": "bge-multilingual-gemma2" }
           ],
@@ -222,8 +223,11 @@ public sealed class PlatformChainTests : IAsyncLifetime
         // Responses goes stateless: the platform pins store=false.
         Assert.Contains(Service.Requests, r => r.Path == "/v1/responses" && r.Body!.Contains("\"store\":false", StringComparison.Ordinal));
 
-        // A model the service does not serve: the platform's 502, not the service's 422.
-        Assert.Equal(HttpStatusCode.BadGateway, (await Chat(c, key, "chat-gone")).Status);
+        // A model the service does not serve: the platform's 502 model_unavailable, not the service's 422.
+        var gone = await Chat(c, key, "chat-gone");
+        Assert.Equal((HttpStatusCode.BadGateway, "model_unavailable"), (gone.Status, gone.Body!["error"]!["code"]?.ToString()));
+        // The geography is Scaleway's documentation (Paris), not something the platform pins.
+        Assert.Equal("FR", chat.Response.Headers.GetValues("ai-platform-geography").Single());
 
         // No Messages surface for a Scaleway model.
         var messages = await SendAsync(c, HttpMethod.Post, "/anthropic/v1/messages", key, new { model = "chat-eu", max_tokens = 16, messages = new[] { new { role = "user", content = "x" } } });
@@ -233,6 +237,8 @@ public sealed class PlatformChainTests : IAsyncLifetime
         var report = await SendAsync(c, HttpMethod.Get, "/api/v1/admin/upstreams/scaleway/native-usage", admin);
         Assert.Equal(HttpStatusCode.OK, report.Status);
         Assert.Equal(("shared", true), (report.Body!["mode"]!.GetValue<string>(), report.Body["projectScoped"]!.GetValue<bool>()));
+        Assert.Null(report.Body["enforced"]);
+        Assert.Equal("declared", report.Body["geography"]!["attestation"]!.GetValue<string>());
         AssertNothingLeaked();
     }
 
@@ -248,7 +254,7 @@ public sealed class PlatformChainTests : IAsyncLifetime
         Assert.True(served["tangkraft-shared"] >= 1 && served["tangkraft-pool-b"] >= 1, "both pool keys served");
 
         // The key loses its permission behind the platform's back: 403, the pool skips it, the caller sees nothing.
-        Assert.True(Service.SetKey("tangkraft-pool-b", null, false, revoked: true, resetUsage: false));
+        Assert.True(Service.SetKey("tangkraft-pool-b", revoked: true, resetUsage: false));
         Service.ClearRequests();
         for (var i = 0; i < 3; i++) Assert.Equal(HttpStatusCode.OK, (await Chat(c, key)).Status);
         Assert.Equal("tangkraft-shared", Service.Requests.Last().KeyName);
@@ -268,10 +274,10 @@ public sealed class PlatformChainTests : IAsyncLifetime
         await StartScalewayAsync();
         var c = Platform(Seed("\"upstreamKeys\": \"shared\""));
         var key = await RegisterAsync(c);
-        Assert.True(Service.SetKey("tangkraft-shared", null, false, revoked: true, resetUsage: false));
+        Assert.True(Service.SetKey("tangkraft-shared", revoked: true, resetUsage: false));
         var refused = await Chat(c, key);
         Assert.Equal(HttpStatusCode.BadGateway, refused.Status);
-        Assert.NotEqual("invalid_credential", refused.Body!["error"]!["code"]?.ToString());
+        Assert.Equal("upstream_unavailable", refused.Body!["error"]!["code"]?.ToString());
         Assert.DoesNotContain("insufficient permissions", refused.Body.ToJsonString());
         AssertNothingLeaked();
     }
@@ -285,13 +291,61 @@ public sealed class PlatformChainTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, (await Chat(c, key)).Status);
         Assert.Equal(HttpStatusCode.OK, (await Chat(c, key)).Status);
         var limited = await Chat(c, key);
-        Assert.Equal(HttpStatusCode.TooManyRequests, limited.Status);
+        Assert.Equal((HttpStatusCode.TooManyRequests, "upstream_rate_limited"), (limited.Status, limited.Body!["error"]!["code"]?.ToString()));
         Assert.NotNull(limited.Response.Headers.RetryAfter);
 
         Service.SetAccount(locked: true, requestsPerMinute: 0, tokensPerMinute: null);
         var locked = await SendAsync(c, HttpMethod.Post, "/openai/v1/embeddings", key, new { model = "embed-eu", input = "Tangkraft" });
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, locked.Status);
+        Assert.Equal((HttpStatusCode.ServiceUnavailable, "upstream_budget_exhausted"), (locked.Status, locked.Body!["error"]!["code"]?.ToString()));
         Assert.Equal(TimeSpan.FromSeconds(120), locked.Response.Headers.RetryAfter!.Delta);
+        AssertNothingLeaked();
+    }
+
+    [Fact]
+    public async Task A_pool_does_not_retry_a_423_or_a_429_on_another_key_and_parks_none()
+    {
+        await StartScalewayAsync();
+        var c = Platform(Seed("\"upstreamKeys\": \"pool\"", pool: "\"poolKeyVariables\": [\"SCW_SECRET_KEY_2\"],"), new() { ["SCW_SECRET_KEY_2"] = PoolKey });
+        var key = await RegisterAsync(c);
+        Assert.Equal(HttpStatusCode.OK, (await Chat(c, key)).Status);
+
+        // One injected answer each: a retry on the other key would have been served (200).
+        foreach (var (status, expected, code) in new[] { (429, HttpStatusCode.TooManyRequests, "upstream_rate_limited"), (423, HttpStatusCode.ServiceUnavailable, "upstream_budget_exhausted") })
+        {
+            Service.ClearRequests();
+            Service.AddFault(new ScalewayFault(status, Model: "mistral-small-3.2-24b-instruct-2506"));
+            var refused = await Chat(c, key);
+            Assert.Equal((expected, code), (refused.Status, refused.Body!["error"]!["code"]?.ToString()));
+            Assert.Single(Service.Requests);
+        }
+
+        var admin = await TokenAsync(c, Anders, "ai.develop ai.admin");
+        var report = await SendAsync(c, HttpMethod.Get, "/api/v1/admin/upstreams/scaleway/native-usage", admin);
+        Assert.All(report.Body!["keys"]!.AsArray(), k => Assert.Null(k!["skippedUntil"]));
+        Assert.Equal(HttpStatusCode.OK, (await Chat(c, key)).Status);
+        AssertNothingLeaked();
+    }
+
+    [Fact]
+    public async Task An_answer_from_a_rerouted_model_is_refused_and_a_422_about_the_request_is_relayed()
+    {
+        await StartScalewayAsync();
+        var c = Platform(Seed("\"upstreamKeys\": \"shared\""));
+        var key = await RegisterAsync(c);
+
+        // Scaleway documents it may send a retired id to an alternative model: the answer is not the grant's.
+        Service.SetAccount(null, null, null, reroutes: new Dictionary<string, string?> { ["mistral-small-3.2-24b-instruct-2506"] = "mistral-small-3.3-24b-instruct-2512" });
+        var rerouted = await Chat(c, key);
+        Assert.Equal(HttpStatusCode.BadGateway, rerouted.Status);
+        Assert.Equal(HttpStatusCode.OK, (await Chat(c, key, stream: true)).Status);   // already streaming: logged only
+        Service.SetAccount(null, null, null, reroutes: new Dictionary<string, string?> { ["mistral-small-3.2-24b-instruct-2506"] = null });
+        Assert.Equal(HttpStatusCode.OK, (await Chat(c, key)).Status);
+
+        // A 422 that is about the caller's request, not the model, is relayed in the native shape.
+        Service.AddFault(new ScalewayFault(422, Type: "invalid_request_error", Message: "temperature must be between 0 and 2"));
+        var invalid = await Chat(c, key);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, invalid.Status);
+        Assert.Contains("temperature", invalid.Body!["error"]!["message"]!.GetValue<string>());
         AssertNothingLeaked();
     }
 
@@ -310,16 +364,29 @@ public sealed class PlatformChainTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData("\"upstreamKeys\": \"registration\"", "", "EU", "IAMApplicationManager")]
-    [InlineData("\"upstreamKeys\": \"shared\"", "", "global", "Paris only")]
-    [InlineData("\"upstreamKeys\": \"pool\"", "", "EU", "names none")]
-    [InlineData("\"upstreamKeys\": \"shared\", \"region\": \"fr-par\"", "", "EU", "unknown Scaleway setting")]
-    [InlineData("\"upstreamKeys\": \"shared\"", "", "EU", "passthrough data plane", "passthrough")]
+    [InlineData("\"upstreamKeys\": \"registration\"", "", "\"FR\"", "IAMApplicationManager")]
+    [InlineData("\"upstreamKeys\": \"shared\"", "", "\"global\"", "hosted in Paris")]
+    [InlineData("\"upstreamKeys\": \"shared\"", "", "\"DE\"", "hosted in Paris")]
+    [InlineData("\"upstreamKeys\": \"pool\"", "", "\"FR\"", "names none")]
+    [InlineData("\"upstreamKeys\": \"shared\", \"region\": \"fr-par\"", "", "\"FR\"", "unknown Scaleway setting")]
+    [InlineData("\"upstreamKeys\": \"shared\"", "", "\"FR\"", "passthrough data plane", "passthrough")]
     public void What_the_provider_cannot_honour_stops_the_platform_at_start(string settings, string pool, string geography, string message, string dataPlane = "full")
     {
         var factory = Factory(Seed(settings, pool: pool, geography: geography, dataPlane: dataPlane));
         var error = Assert.ThrowsAny<Exception>(() => factory.CreateClient());
         Assert.Contains(message, error.ToString());
+    }
+
+    [Theory]
+    [InlineData("\"FR\"")]
+    [InlineData("\"EU\"")]
+    [InlineData("\"EEA\"")]
+    [InlineData("\"unknown\"")]
+    [InlineData("\"FR\", \"DE\"")]
+    public void A_geography_that_contains_France_starts(string geography)
+    {
+        using var client = Factory(Seed("\"upstreamKeys\": \"shared\"", geography: geography)).CreateClient();
+        Assert.NotNull(client);
     }
 
     // ---- recording ----

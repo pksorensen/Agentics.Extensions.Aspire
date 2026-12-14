@@ -42,7 +42,7 @@ var ai = builder.AddAIGateway("ai")
             : "Fictional demo: every person and project here is invented. The models are real, on Scaleway Generative APIs in Paris.";
         o.SourceProject = kitSource is null ? null : Path.Combine(kitSource, "src/AIPlatform.Emulator/AIPlatform.Emulator.csproj");
     })
-    // Scaleway serves from Paris only, so every model is EU and the default boundary holds.
+    // Scaleway documents Serverless as hosted in Paris, so every model is FR, which is within the EU boundary.
     .WithDataBoundary("EU")
     .WithUser("mikkel.lund@tangkraft.test", "Mikkel Lund")
     .WithUser("anders.berg@tangkraft.test", "Anders Berg", admin: true);

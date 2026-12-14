@@ -51,27 +51,33 @@ public static class ScalewayEmulatorExtensions
     }
 
     /// <summary>Things the real service offers only in its console, or not at all, but a test needs: inspect keys and
-    /// requests, lock the models, set a Project rate limit or a key's budget, revoke a key, inject failures.
+    /// requests, lock the models, set a Project rate limit or a model's user budget, reroute a model, revoke a key,
+    /// inject failures.
     /// Unauthenticated: it is a local emulator.</summary>
     private static void MapControlPlane(RouteGroupBuilder api)
     {
         api.MapGet("/account", (ScalewayState state) => new
         {
             projectId = state.ProjectId, state.Behaviour.Locked, state.Behaviour.RequestsPerMinute, state.Behaviour.TokensPerMinute,
+            userBudgets = state.Behaviour.UserBudgets, reroutes = state.Behaviour.Reroutes,
         });
         api.MapPost("/account", (AccountChange body, ScalewayState state) =>
         {
-            state.SetAccount(body.Locked, body.RequestsPerMinute, body.TokensPerMinute);
-            return Results.Ok(new { state.Behaviour.Locked, state.Behaviour.RequestsPerMinute, state.Behaviour.TokensPerMinute });
+            state.SetAccount(body.Locked, body.RequestsPerMinute, body.TokensPerMinute, body.UserBudgets, body.Reroutes);
+            return Results.Ok(new
+            {
+                state.Behaviour.Locked, state.Behaviour.RequestsPerMinute, state.Behaviour.TokensPerMinute,
+                userBudgets = state.Behaviour.UserBudgets, reroutes = state.Behaviour.Reroutes,
+            });
         });
 
         // Keys are listed by name and access key only: the secret key is in the AppHost's parameters.
         api.MapGet("/keys", (ScalewayState state) => state.Keys.Select(k => new
         {
-            k.Name, k.AccessKey, budget = k.TokenBudget, used = k.TokensUsed, k.Revoked, k.Requests,
+            k.Name, k.AccessKey, used = k.TokensUsed, usedByModel = k.UsedByModel, k.Revoked, k.Requests,
         }));
         api.MapPost("/keys/{name}", (string name, KeyChange body, ScalewayState state) =>
-            state.SetKey(name, body.Budget, body.ClearBudget ?? false, body.Revoked, body.ResetUsage ?? false)
+            state.SetKey(name, body.Revoked, body.ResetUsage ?? false)
                 ? Results.Ok() : Results.NotFound(new { error = $"no key named {name}" }));
 
         api.MapGet("/requests", (ScalewayState state) => state.Requests);
@@ -85,11 +91,11 @@ public static class ScalewayEmulatorExtensions
     internal sealed record AccountChange(
         [property: JsonPropertyName("locked")] bool? Locked,
         [property: JsonPropertyName("requestsPerMinute")] int? RequestsPerMinute,
-        [property: JsonPropertyName("tokensPerMinute")] int? TokensPerMinute);
+        [property: JsonPropertyName("tokensPerMinute")] int? TokensPerMinute,
+        [property: JsonPropertyName("userBudgets")] Dictionary<string, long?>? UserBudgets = null,
+        [property: JsonPropertyName("reroutes")] Dictionary<string, string?>? Reroutes = null);
 
     internal sealed record KeyChange(
-        [property: JsonPropertyName("budget")] long? Budget,
-        [property: JsonPropertyName("clearBudget")] bool? ClearBudget,
         [property: JsonPropertyName("revoked")] bool? Revoked,
         [property: JsonPropertyName("resetUsage")] bool? ResetUsage);
 }

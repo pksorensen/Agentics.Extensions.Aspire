@@ -209,8 +209,11 @@ provider behind it.
 
 Scaleway Generative APIs (`https://api.scaleway.ai/v1`, or `/{project_id}/v1` for a key whose policy covers one
 Project) serves open models from Paris over Chat Completions, Responses (stateless, function tools only) and
-Embeddings. It has no Anthropic Messages API. Every model is published as `EU`, which the platform also checks at
-start.
+Embeddings. It has no Anthropic Messages API. Every model is published as `FR` with attestation `declared`:
+Scaleway documents its Serverless models as hosted in Paris, and the platform pins nothing on the request. Scaleway
+reserves adding other European locations with notice (it guarantees "Europe", which is wider than the EU), so the
+geography holds until that notice. At start the platform refuses a Scaleway model whose geography does not contain
+France.
 
 ```csharp
 var scwKey = builder.AddParameter("scw-secret-key", secret: true);     // an IAM API key's secret key (a UUID)
@@ -233,21 +236,24 @@ unless `protocols` adds `openai.responses`; `anthropic.messages` is refused in t
 | Mode | What the platform does |
 | --- | --- |
 | `Shared` (default) | Every request uses the one secret key. |
-| `Pool(extraKeys…)` | Spreads requests over the keys; a key Scaleway refuses (403), whose model is locked (423) or that is rate-limited (429) is skipped for a while (`s.KeyRejectedSeconds`, `s.LockedRetrySeconds`) and the request goes to the next. |
+| `Pool(extraKeys…)` | Spreads requests over the keys; a key Scaleway refuses (403) is skipped for `s.KeyRejectedSeconds` and the request goes to the next. A 423 or 429 is not retried on another key and skips none: no payment method, a limit of 0, the Organization's quota and the Project's rate limit apply to every key in the Project alike. |
 
 There is no key per registration: minting one takes an IAM application, a group membership and an API key, with
 `IAMApplicationManager` and `IAMGroupManager` on the Organization.
 
-Errors as the platform reads them: a 403 (a bad key, a key without the permission and a Project the key cannot use
-all answer the same, measured) is the platform's `502`, never the caller's `invalid_credential`; a 422 for an
-unknown model or a route the model is not served on is a `502` "does not serve this model"; a 423 "Model Locked"
-is the account's, so `503` with `Retry-After` (5 minutes by default); a 429 keeps its `Retry-After`. Both error
-shapes Scaleway documents are read. Scaleway documents no routing, region or retention member, so the request rules
+Errors as the platform reads them: a 403 (a bad key and a key without the permission answer the same, measured;
+a Project the key cannot use is documented to answer it too) is the platform's `502`, never the caller's
+`invalid_credential`; a 422 for an unknown or missing model (by its documented wording) or `route_not_supported` is
+a `502` "does not serve this model", and any other 422 is relayed as the caller's; a 423 "Model Locked" is the
+account's, so `503` with `Retry-After` (5 minutes by default); a 429 keeps its `Retry-After`. Both error shapes
+Scaleway documents are read. Scaleway documents that it may send a retired model id to an alternative model; an
+answer whose `model` is not the id asked for is refused with `502` (streamed: logged). Scaleway documents no routing, region or retention member, so the request rules
 are the protocol's baseline below. Answers lose `server`, `x-request-id` and the `x-ratelimit-*` headers (they
 describe the operator's Project). A secret key is a bare UUID, so the platform removes the exact key values and the
 Project id from relayed errors rather than anything UUID-shaped. The full data plane only: the passthrough plane would relay
 Scaleway's model id in place of the caller's, so the provider refuses it at start. The older `WithScaleway(key, m => m.Model(...))`
-overload stays: a chat-only OpenAI-compatible upstream with no provider behind it.
+overload stays: a chat-only OpenAI-compatible upstream with no provider behind it, so none of the above applies
+there and its geography is only what the AppHost declares.
 
 ## What a caller may not ask for
 

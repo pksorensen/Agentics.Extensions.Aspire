@@ -1,7 +1,8 @@
 # ai-platform/1 in front of Scaleway Generative APIs
 
 The platform emulator with Scaleway Generative APIs as its only model source: two chat models and an embeddings
-model, served from Paris and published as `EU`, and Scaleway IAM API keys as the platform's upstream keys.
+model, published as `FR` (Scaleway documents its Serverless models as hosted in Paris; the platform pins nothing),
+and Scaleway IAM API keys as the platform's upstream keys.
 
 ```bash
 dotnet user-secrets set Parameters:scaleway-access-key '<access key, SCW…>'
@@ -55,7 +56,7 @@ SHOULD D9.4-5, D9.7-3), which need a successful call to read.
 | Mode | What the platform does at Scaleway |
 | --- | --- |
 | `shared` | Uses `scaleway-secret-key` for every request. |
-| `pool` | Uses `scaleway-secret-key` and `scaleway-secret-key-2` … `-{PoolSize}` in one rotation; a key Scaleway refuses (403), whose model is locked (423) or that is rate-limited (429) is skipped for a while. |
+| `pool` | Uses `scaleway-secret-key` and `scaleway-secret-key-2` … `-{PoolSize}` in one rotation; a key Scaleway refuses (403) is skipped for a while and the request goes to the next. A 423 or 429 is not retried on another key: its documented causes apply to every key in the Project. |
 
 There is no registration mode: minting a key per registration takes IAM application and group management on the
 Organization (`IAMApplicationManager`, `IAMGroupManager`).

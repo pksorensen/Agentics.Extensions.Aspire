@@ -39,7 +39,7 @@ public sealed class SurfaceTests
         var (other, otherBody) = await e.Send(Emulator.Post($"/{Guid.NewGuid()}/v1/chat/completions", Emulator.Chat()));
         Assert.Equal((HttpStatusCode.Forbidden, Forbidden), (other.StatusCode, otherBody));
         // A revoked key, too.
-        Assert.True(e.State.SetKey("tangkraft-dev", null, false, revoked: true, resetUsage: false));
+        Assert.True(e.State.SetKey("tangkraft-dev", revoked: true, resetUsage: false));
         Assert.Equal(HttpStatusCode.Forbidden, (await e.Send(Emulator.Post("/v1/chat/completions", Emulator.Chat()))).Response.StatusCode);
         // An unknown route with a good key: documented 404.
         Assert.Equal(HttpStatusCode.NotFound, (await e.Send(Emulator.Get("/v1/nothing-here", bearer: Emulator.SecondKey))).Response.StatusCode);
@@ -126,7 +126,7 @@ public sealed class SurfaceTests
     }
 
     [Fact]
-    public async Task A_locked_account_a_spent_key_budget_and_the_Project_rate_limit()
+    public async Task A_locked_account_a_user_budget_and_the_Project_rate_limit()
     {
         await using var e = await Emulator.StartAsync(new ScalewayBehaviour(RequestsPerMinute: 2));
         Assert.Equal(HttpStatusCode.OK, (await e.Send(Emulator.Post("/v1/chat/completions", Emulator.Chat()))).Response.StatusCode);
@@ -141,10 +141,28 @@ public sealed class SurfaceTests
         Assert.Equal((HttpStatusCode.Locked, "model_locked"), (locked.StatusCode, lockedJson["error"]!["type"]!.GetValue<string>()));
         e.State.SetAccount(locked: false, requestsPerMinute: null, tokensPerMinute: null);
 
-        // tangkraft-ci has a budget of 50 tokens.
+        // A user budget is per Project and model, one value for every key, each key counting its own use (documented).
+        e.Time.Advance(TimeSpan.FromMinutes(1));
+        e.State.SetAccount(null, requestsPerMinute: 0, null, userBudgets: new Dictionary<string, long?> { ["mistral-small-3.2-24b-instruct-2506"] = 50 });
         for (var i = 0; i < 20 && (await e.Send(Emulator.Post("/v1/chat/completions", Emulator.Chat(), Emulator.SecondKey))).Response.StatusCode == HttpStatusCode.OK; i++) { }
         Assert.Equal(HttpStatusCode.Locked, (await e.Send(Emulator.Post("/v1/chat/completions", Emulator.Chat(), Emulator.SecondKey))).Response.StatusCode);
+        // The other key has its own allowance of the same value, and other models have no budget.
         Assert.Equal(HttpStatusCode.OK, (await e.Send(Emulator.Post("/v1/chat/completions", Emulator.Chat()))).Response.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await e.Send(Emulator.Post("/v1/embeddings", new JsonObject { ["model"] = "bge-multilingual-gemma2", ["input"] = "x" }, Emulator.SecondKey))).Response.StatusCode);
+        // A budget of 0 locks the model for every key (documented 423).
+        e.State.SetAccount(null, null, null, userBudgets: new Dictionary<string, long?> { ["mistral-small-3.2-24b-instruct-2506"] = 0 });
+        Assert.Equal(HttpStatusCode.Locked, (await e.Send(Emulator.Post("/v1/chat/completions", Emulator.Chat()))).Response.StatusCode);
+        e.State.SetAccount(null, null, null, userBudgets: new Dictionary<string, long?> { ["mistral-small-3.2-24b-instruct-2506"] = null });
+        Assert.Equal(HttpStatusCode.OK, (await e.Send(Emulator.Post("/v1/chat/completions", Emulator.Chat()))).Response.StatusCode);
+    }
+
+    [Fact]
+    public async Task A_rerouted_model_answers_under_the_id_of_the_model_that_served_it()
+    {
+        await using var e = await Emulator.StartAsync();
+        e.State.SetAccount(null, null, null, reroutes: new Dictionary<string, string?> { ["mistral-small-3.2-24b-instruct-2506"] = "mistral-small-3.3-24b-instruct-2512" });
+        var (answer, json) = await e.SendJson(Emulator.Post("/v1/chat/completions", Emulator.Chat()));
+        Assert.Equal((HttpStatusCode.OK, "mistral-small-3.3-24b-instruct-2512"), (answer.StatusCode, json["model"]!.GetValue<string>()));
     }
 
     [Fact]

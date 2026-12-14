@@ -11,8 +11,9 @@ public enum ScalewayKeyMode
 {
     /// <summary>One IAM API key's secret key, the operator's, for every request.</summary>
     Shared,
-    /// <summary>Several secret keys the operator keeps, requests spread over them; a key Scaleway refuses (403), whose
-    /// model is locked (423) or that is rate-limited (429) is skipped for a while and the request goes to the next.</summary>
+    /// <summary>Several secret keys the operator keeps, requests spread over them; a key Scaleway refuses (403) is
+    /// skipped for a while and the request goes to the next. A 423 or 429 is not retried on another key: its documented
+    /// causes apply to every key in the Project alike.</summary>
     Pool,
 }
 
@@ -107,8 +108,7 @@ public sealed class ScalewayOptions
     public string? ProjectId { get; set; }
 
     /// <summary>How long, in seconds, the platform waits after Scaleway answers 423 (Model Locked: no payment method,
-    /// a Project rate limit or a user budget of 0): the <c>Retry-After</c> of its 503, and how long a pool skips that
-    /// key. Default 300.</summary>
+    /// a Project rate limit or a user budget of 0): the <c>Retry-After</c> of its 503. Default 300.</summary>
     [AspireExportIgnore(Reason = "Set with lockedRetry(...).")]
     public int? LockedRetrySeconds { get; set; }
 
@@ -144,7 +144,9 @@ public sealed class ScalewayOptions
 
 /// <summary>
 /// Scaleway Generative APIs as a model source, with its own provider in the platform: OpenAI Chat Completions,
-/// Responses and Embeddings, served from Paris, so every model is published with geography <c>EU</c>.
+/// Responses and Embeddings. Every model is published with geography <c>FR</c> (<c>declared</c>): Scaleway documents its
+/// Serverless models as hosted in Paris, and the platform pins nothing on the request. Scaleway reserves adding other
+/// European locations with notice; re-check the geography then.
 /// <code>
 /// ai.WithScaleway(scalewaySecretKey, s =>
 /// {
@@ -172,7 +174,9 @@ public static class AIGatewayScalewayExtensions
     /// IAM API key (a secret parameter): the one every request uses in <see cref="ScalewayKeyMode.Shared"/> mode, the
     /// pool's first in <see cref="ScalewayKeyMode.Pool"/> mode. The older
     /// <see cref="AIGatewayHostingExtensions.WithScaleway(IResourceBuilder{AIGatewayResource}, IResourceBuilder{ParameterResource}, Action{AIModelCatalogBuilder}, string)"/>
-    /// declares Scaleway as a plain OpenAI-compatible upstream and stays as it is.
+    /// declares Scaleway as a plain OpenAI-compatible upstream and stays as it is: none of this provider's checks
+    /// (geography, protocols, data plane), error mapping or exact-value scrubbing apply there, and its geography is
+    /// whatever the AppHost declares.
     /// </summary>
     [AspireExport("withScalewayKeys", MethodName = "withScalewayKeys", RunSyncOnBackgroundThread = true)]
     public static IResourceBuilder<AIGatewayResource> WithScaleway(this IResourceBuilder<AIGatewayResource> gateway,
@@ -210,8 +214,8 @@ public static class AIGatewayScalewayExtensions
         if (!Uri.TryCreate(root, UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http"))
             throw new DistributedApplicationException($"'{options.BaseUrl}' is not an absolute http(s) URL.");
 
-        // Generative APIs Serverless runs in Paris only: publish EU, which the provider also checks at start.
-        string[] geography = ["EU"];
+        // Scaleway documents Serverless as hosted in Paris; the provider checks at start that a geography contains FR.
+        string[] geography = ["FR"];
         var baseUrl = options.ProjectId is { } p ? $"{root}/{p.ToLowerInvariant()}/v1" : root + "/v1";
         gateway.WithOpenAICompatible(name, baseUrl, key, m =>
         {

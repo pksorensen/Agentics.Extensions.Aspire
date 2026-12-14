@@ -13,10 +13,13 @@ namespace Aspire.Hosting.Scaleway.Emulator;
 /// <summary>
 /// The Generative APIs surface at <c>/v1</c> and <c>/{project_id}/v1</c>: the model list and the three inference
 /// routes. Measured 2026-12-14 (with a key that authenticates but holds no Generative APIs permission): the 401 for a
-/// request without <c>Authorization</c>, the 403 for a key that does not exist, a key without permission and a Project
-/// the key cannot use (one body for all three), and the response headers <c>server: envoy</c> and
-/// <c>x-request-id</c>. Everything past authentication (answer shapes, 400/422/423/429, rate-limit headers) follows
-/// Scaleway's documentation and is marked "documented" below.
+/// request without <c>Authorization</c>, the 403 for a key that does not exist and a key without permission (one body
+/// for both; a Project the key cannot use is documented to answer the same, which the live run could not tell apart
+/// because its key had no permission at all), and the response headers
+/// <c>server: envoy</c> and <c>x-request-id</c>. Everything past authentication (answer shapes, 400/422/423/429,
+/// rate-limit headers) follows Scaleway's documentation and is marked "documented" below. Scaleway documents only one
+/// error body past authentication, 422 <c>route_not_supported</c>; the <c>type</c> strings and messages of the other
+/// 422s, of 423 and of 429 are the emulator's own, marked "assumed".
 /// </summary>
 internal static class ScalewayInference
 {
@@ -141,7 +144,7 @@ internal static class ScalewayInference
             state.Count(key!);
             // Documented: 400 for a payload that does not parse.
             if (body is null) return Error(400, "bad_request", "invalid JSON body");
-            // Documented: 422 "Missing Model" and "Model Not Found".
+            // Documented: 422 "Missing Model" and "Model Not Found". Their type and message are assumed (not documented).
             if (modelId is null) return Error(422, "missing_model", "the 'model' key is missing from the request payload");
             var model = state.Find(modelId);
             if (model is null) return Error(422, "model_not_found", $"model '{modelId}' not found");
@@ -175,10 +178,11 @@ internal static class ScalewayInference
                 return Error(400, "bad_request", "only tools of type 'function' are supported", legacy);
 
             // Documented: 423 "Model Locked" for an account that is blocked or has no valid payment method, a Project
-            // rate limit of 0, or a user budget of 0. A used-up budget answers the same here (not documented).
-            if (state.Behaviour.Locked || state.BudgetSpent(key!))
+            // rate limit of 0, or a user budget of 0. Assumed: a used-up budget answers the same (not documented), and
+            // the type and message (the docs show no 423 body).
+            if (state.Behaviour.Locked || state.BudgetSpent(key!, model.Id))
                 return Error(423, "model_locked", $"model '{model.Id}' is locked: quota or consumption limit reached", legacy);
-            // Documented: 429 for requests or tokens per minute.
+            // Documented: 429 for requests or tokens per minute. Assumed: the type and message (no body documented).
             if (state.Admit() is { } limit)
                 return Error(429, "rate_limit_exceeded", $"You exceeded your current quota of {limit} per minute", legacy);
 
@@ -223,7 +227,9 @@ internal static class ScalewayInference
         var reply = $"Emulated reply from {model.Id}.";
         var input = Tokens(InputText(body));
         var output = path == "/v1/embeddings" ? 0 : Tokens(reply);
-        state.Use(key, input + output);
+        state.Use(key, model.Id, input + output);
+        // Documented: a retired id may be answered by an alternative model. Assumed: the answer names that model.
+        var answeredBy = state.AnsweredBy(model.Id);
         // Documented on answers: the Project's rate-limit headers.
         var (requestLimit, requestsLeft, tokenLimit, tokensLeft) = state.Window();
         var h = http.Response.Headers;
@@ -246,7 +252,7 @@ internal static class ScalewayInference
                     data.Add(new JsonObject { ["object"] = "embedding", ["index"] = i, ["embedding"] = Vector(inputs[i], Math.Max(1, model.Dimensions)) });
                 await Results.Json(new JsonObject
                 {
-                    ["object"] = "list", ["model"] = model.Id, ["data"] = data,
+                    ["object"] = "list", ["model"] = answeredBy, ["data"] = data,
                     ["usage"] = new JsonObject { ["prompt_tokens"] = input, ["total_tokens"] = input },
                 }, Web).ExecuteAsync(http);
                 return;
@@ -259,7 +265,7 @@ internal static class ScalewayInference
                 {
                     await Results.Json(new JsonObject
                     {
-                        ["id"] = id, ["object"] = "chat.completion", ["created"] = created, ["model"] = model.Id,
+                        ["id"] = id, ["object"] = "chat.completion", ["created"] = created, ["model"] = answeredBy,
                         ["choices"] = new JsonArray(new JsonObject
                         {
                             ["index"] = 0, ["message"] = new JsonObject { ["role"] = "assistant", ["content"] = reply },
@@ -272,7 +278,7 @@ internal static class ScalewayInference
                 var includeUsage = body["stream_options"]?["include_usage"] is JsonValue iu && iu.GetValueKind() == JsonValueKind.True;
                 JsonObject Chunk(JsonObject delta, string? finish) => new()
                 {
-                    ["id"] = id, ["object"] = "chat.completion.chunk", ["created"] = created, ["model"] = model.Id,
+                    ["id"] = id, ["object"] = "chat.completion.chunk", ["created"] = created, ["model"] = answeredBy,
                     ["choices"] = new JsonArray(new JsonObject { ["index"] = 0, ["delta"] = delta, ["logprobs"] = null, ["finish_reason"] = finish }),
                 };
                 var events = new List<(string?, JsonObject)> { (null, Chunk(new JsonObject { ["role"] = "assistant", ["content"] = "" }, null)) };
@@ -305,7 +311,7 @@ internal static class ScalewayInference
                 JsonObject Response(bool done) => new()
                 {
                     ["id"] = id, ["object"] = "response", ["created_at"] = created, ["status"] = done ? "completed" : "in_progress",
-                    ["model"] = model.Id, ["output"] = done ? new JsonArray(Item(true)) : new JsonArray(),
+                    ["model"] = answeredBy, ["output"] = done ? new JsonArray(Item(true)) : new JsonArray(),
                     ["usage"] = done ? Usage() : null, ["error"] = null, ["incomplete_details"] = null, ["store"] = false,
                 };
                 if (!stream)

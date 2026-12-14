@@ -120,7 +120,8 @@ public sealed class ScalewayEmulatorBuilder
     internal bool Locked { get; private set; }
     internal List<ScalewayModelSeed> Models { get; } = [];
     internal bool ReplaceModels { get; private set; }
-    internal Dictionary<string, long> Budgets { get; } = new(StringComparer.Ordinal);
+    internal Dictionary<string, long> UserBudgets { get; } = new(StringComparer.Ordinal);
+    internal Dictionary<string, string> Reroutes { get; } = new(StringComparer.Ordinal);
     internal int ChunkSize { get; private set; } = 16;
     internal int ChunkDelayMs { get; private set; }
     internal int? Port { get; private set; }
@@ -156,13 +157,26 @@ public sealed class ScalewayEmulatorBuilder
         return this;
     }
 
-    /// <summary>A user budget in tokens on one key (<c>default</c>, or a name given to <c>AddKey</c>). Once the key has
-    /// used it, its requests answer 423.</summary>
-    public ScalewayEmulatorBuilder WithKeyBudget(string keyName, long tokens)
+    /// <summary>A user budget in tokens on one model, as Scaleway's console sets it: per Project and model, one value
+    /// for every key, each key counting its own use (documented). 0 answers 423 "Model Locked" (documented). What a
+    /// key gets once a budget above 0 is used up is not documented; the emulator answers the same 423 (an
+    /// assumption).</summary>
+    public ScalewayEmulatorBuilder WithUserBudget(string model, long tokens)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(keyName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(model);
         ArgumentOutOfRangeException.ThrowIfNegative(tokens);
-        Budgets[keyName] = tokens;
+        UserBudgets[model] = tokens;
+        return this;
+    }
+
+    /// <summary>Requests for <paramref name="model"/> are answered by <paramref name="answeredBy"/>, whose id the answer
+    /// names: Scaleway documents that it may send a retired id to an alternative model; whether the answer names the
+    /// alternative is not documented.</summary>
+    public ScalewayEmulatorBuilder WithReroute(string model, string answeredBy)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(model);
+        ArgumentException.ThrowIfNullOrWhiteSpace(answeredBy);
+        Reroutes[model] = answeredBy;
         return this;
     }
 

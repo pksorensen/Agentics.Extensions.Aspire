@@ -18,13 +18,14 @@ namespace AIPlatform.Emulator.Native;
 /// <c>apiKeyVariable</c>, for every request.</item>
 /// <item><c>pool</c>: the shared key plus the secret keys named in <c>native.poolKeyVariables</c>. Requests are spread
 /// round-robin; a key the service refuses (403, which is a bad key and a missing permission alike) is skipped for
-/// <c>keyRejectedSeconds</c>, one whose model is locked (423, a user budget) for <c>lockedRetrySeconds</c>, one that is
-/// rate-limited (429) for a minute, and the request is sent once more with another key. The keys are the
-/// operator's: the platform does not mint, rotate or delete them.</item>
+/// <c>keyRejectedSeconds</c> and the request is sent once more with another key. A 423 and a 429 are not retried on
+/// another key and park none: the documented causes (no payment method, a Project rate limit or a budget of 0, the
+/// Organization's quota, the Project's rate limit) apply to every key in the Project alike, so another key would only
+/// be refused again. The keys are the operator's: the platform does not mint, rotate or delete them.</item>
 /// <item><c>registration</c> (a key per registration) is NOT implemented. Scaleway can mint them (an IAM application,
 /// a membership in a group whose policy grants <c>GenerativeApisModelAccess</c>, and an API key with
 /// <c>expires_at</c>), but that takes <c>IAMApplicationManager</c> and <c>IAMGroupManager</c> on the Organization, three
-/// calls per key and an unmeasured delay before a new key works; the key handed over for the measurement had neither
+/// calls per key and an unmeasured delay before a new key works; the key the live run used had neither
 /// permission. Asking for it stops the platform at start with that explanation.</item>
 /// </list>
 /// <para>
@@ -36,22 +37,34 @@ namespace AIPlatform.Emulator.Native;
 /// <para>
 /// <b>Wire facts</b> (measured 2026-12-14 with a key that authenticates but holds no Generative APIs permission): no
 /// <c>Authorization</c> header answers 401 <c>{"error":{"code":401,"message":"missing 'Authorization' header","type":"unauthorized","param":""}}</c>;
-/// a key that does not exist, a key without the permission and a Project the key cannot use all answer 403
+/// a key that does not exist and a key without the permission both answer 403
 /// <c>{"error":{"code":403,"message":"insufficient permissions to access the resource","type":"forbidden","param":""}}</c>,
-/// with only <c>server: envoy</c> and <c>x-request-id</c> as headers. A 403 is therefore read as the key's
+/// with only <c>server: envoy</c> and <c>x-request-id</c> as headers. Documented, and not told apart by the live run
+/// (its key had no Generative APIs permission at all): the same 403 for a Project the key cannot use. A 403 is
+/// therefore read as the key's
 /// (<see cref="UpstreamRefusalKind.KeyRejected"/>): the platform answers 502, never <c>invalid_credential</c>, because
-/// the caller's own key was good. Documented, not measured: 422 for a missing or unknown model and for a route the
-/// model is not served on (<see cref="UpstreamRefusalKind.ModelNotServed"/>), 423 "Model Locked" for an account
+/// the caller's own key was good. Documented, not measured: 422 "Model Not Found" and "Missing Model", and 422
+/// <c>route_not_supported</c> for a route the model is not served on, the only 422 whose body the docs show
+/// (<see cref="UpstreamRefusalKind.ModelNotServed"/>); 423 "Model Locked" for an account
 /// without a valid payment method or a Project rate limit or user budget of 0 (<see cref="UpstreamRefusalKind.CostCap"/>,
-/// account-wide: 503 with <c>Retry-After</c>), 429 for requests, tokens or concurrency per minute
-/// (<see cref="UpstreamRefusalKind.RateLimit"/>), <c>x-ratelimit-*</c> headers on answers (removed: they describe the
-/// operator's Project), and two error body shapes (<c>{"error":{…}}</c>, and <c>{"object":"error",…}</c> for older models).
+/// account-wide: 503 with <c>Retry-After</c>); 429 for requests, tokens or concurrency per minute
+/// (<see cref="UpstreamRefusalKind.RateLimit"/>); <c>x-ratelimit-*</c> headers on answers (removed: they describe the
+/// operator's Project); and two error body shapes (<c>{"error":{…}}</c>, and <c>{"object":"error",…}</c> for older models).
+/// The <c>type</c> strings of the other 422s, of 423 and of 429 are not documented, so this provider reads those by
+/// status and the documented wording, not by a <c>type</c> it would have to guess.
 /// </para>
 /// <para>
-/// <b>Geography.</b> Generative APIs Serverless runs in Paris (<c>fr-par</c>) only, so every model on this upstream is
-/// published as <c>EU</c>; another declared geography stops the platform at start. <b>Request fields:</b> the
-/// protocol's baseline only (Responses <c>store</c> pinned false, stored state refused, end-user ids removed); Scaleway
-/// documents no routing, region or retention member of its own.
+/// <b>Geography.</b> Scaleway documents its Serverless models as hosted in Paris today, and reserves adding "other
+/// European regions" with notice while guaranteeing only that they stay "in Europe", which is not a zone token (it
+/// is wider than the EU). The platform pins nothing on the request, so a model's geography is that documentation
+/// (<c>declared</c>): <c>FR</c>, a zone containing it (<c>EU</c>, <c>EEA</c>), or <c>unknown</c>. A geography that does
+/// not contain France stops the platform at start. Any of them holds only until Scaleway's notice; the operator
+/// re-checks then. <b>Request fields:</b> the protocol's baseline only (Responses <c>store</c> pinned false, stored
+/// state refused, end-user ids removed); Scaleway documents no routing, region or retention member of its own.
+/// <b>Rerouting.</b> Scaleway documents that it may send a retired model id to an alternative model instead of
+/// removing it. The answer's <c>model</c> is compared with the id asked for (<see cref="ServedModels"/>): a
+/// non-streamed answer from another model is refused with 502, a streamed one is logged. Documented answers echo the
+/// id asked for; whether a rerouted answer names the alternative is not documented.
 /// </para>
 /// <para>Config:</para>
 /// <code>
@@ -75,6 +88,9 @@ public sealed class ScalewayProvider : INativeKeyProvider, INativeKeyAdmin
     private static readonly NativeCapabilities SharedCaps = new(UpstreamOnlyHeaderPrefixes: ServiceHeaders, BearerOnly: true,
         RelayedResponseHeaders: RelayedHeaders);
     private static readonly NativeCapabilities PoolCaps = SharedCaps with { ProviderPicksKey = true };
+
+    /// <summary>Geography tokens that contain France, where Scaleway documents its Serverless models today.</summary>
+    private static readonly string[] ContainsFrance = ["FR", "EU", "EEA", "unknown"];
 
     /// <summary>A Project id in the base URL path: <c>/{uuid}/v1</c>.</summary>
     private static readonly Regex ProjectPath = new(@"/(?<id>[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/v1/?$", RegexOptions.CultureInvariant);
@@ -163,12 +179,12 @@ public sealed class ScalewayProvider : INativeKeyProvider, INativeKeyAdmin
                 throw new InvalidOperationException(
                     $"Upstream '{upstream.Id}' (scaleway) cannot use the passthrough data plane: it relays Scaleway's own model id in the answer instead of the one the caller sent; use the full data plane.");
 
-            // What the platform publishes must be what it enforces: Generative APIs Serverless runs in Paris only.
+            // What the platform publishes must agree with what the upstream documents: Serverless runs in Paris today.
             foreach (var model in config.Models.Where(m => m.Upstream == upstream.Id))
             {
-                if (model.Geography.Count != 1 || !string.Equals(model.Geography[0], "EU", StringComparison.OrdinalIgnoreCase))
+                if (!model.Geography.Any(g => ContainsFrance.Contains(g, StringComparer.OrdinalIgnoreCase)))
                     throw new InvalidOperationException(
-                        $"Platform model '{model.Id}' on upstream '{upstream.Id}' declares geography [{string.Join(", ", model.Geography)}], but Scaleway Generative APIs serves from Paris only: declare EU.");
+                        $"Platform model '{model.Id}' on upstream '{upstream.Id}' declares geography [{string.Join(", ", model.Geography)}], but Scaleway documents its Serverless models as hosted in Paris: declare FR, or a zone containing it (EU, EEA).");
                 if (model.Protocols.Contains(DataPlane.Anthropic))
                     throw new InvalidOperationException(
                         $"Platform model '{model.Id}' on upstream '{upstream.Id}' lists anthropic.messages, which Scaleway Generative APIs does not speak.");
@@ -206,14 +222,15 @@ public sealed class ScalewayProvider : INativeKeyProvider, INativeKeyAdmin
         {
             // Missing header (the platform always sends one): the key's, as the platform's default reads a 401.
             401 => null,
-            // Measured: a bad key, a key without permission and a Project the key cannot use answer the same 403.
-            // All three are the operator's to fix, and in a pool another key may work.
+            // Measured: a bad key and a key without permission answer the same 403; documented: so does a Project the
+            // key cannot use. All three are the operator's to fix, and in a pool another key may work.
             403 => new UpstreamRefusal(UpstreamRefusalKind.KeyRejected),
-            // Documented: unknown or missing model, a route the model is not served on, an unknown route. The key is fine.
+            // Documented: an unknown route. The platform only calls routes Scaleway serves, so the model's route is gone.
             404 => new UpstreamRefusal(UpstreamRefusalKind.ModelNotServed),
-            422 when type is "model_not_found" or "missing_model" or "route_not_supported"
-                || message.Contains("not found", StringComparison.OrdinalIgnoreCase)
-                || message.Contains("not supported", StringComparison.OrdinalIgnoreCase) => new UpstreamRefusal(UpstreamRefusalKind.ModelNotServed),
+            // Documented: route_not_supported (the one 422 body the docs show), and "Model Not Found" and "Missing
+            // Model" (by wording; their type is not documented). Any other 422 is about the caller's request and is
+            // relayed (spec §9.8).
+            422 when type == "route_not_supported" || IsModelNotFound(message) => new UpstreamRefusal(UpstreamRefusalKind.ModelNotServed),
             // Documented "Model Locked": the account (payment method), the Project's rate limit or a user budget. Never
             // a registration's own monthly limit, so account-wide: 503 with Retry-After; a pool moves to another key.
             423 => new UpstreamRefusal(UpstreamRefusalKind.CostCap, S(upstream).LockedRetrySeconds, AccountWide: true),
@@ -221,6 +238,12 @@ public sealed class ScalewayProvider : INativeKeyProvider, INativeKeyAdmin
             _ => null,
         };
     }
+
+    /// <summary>"Model Not Found" or "Missing Model" by their documented wording: the message says the model is not
+    /// found, or the <c>model</c> key is missing. A 422 about another field does not match.</summary>
+    internal static bool IsModelNotFound(string message) =>
+        message.Contains("model", StringComparison.OrdinalIgnoreCase)
+        && (message.Contains("not found", StringComparison.OrdinalIgnoreCase) || message.Contains("missing", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>The error's type and message, from either documented shape: <c>{"error":{…}}</c> or
     /// <c>{"object":"error","type":…,"message":…}</c>.</summary>
@@ -238,6 +261,22 @@ public sealed class ScalewayProvider : INativeKeyProvider, INativeKeyAdmin
         }
         catch (Exception x) when (x is System.Text.Json.JsonException or InvalidOperationException or FormatException) { }
         return ("", body);
+    }
+
+    // =============================================================================================
+    // the served model
+    // =============================================================================================
+
+    /// <summary>The model the answer names: <c>model</c> on a Chat Completions or Embeddings body or chunk and on a
+    /// Responses body; <c>response.model</c> on a Responses stream event. Documented answers echo the id asked for, so
+    /// another id is a model Scaleway sent the request to instead (its documented rerouting of retired ids).</summary>
+    public IReadOnlyCollection<string> ServedModels(UpstreamConfig upstream, JsonObject answer)
+    {
+        var served = new List<string>(1);
+        void Named(JsonNode? m) { if (m is JsonValue v && v.TryGetValue<string>(out var id) && id.Length > 0) served.Add(id); }
+        Named(answer["model"]);
+        Named((answer["response"] as JsonObject)?["model"]);
+        return served;
     }
 
     // =============================================================================================
@@ -260,15 +299,13 @@ public sealed class ScalewayProvider : INativeKeyProvider, INativeKeyAdmin
     public Task<bool> KeyRefusedAsync(UpstreamConfig upstream, string key, UpstreamRefusal refusal, CancellationToken ct)
     {
         var s = S(upstream);
-        if (s.Mode != KeyMode.Pool || refusal.Kind == UpstreamRefusalKind.ModelNotServed) return Task.FromResult(false);
+        // Only a refused key is the key's own. A 423 and a 429 come from limits on the whole account or Project (the
+        // payment method, a limit of 0, the Organization's quota, the Project's rate limit), so another key of the same
+        // Project would be refused alike: no retry, and no key is parked for it.
+        if (s.Mode != KeyMode.Pool || refusal.Kind != UpstreamRefusalKind.KeyRejected) return Task.FromResult(false);
         var member = s.PoolKeys.FirstOrDefault(k => k.Secret == key);
         if (member.Name is null) return Task.FromResult(false);
-        var seconds = refusal.Kind switch
-        {
-            UpstreamRefusalKind.KeyRejected => s.KeyRejectedSeconds,
-            UpstreamRefusalKind.CostCap => refusal.RetryAfterSeconds ?? s.LockedRetrySeconds,
-            _ => refusal.RetryAfterSeconds ?? 60,
-        };
+        var seconds = s.KeyRejectedSeconds;
         var now = DateTimeOffset.UtcNow;
         _parked[Slot(upstream, member.Name)] = now.AddSeconds(Math.Max(1, seconds));
         _log.LogWarning("Scaleway {Upstream}: pool key {Member} refused ({Kind}); skipped for {Seconds} s", upstream.Id, member.Name, refusal.Kind, seconds);
@@ -285,7 +322,7 @@ public sealed class ScalewayProvider : INativeKeyProvider, INativeKeyAdmin
 
     public Task<int> RotateAsync(UpstreamConfig upstream, CancellationToken ct) => Task.FromResult(0);   // the keys are the operator's
 
-    /// <summary>The mode, the keys by ordinal with whether they are being skipped, and what the platform enforces. No
+    /// <summary>The mode, the keys by ordinal with whether they are being skipped, and where the geography comes from. No
     /// key value, no Project id. Scaleway's usage and billing are in its console and Cockpit, not read here.</summary>
     public Task<JsonObject?> ReportAsync(UpstreamConfig upstream, CancellationToken ct)
     {
@@ -306,7 +343,12 @@ public sealed class ScalewayProvider : INativeKeyProvider, INativeKeyAdmin
             ["mode"] = s.Mode.ToString().ToLowerInvariant(),
             ["keys"] = keys,
             ["projectScoped"] = s.ProjectId is not null,
-            ["enforced"] = new JsonObject { ["geography"] = "EU", ["region"] = "fr-par" },
+            // Nothing is pinned on the request: the geography is Scaleway's documentation, not the platform's enforcement.
+            ["geography"] = new JsonObject
+            {
+                ["attestation"] = "declared",
+                ["source"] = "Scaleway documents Serverless models as hosted in Paris, with other European locations possible after notice",
+            },
             ["meteredBy"] = "platform",
         });
     }

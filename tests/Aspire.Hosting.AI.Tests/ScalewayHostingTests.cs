@@ -8,7 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Aspire.Hosting.AI.Tests;
 
 /// <summary><c>WithScaleway(key, s => …)</c> and <c>WithScaleway(scaleway, s => …)</c>: shared and pooled keys, the
-/// Project in the URL, EU geography, the models, in the neutral catalog and in the emulator's configuration with no key
+/// Project in the URL, FR geography, the models, in the neutral catalog and in the emulator's configuration with no key
 /// value in either; the emulator's endpoint and seeded keys under <c>RunAsEmulator</c>; the older overload unchanged.</summary>
 public sealed class ScalewayHostingTests
 {
@@ -77,7 +77,7 @@ public sealed class ScalewayHostingTests
     // ---- with a key ----
 
     [Fact]
-    public async Task Shared_mode_publishes_EU_chat_responses_and_embeddings_with_no_anthropic_surface()
+    public async Task Shared_mode_publishes_FR_chat_responses_and_embeddings_with_no_anthropic_surface()
     {
         var (builder, ai) = Platform("shared");
         var key = builder.AddParameter("scw-key", secret: true);
@@ -95,7 +95,7 @@ public sealed class ScalewayHostingTests
         Assert.Equal(["openai.chat"], models["chat-code"].Protocols);
         Assert.Equal(["openai.embeddings"], models["embed-eu"].Protocols);
         Assert.Equal(("bge-multilingual-gemma2", "bge-multilingual-gemma2"), (models["embed-eu"].UpstreamModel, models["embed-eu"].Family));
-        Assert.All(models.Values, m => Assert.Equal(["EU"], m.Geography));
+        Assert.All(models.Values, m => Assert.Equal(["FR"], m.Geography));
         Assert.Equal("chat-eu", ai.Resource.Catalog.TierDefaults["chat"]);
 
         var (json, env) = await EnvironmentAsync(ai);
@@ -150,7 +150,8 @@ public sealed class ScalewayHostingTests
     {
         var (builder, ai) = Platform("older");
         var key = builder.AddParameter("scw-key", secret: true);
-        ai.WithScaleway(key, (AIModelCatalogBuilder m) => m.Model("chat", "mistral-small-3.2-24b-instruct-2506", "mistral-small", ["EU"], "declared"));
+        // Plain: no provider, so nothing checks the declared geography against Scaleway's documentation.
+        ai.WithScaleway(key, (AIModelCatalogBuilder m) => m.Model("chat", "mistral-small-3.2-24b-instruct-2506", "mistral-small", ["DE"], "declared"));
         var upstream = ai.Resource.Catalog.Upstreams.Single(u => u.Id == "scaleway");
         Assert.Equal("https://api.scaleway.ai/v1", upstream.BaseUrl);
         Assert.True(upstream.Native is null || upstream.Native.Kind != "scaleway");

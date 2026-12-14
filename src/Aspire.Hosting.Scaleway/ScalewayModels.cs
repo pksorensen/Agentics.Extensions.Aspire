@@ -18,9 +18,7 @@ public sealed record ScalewaySeed(
 /// <param name="Name">The key's name in the emulator. A later start with the same name keeps its usage.</param>
 /// <param name="AccessKey">The access key, <c>SCW</c> + 17 characters: an identifier, not sent on the data plane.</param>
 /// <param name="SecretKey">The secret key, a UUID: what <c>Authorization: Bearer</c> carries.</param>
-/// <param name="TokenBudget">A user budget in tokens (input + output). Once used up, the key's requests answer 423.
-/// Null: none. The console sets it per day or month; the emulator keeps one running total.</param>
-public sealed record ScalewayKeySeed(string Name, string AccessKey, string SecretKey, long? TokenBudget = null);
+public sealed record ScalewayKeySeed(string Name, string AccessKey, string SecretKey);
 
 /// <summary>A model the emulator serves, as <c>GET /v1/models</c> lists it.</summary>
 /// <param name="Id">The model string, e.g. <c>mistral-small-3.2-24b-instruct-2506</c>.</param>
@@ -48,6 +46,14 @@ public sealed record ScalewayModelSeed(
 /// <param name="ReplaceModels">True: <see cref="Models"/> is the whole list.</param>
 /// <param name="ChunkSize">Characters per streamed delta.</param>
 /// <param name="ChunkDelayMs">Pause between streamed deltas.</param>
+/// <param name="UserBudgets">User budgets in tokens (input + output) per model id, as the console sets them: per
+/// Project and model, one value that applies to every key, each key counting its own use (documented). A budget of 0
+/// answers 423 "Model Locked" (documented). The answer once a budget above 0 is used up is not documented; the
+/// emulator answers the same 423, an assumption. The console sets budgets per day or month; the emulator keeps one
+/// running total.</param>
+/// <param name="Reroutes">Model ids Scaleway answers from another model (id → the model that answers), as it
+/// documents it may do for a retired id; the answer's <c>model</c> names the one that answered, which is not
+/// documented.</param>
 public sealed record ScalewayBehaviour(
     int RequestsPerMinute = 0,
     int TokensPerMinute = 0,
@@ -55,4 +61,6 @@ public sealed record ScalewayBehaviour(
     IReadOnlyList<ScalewayModelSeed>? Models = null,
     bool ReplaceModels = false,
     int ChunkSize = 16,
-    int ChunkDelayMs = 0);
+    int ChunkDelayMs = 0,
+    IReadOnlyDictionary<string, long>? UserBudgets = null,
+    IReadOnlyDictionary<string, string>? Reroutes = null);

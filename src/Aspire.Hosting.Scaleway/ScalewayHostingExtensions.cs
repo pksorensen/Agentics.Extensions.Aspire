@@ -281,11 +281,7 @@ public static class ScalewayHostingExtensions
     {
         var env = ctx.EnvironmentVariables;
         var settings = emulator.Settings;
-        // Checked here, not in RunAsEmulator, so a budget may name a key AddKey declares after RunAsEmulator.
         var declared = new[] { DefaultKeyName }.Concat(resource.ExtraKeys.Keys.Order(StringComparer.Ordinal)).ToList();
-        foreach (var budgeted in settings.Budgets.Keys)
-            if (!declared.Contains(budgeted, StringComparer.Ordinal))
-                throw new InvalidOperationException($"Scaleway '{resource.Name}': WithKeyBudget names '{budgeted}', which is not a key (AddKey it).");
         // A Project id parameter the AppHost declared itself is honoured by the emulator: its value is the seeded Project.
         var projectId = emulator.ProjectIdValue;
         if (resource.ProjectId is { } project && !ReferenceEquals(project, emulator.ProjectParameter))
@@ -294,7 +290,7 @@ public static class ScalewayHostingExtensions
             Keys: declared.Select(name =>
             {
                 var c = emulator.Credentials[name];
-                return new ScalewayKeySeed(name, c.AccessKey, c.SecretKey, settings.Budgets.TryGetValue(name, out var b) ? b : null);
+                return new ScalewayKeySeed(name, c.AccessKey, c.SecretKey);
             }).ToList(),
             // The seeded Project, whether or not the AppHost scopes requests to it: /v1 is the key's default Project.
             ProjectId: projectId,
@@ -305,7 +301,9 @@ public static class ScalewayHostingExtensions
                 Models: settings.Models.Count > 0 ? settings.Models : null,
                 ReplaceModels: settings.ReplaceModels,
                 ChunkSize: settings.ChunkSize,
-                ChunkDelayMs: settings.ChunkDelayMs));
+                ChunkDelayMs: settings.ChunkDelayMs,
+                UserBudgets: settings.UserBudgets.Count > 0 ? settings.UserBudgets : null,
+                Reroutes: settings.Reroutes.Count > 0 ? settings.Reroutes : null));
         env[ScalewayEmulatorExtensions.SeedKey] = JsonSerializer.Serialize(seed);
         if (settings.Persist) env[ScalewayEmulatorExtensions.DataDirKey] = emulator.IsContainer ? ContainerData : emulator.DataDir;
     }

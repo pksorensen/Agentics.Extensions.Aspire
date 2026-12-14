@@ -34,7 +34,7 @@ public sealed class Emulator : IAsyncDisposable
     public static async Task<Emulator> StartAsync(ScalewayBehaviour? behaviour = null, string? dataDir = null, IEnumerable<ScalewayKeySeed>? keys = null)
     {
         var seed = new ScalewaySeed(
-            keys?.ToList() ?? [new ScalewayKeySeed("tangkraft-dev", AccessKey, Key), new ScalewayKeySeed("tangkraft-ci", "SCWTANGKRAFT00000002", SecondKey, 50)],
+            keys?.ToList() ?? [new ScalewayKeySeed("tangkraft-dev", AccessKey, Key), new ScalewayKeySeed("tangkraft-ci", "SCWTANGKRAFT00000002", SecondKey)],
             Project,
             behaviour ?? new ScalewayBehaviour());
         var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 13, 12, 0, 0, TimeSpan.Zero));

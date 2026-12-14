@@ -13,8 +13,9 @@ internal sealed class ScalewayKey
     public string Name { get; set; } = "";
     public string AccessKey { get; set; } = "";
     public string SecretKey { get; set; } = "";
-    public long? TokenBudget { get; set; }
     public long TokensUsed { get; set; }
+    /// <summary>Tokens used per model, what a user budget counts.</summary>
+    public Dictionary<string, long> UsedByModel { get; set; } = new(StringComparer.Ordinal);
     public bool Revoked { get; set; }
     public int Requests { get; set; }
 }
@@ -41,7 +42,7 @@ public sealed record ScalewayRequest(
     IReadOnlyDictionary<string, string> Headers);
 
 /// <summary>
-/// The emulator's account: one Project, its IAM API keys and their budgets, the Project's rate windows, injected
+/// The emulator's account: one Project, its IAM API keys, its user budgets per model, the Project's rate windows, injected
 /// faults and every request it received. Usage per key persists to <c>{SCALEWAY_DATA_DIR}/state.json</c> when a data
 /// directory is given.
 /// </summary>
@@ -107,31 +108,38 @@ internal sealed class ScalewayState
 
     // ---- the emulator's control plane ----
 
-    public void SetAccount(bool? locked, int? requestsPerMinute, int? tokensPerMinute)
+    public void SetAccount(bool? locked, int? requestsPerMinute, int? tokensPerMinute,
+        IReadOnlyDictionary<string, long?>? userBudgets = null, IReadOnlyDictionary<string, string?>? reroutes = null)
     {
         lock (_gate)
         {
+            var budgets = new Dictionary<string, long>(Behaviour.UserBudgets ?? new Dictionary<string, long>(), StringComparer.Ordinal);
+            foreach (var (model, tokens) in userBudgets ?? new Dictionary<string, long?>())
+                if (tokens is { } t) budgets[model] = t; else budgets.Remove(model);
+            var routes = new Dictionary<string, string>(Behaviour.Reroutes ?? new Dictionary<string, string>(), StringComparer.Ordinal);
+            foreach (var (model, to) in reroutes ?? new Dictionary<string, string?>())
+                if (to is { Length: > 0 } t) routes[model] = t; else routes.Remove(model);
             Behaviour = Behaviour with
             {
                 Locked = locked ?? Behaviour.Locked,
                 RequestsPerMinute = requestsPerMinute ?? Behaviour.RequestsPerMinute,
                 TokensPerMinute = tokensPerMinute ?? Behaviour.TokensPerMinute,
+                UserBudgets = budgets,
+                Reroutes = routes,
             };
             if (requestsPerMinute is not null) _requestWindow.Clear();
             if (tokensPerMinute is not null) _tokenWindow.Clear();
         }
     }
 
-    public bool SetKey(string name, long? budget, bool clearBudget, bool? revoked, bool resetUsage)
+    public bool SetKey(string name, bool? revoked, bool resetUsage)
     {
         lock (_gate)
         {
             var key = _keys.FirstOrDefault(k => k.Name == name);
             if (key is null) return false;
-            if (clearBudget) key.TokenBudget = null;
-            else if (budget is not null) key.TokenBudget = budget;
             if (revoked is { } r) key.Revoked = r;
-            if (resetUsage) key.TokensUsed = 0;
+            if (resetUsage) { key.TokensUsed = 0; key.UsedByModel.Clear(); }
             Save();
             return true;
         }
@@ -183,13 +191,26 @@ internal sealed class ScalewayState
         }
     }
 
-    public bool BudgetSpent(ScalewayKey key) { lock (_gate) return key.TokenBudget is { } b && key.TokensUsed >= b; }
+    /// <summary>The model's user budget is 0, or this key has used it (one value for every key, each counting its own).</summary>
+    public bool BudgetSpent(ScalewayKey key, string model)
+    {
+        lock (_gate)
+            return Behaviour.UserBudgets is { } budgets && budgets.TryGetValue(model, out var b)
+                && (b == 0 || key.UsedByModel.GetValueOrDefault(model) >= b);
+    }
 
-    public void Use(ScalewayKey key, long tokens)
+    /// <summary>The model that answers for <paramref name="model"/>: itself, or the one it is rerouted to.</summary>
+    public string AnsweredBy(string model)
+    {
+        lock (_gate) return Behaviour.Reroutes is { } r && r.TryGetValue(model, out var to) ? to : model;
+    }
+
+    public void Use(ScalewayKey key, string model, long tokens)
     {
         lock (_gate)
         {
             key.TokensUsed += tokens;
+            key.UsedByModel[model] = key.UsedByModel.GetValueOrDefault(model) + tokens;
             _tokenWindow.Enqueue((_time.GetUtcNow(), tokens));
             Save();
         }
@@ -221,13 +242,12 @@ internal sealed class ScalewayState
         if (existing is null) _keys.Add(existing = new ScalewayKey { Name = seed.Name });
         existing.AccessKey = seed.AccessKey;
         existing.SecretKey = seed.SecretKey;
-        existing.TokenBudget = seed.TokenBudget;
         // A seeded key exists when the emulator starts, whatever a test did to it in an earlier run.
         existing.Revoked = false;
     }
 
     private sealed record Persisted(List<PersistedKey> Keys);
-    private sealed record PersistedKey(string Name, long TokensUsed, int Requests);
+    private sealed record PersistedKey(string Name, long TokensUsed, int Requests, Dictionary<string, long>? UsedByModel = null);
 
     private void Load()
     {
@@ -236,7 +256,8 @@ internal sealed class ScalewayState
         try { stored = JsonSerializer.Deserialize<Persisted>(File.ReadAllText(_file), FileJson); }
         catch (JsonException) { return; }
         foreach (var k in stored?.Keys ?? [])
-            _keys.Add(new ScalewayKey { Name = k.Name, TokensUsed = k.TokensUsed, Requests = k.Requests });
+            _keys.Add(new ScalewayKey { Name = k.Name, TokensUsed = k.TokensUsed, Requests = k.Requests,
+                UsedByModel = new(k.UsedByModel ?? [], StringComparer.Ordinal) });
     }
 
     private void Save()
@@ -245,7 +266,7 @@ internal sealed class ScalewayState
         lock (_gate)
         {
             // Keys loaded from an earlier run but no longer seeded have no secret: they are not kept.
-            var persisted = new Persisted(_keys.Where(k => k.SecretKey.Length > 0).Select(k => new PersistedKey(k.Name, k.TokensUsed, k.Requests)).ToList());
+            var persisted = new Persisted(_keys.Where(k => k.SecretKey.Length > 0).Select(k => new PersistedKey(k.Name, k.TokensUsed, k.Requests, new(k.UsedByModel))).ToList());
             var temp = _file + ".tmp";
             File.WriteAllText(temp, JsonSerializer.Serialize(persisted, FileJson));
             File.Move(temp, _file, overwrite: true);
