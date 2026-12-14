@@ -13,8 +13,8 @@ public sealed class StateSecretsTests
     private const string Upstream = "hz-upstream-chosen-key-0123456789";
     private const string Pooled = "hz-pool-member-key-9876543210";
 
-    private static PlatformStore Store(string dir, string? key = null) =>
-        new(new EmulatorConfig { DataDir = dir, StateKey = key }, NullLogger<PlatformStore>.Instance);
+    private static PlatformStore Store(string dir, string? key = null, bool seal = true) =>
+        new(new EmulatorConfig { DataDir = dir, StateKey = key, SealState = seal }, NullLogger<PlatformStore>.Instance);
 
     private static void Fill(PlatformStore store)
     {
@@ -52,6 +52,26 @@ public sealed class StateSecretsTests
         Assert.Contains("\"keyId\": \"42\"", raw);   // only the secret members are sealed
 
         Assert.Equal((Upstream, Pooled), Read(Store(dir, key)));
+    }
+
+    [Fact]
+    public void Seal_off_writes_a_sealed_state_back_in_plain_for_a_rollback()
+    {
+        // 0.5.1 reads a sealed value as the credential itself: AIP_STATE_SEAL=off is the way back to it.
+        var dir = NewDataDir();
+        Fill(Store(dir, "an operator's state key"));
+        Assert.DoesNotContain(Upstream, Raw(dir));
+        var plain = Store(dir, "an operator's state key", seal: false);
+        Assert.Equal((Upstream, Pooled), Read(plain));
+        var raw = Raw(dir);
+        Assert.Contains(Upstream, raw);
+        Assert.Contains(Pooled, raw);
+        Assert.DoesNotContain("enc:v1:", raw);
+        lock (plain.Gate) plain.Save();
+        Assert.DoesNotContain("enc:v1:", Raw(dir));
+        // And sealed again on the next ordinary start.
+        Assert.Equal((Upstream, Pooled), Read(Store(dir)));
+        Assert.DoesNotContain(Upstream, Raw(dir));
     }
 
     [Fact]

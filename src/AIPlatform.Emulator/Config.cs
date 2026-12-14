@@ -48,6 +48,11 @@ public sealed class EmulatorConfig
     [JsonIgnore]
     public string? StateKey { get; set; }
 
+    /// <summary>False with <c>AIP_STATE_SEAL=off</c>: the secrets are written in plain, for a rollback to a release
+    /// that does not open sealed values (<see cref="StateSecrets"/>).</summary>
+    [JsonIgnore]
+    public bool SealState { get; set; } = true;
+
     /// <summary>
     /// Brokered sign-in against an external identity provider (spec §7.2, contracts C§3.5b). When set,
     /// people authenticate at that provider, the platform runs the device flow for it, and L2 accepts
@@ -125,6 +130,7 @@ public sealed class EmulatorConfig
         DataDir = configuration["AIP_DATA_DIR"] is { Length: > 0 } envDir && string.IsNullOrWhiteSpace(DataDir) ? envDir : DataDir;
         if (string.IsNullOrWhiteSpace(DataDir)) DataDir = Path.Combine(AppContext.BaseDirectory, ".local", "ai-platform");
         StateKey = configuration[StateSecrets.KeyVariable] is { Length: > 0 } stateKey ? stateKey : null;
+        SealState = !string.Equals(configuration[StateSecrets.SealVariable], "off", StringComparison.OrdinalIgnoreCase);
 
         foreach (var upstream in Upstreams) upstream.Normalise(configuration);
         if (SignIn is not null) SignIn.Normalise(PublicUrl!);

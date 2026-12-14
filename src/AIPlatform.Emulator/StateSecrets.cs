@@ -21,10 +21,17 @@ namespace AIPlatform.Emulator;
 /// known key opens stops the platform (<see cref="StateKeyException"/>): it is never dropped, and the state file is
 /// left as it is.
 /// </para>
+/// <para>
+/// Releases up to 0.5.1 read a sealed value as the credential itself, so a state sealed here is not safe to roll back
+/// to them. <c>AIP_STATE_SEAL=off</c> is the way back: the platform still opens sealed values, writes them in plain
+/// at start, and keeps them plain; start it once like that, stop it, then roll back.
+/// </para>
 /// </summary>
 public sealed class StateSecrets
 {
     public const string KeyVariable = "AIP_STATE_KEY";
+    /// <summary><c>off</c>: write the secrets in plain (and unseal a sealed state at start), for a rollback.</summary>
+    public const string SealVariable = "AIP_STATE_SEAL";
     private const string Prefix = "enc:v1:";
 
     /// <summary>PBKDF2-HMAC-SHA256 iterations for <c>AIP_STATE_KEY</c> (OWASP 2023's figure); run once at start.</summary>
@@ -34,8 +41,11 @@ public sealed class StateSecrets
     private readonly (string Kid, byte[] Key) _current;
     private readonly Dictionary<string, byte[]> _known = new(StringComparer.Ordinal);
 
-    public StateSecrets(string? configuredKey, byte[] upstreamSecret)
+    private readonly bool _seal;
+
+    public StateSecrets(string? configuredKey, byte[] upstreamSecret, bool seal = true)
     {
+        _seal = seal;
         var fallback = HKDF.DeriveKey(HashAlgorithmName.SHA256, upstreamSecret, 32, info: Encoding.UTF8.GetBytes("ai-platform state secrets v1"));
         _known[Kid(fallback)] = fallback;
         if (configuredKey is { Length: > 0 })
@@ -59,6 +69,7 @@ public sealed class StateSecrets
 
     public string Seal(string plain)
     {
+        if (!_seal) return plain;
         var nonce = RandomNumberGenerator.GetBytes(12);
         var data = Encoding.UTF8.GetBytes(plain);
         var sealedBytes = new byte[12 + data.Length + 16];
@@ -72,7 +83,7 @@ public sealed class StateSecrets
     {
         if (!stored.StartsWith(Prefix, StringComparison.Ordinal))
         {
-            if (stored.Length > 0) NeedsRewrite = true;   // a value from before the state was sealed
+            if (stored.Length > 0 && _seal) NeedsRewrite = true;   // a value from before the state was sealed
             return stored;
         }
         var rest = stored[Prefix.Length..];
@@ -96,7 +107,7 @@ public sealed class StateSecrets
         {
             throw new StateKeyException($"A sealed value in state.json does not open under key id {kid}: the file was changed or the key is wrong. The file is left as it is.");
         }
-        if (kid != _current.Kid) NeedsRewrite = true;
+        if (kid != _current.Kid || !_seal) NeedsRewrite = true;
         return Encoding.UTF8.GetString(plain);
     }
 

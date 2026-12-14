@@ -340,6 +340,17 @@ the surface's own error shape and always with the protocol code (on `/anthropic`
 
 A key whose `readyAt` is still ahead is `503 credential_not_ready` with `Retry-After`.
 
+## Upstream credentials in the state file: `WithStateKey`
+
+The values an upstream chose itself (a Hetzner or Vercel per-registration key, an OpenAI service-account key) are
+kept sealed in `state.json` (AES-256-GCM, `enc:v1:…`), under `WithStateKey(secret parameter)` when given (stretched
+with PBKDF2; still pass a generated random secret) and otherwise under a key derived from the data directory. A state
+written in plain by an earlier release is sealed at the first start.
+
+**Rolling back to 0.5.1 or earlier:** those releases read a sealed value as the key itself and would send
+`enc:v1:…` upstream. Start the current release once with `AIP_STATE_SEAL=off` (it opens the sealed values and writes
+them back in plain), stop it, and then roll back.
+
 ## What `WithAIPlatform` does
 
 It adds a child resource `{app}-ai` (`AIRegistration`) and makes the app wait for it. The

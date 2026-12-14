@@ -373,7 +373,7 @@ public sealed class PlatformStore
         _dir = config.DataDir!;
         Directory.CreateDirectory(_dir);
         UpstreamSecret = LoadOrCreateSecret();
-        Secrets = new StateSecrets(config.StateKey, UpstreamSecret);
+        Secrets = new StateSecrets(config.StateKey, UpstreamSecret, config.SealState);
         FileJson = Secrets.Options(BaseFileJson);
         _doc = LoadState();
         LoadUsage();
@@ -381,7 +381,9 @@ public sealed class PlatformStore
         if (Secrets.NeedsRewrite)
         {
             lock (_gate) Save();
-            _log.LogInformation("state.json: upstream credentials re-sealed under the current key");
+            _log.LogInformation(config.SealState
+                ? "state.json: upstream credentials re-sealed under the current key"
+                : "state.json: upstream credentials written in plain ({Variable}=off)", StateSecrets.SealVariable);
         }
     }
 
