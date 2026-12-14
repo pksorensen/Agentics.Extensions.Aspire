@@ -20,6 +20,7 @@
     <ProjectReference Include="../Aspire.Hosting.Anthropic/Aspire.Hosting.Anthropic.csproj" />
     <!-- WithOpenAIOrganization(openai, ...) takes an AddOpenAIOrganization(...) resource, real or RunAsEmulator. -->
     <ProjectReference Include="../Aspire.Hosting.OpenAIOrganization/Aspire.Hosting.OpenAIOrganization.csproj" />
+    <!-- WithVercelAIGateway(vercel, ...) takes an AddVercelAIGateway(...) resource, real or RunAsEmulator. -->
     <ProjectReference Include="../Aspire.Hosting.VercelAIGateway/Aspire.Hosting.VercelAIGateway.csproj" />
   </ItemGroup>
   <ItemGroup>

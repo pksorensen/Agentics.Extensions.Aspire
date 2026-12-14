@@ -23,6 +23,18 @@
         {
           "type": "generic",
           "path": "/samples/ai-platform/hetzner/apphost.csproj"
+        },
+        {
+          "type": "generic",
+          "path": "/samples/ai-platform/anthropic/apphost.csproj"
+        },
+        {
+          "type": "generic",
+          "path": "/samples/ai-platform/openai/apphost.csproj"
+        },
+        {
+          "type": "generic",
+          "path": "/samples/ai-platform/vercel/apphost.csproj"
         }
       ]
     }

@@ -28,7 +28,7 @@ Ports: the platform on 7774, the dashboard on 7775, OTLP on 7776, the resource s
 Run on 2026-12-13 in `pool` mode with `aspire start` (Aspire 17 CLI): the platform minted two labelled tokens at
 the emulator and left the seeded one unused; the .NET smoke client passed 10 of 10; the conformance probe with
 `--models chat-eu --admin-user anders.berg@tangkraft.test` gave **MUST 26 pass, 0 fail, 6 n-a; SHOULD 5 pass, 0 fail**, the same as against Hetzner (the
-n-a rows need `--inspect` or a second stage). Without `--admin-user` the suspension row (D9.8-4) is n-a too: 25/0/7.
+n-a rows need `--inspect` or a second stage). Without `--admin-user` the suspension row (D9.8-4) is n-a too: 25/0/7. Re-run on 2026-12-14 on the branch with all four upstreams: the same 26/0/6, SHOULD 5/0.
 
 ## The key toggle
 
