@@ -184,20 +184,115 @@ public sealed class ThinPlatformTests : IAsyncLifetime
         Assert.True(store.Doc.Credentials.Single(x => x.Id == id).Native!["gw"].Removed);
     }
 
+    private const string Stage = "/api/v1/projects/thin/apps/app/stages/dev";
+
+    /// <summary>A project, an app and a dev registration with <see cref="AllRoles"/> (or <paramref name="roles"/>), no key yet.</summary>
+    private static async Task<string> RegisterOnlyAsync(HttpClient c, object? roles = null)
+    {
+        var token = await TokenAsync(c, Mikkel);
+        Assert.Equal(HttpStatusCode.Created, (await SendAsync(c, HttpMethod.Post, "/api/v1/projects", token, new { id = "thin", displayName = "thin", tier = "experiment" })).Status);
+        await SendAsync(c, HttpMethod.Put, "/api/v1/projects/thin/apps/app", token, new { displayName = "app" });
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(c, HttpMethod.Put, Stage, token, roles ?? AllRoles)).Status);
+        return token;
+    }
+
+    private static async Task<JsonArray> ListedAsync(HttpClient c, string token) =>
+        (JsonArray)(await SendAsync(c, HttpMethod.Get, Stage + "/credentials", token)).Body!["credentials"]!;
+
     [Theory]
     [InlineData("http")]      // the gateway is away
     [InlineData("null")]      // an adapter that trips over an admin answer it did not expect
     [InlineData("format")]
-    public async Task A_failing_provider_never_fails_the_platform(string failure)
+    public async Task A_key_whose_upstream_credential_cannot_be_made_is_not_minted_502_never_a_500(string failure)
     {
+        var (factory, c) = Platform(Seed(native: RecordingNative));
+        var token = await RegisterOnlyAsync(c);
         _recorder.Fail = failure;
-        var (_, c) = Platform(Seed(native: RecordingNative));
-        // RegisterAllAsync asserts 201 on the mint: the key is shown once (spec §8.8.1), so it must not become a 500.
-        var (token, key, id) = await RegisterAllAsync(c);
-        Assert.StartsWith("aip_", key);
+
+        // spec §8.8.1 [D9.8-16]: the grant resolves to the gateway, which cannot make the key: 502, no key shown.
+        var refused = await SendAsync(c, HttpMethod.Post, Stage + "/credentials", token, new { label = "x" });
+        Assert.Equal((HttpStatusCode.BadGateway, "upstream_unavailable"), (refused.Status, (string?)refused.Body!["code"]));
+        Assert.Null(refused.Body["key"]);
+        Assert.DoesNotContain("the gateway is away", refused.Body.ToJsonString());
+        Assert.Empty(await ListedAsync(c, token));
+        lock (factory.Services.GetRequiredService<PlatformStore>().Gate)
+            Assert.All(factory.Services.GetRequiredService<PlatformStore>().Doc.Credentials, x => Assert.NotNull(x.RevokedAt));
+
+        // Suspend and revoke are the platform's own: a failing provider never fails them.
+        _recorder.Fail = null;
+        var minted = await SendAsync(c, HttpMethod.Post, Stage + "/credentials", token, new { label = "y" });
+        Assert.Equal(HttpStatusCode.Created, minted.Status);
+        _recorder.Fail = failure;
         var admin = await TokenAsync(c, Anders, "ai.develop ai.admin");
-        Assert.Equal(HttpStatusCode.OK, (await SendAsync(c, HttpMethod.Post, "/api/v1/projects/thin/apps/app/stages/dev/suspend", admin, new { reason = "test" })).Status);
-        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(c, HttpMethod.Delete, $"/api/v1/projects/thin/apps/app/stages/dev/credentials/{id}", token)).Status);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(c, HttpMethod.Post, Stage + "/suspend", admin, new { reason = "test" })).Status);
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(c, HttpMethod.Delete, $"{Stage}/credentials/{minted.Body!["id"]!.GetValue<string>()}", token)).Status);
+    }
+
+    [Fact]
+    public async Task An_upstream_the_grant_does_not_resolve_to_never_fails_a_mint()
+    {
+        var (_, c) = Platform(Seed(native: RecordingNative));
+        var token = await RegisterOnlyAsync(c, new { roles = new object[] { new { name = "chat-a" } }, dataBoundary = new[] { "EU" } });
+        _recorder.Fail = "http";
+        var minted = await SendAsync(c, HttpMethod.Post, Stage + "/credentials", token, new { label = "x" });
+        Assert.Equal(HttpStatusCode.Created, minted.Status);
+        Assert.Equal(HttpStatusCode.OK, (await ChatAsync(c, minted.Body!["key"]!.GetValue<string>(), "chat-a")).Status);
+    }
+
+    [Fact]
+    public async Task An_upstream_out_of_credentials_is_503_upstream_capacity_exhausted_with_retry_after_and_the_key_never_works()
+    {
+        var (_, c) = Platform(Seed(native: RecordingNative));
+        var token = await RegisterOnlyAsync(c);
+        _recorder.Fail = "capacity";
+        var refused = await SendAsync(c, HttpMethod.Post, Stage + "/credentials", token, new { label = "x" });
+        Assert.Equal((HttpStatusCode.ServiceUnavailable, "upstream_capacity_exhausted"), (refused.Status, (string?)refused.Body!["code"]));
+        Assert.True(refused.Response.Headers.RetryAfter?.Delta > TimeSpan.Zero);
+        Assert.Null(refused.Body["key"]);
+        Assert.Empty(await ListedAsync(c, token));
+
+        // Not counted against the caller: with room again the mint succeeds and the key works.
+        _recorder.Fail = null;
+        var minted = await SendAsync(c, HttpMethod.Post, Stage + "/credentials", token, new { label = "y" });
+        Assert.Equal(HttpStatusCode.Created, minted.Status);
+        Assert.Equal(HttpStatusCode.OK, (await ChatAsync(c, minted.Body!["key"]!.GetValue<string>(), "gw-chat")).Status);
+    }
+
+    [Theory]
+    [InlineData("perRegistration", "Registration thin/app/dev")]
+    [InlineData("perDeveloper", "You already hold")]
+    public async Task Live_keys_are_capped_per_registration_and_per_developer_with_429_too_many_credentials(string cap, string says)
+    {
+        var limits = $$"""{ "perRegistration": {{(cap == "perRegistration" ? 2 : 0)}}, "perDeveloper": {{(cap == "perDeveloper" ? 2 : 0)}} }""";
+        var (_, c) = Platform(Seed(native: RecordingNative).Replace("\"tierDefaults\"", $"\"credentialLimits\": {limits}, \"tierDefaults\""));
+        var token = await RegisterOnlyAsync(c);
+        var first = await SendAsync(c, HttpMethod.Post, Stage + "/credentials", token, new { label = "1" });
+        Assert.Equal(HttpStatusCode.Created, first.Status);
+        Assert.Equal(HttpStatusCode.Created, (await SendAsync(c, HttpMethod.Post, Stage + "/credentials", token, new { label = "2" })).Status);
+        var over = await SendAsync(c, HttpMethod.Post, Stage + "/credentials", token, new { label = "3" });
+        Assert.Equal(((HttpStatusCode)429, "too_many_credentials"), (over.Status, (string?)over.Body!["code"]));
+        Assert.Contains(says, (string?)over.Body["detail"]);
+        Assert.Null(over.Body["key"]);
+        Assert.Equal(2, (await ListedAsync(c, token)).Count);
+
+        // A revoked key frees its place.
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(c, HttpMethod.Delete, $"{Stage}/credentials/{first.Body!["id"]!.GetValue<string>()}", token)).Status);
+        Assert.Equal(HttpStatusCode.Created, (await SendAsync(c, HttpMethod.Post, Stage + "/credentials", token, new { label = "4" })).Status);
+    }
+
+    [Fact]
+    public async Task The_default_caps_apply_only_where_an_upstream_keeps_a_key_per_credential()
+    {
+        var (_, plain) = Platform(Seed());
+        var token = await RegisterOnlyAsync(plain);
+        for (var i = 0; i < CredentialLimitsConfig.DefaultPerDeveloper + 1; i++)
+            Assert.Equal(HttpStatusCode.Created, (await SendAsync(plain, HttpMethod.Post, Stage + "/credentials", token, new { label = $"k{i}" })).Status);
+
+        var (_, keyed) = Platform(Seed(native: RecordingNative));
+        token = await RegisterOnlyAsync(keyed);
+        for (var i = 0; i < CredentialLimitsConfig.DefaultPerDeveloper; i++)
+            Assert.Equal(HttpStatusCode.Created, (await SendAsync(keyed, HttpMethod.Post, Stage + "/credentials", token, new { label = $"k{i}" })).Status);
+        Assert.Equal((HttpStatusCode)429, (await SendAsync(keyed, HttpMethod.Post, Stage + "/credentials", token, new { label = "over" })).Status);
     }
 
     [Fact]
@@ -600,6 +695,7 @@ public sealed class ThinPlatformTests : IAsyncLifetime
                 case "http": throw new HttpRequestException("the gateway is away");
                 case "null": throw new NullReferenceException();
                 case "format": throw new FormatException("not a number");
+                case "capacity": throw new NativeKeyUnavailableException("The model service holds as many keys as it may.", capacityExhausted: true);
             }
             Calls.Enqueue((verb, argument));
             return Task.CompletedTask;

@@ -1144,7 +1144,7 @@ public sealed partial class OpenAIProvider : INativeKeyProvider, INativeKeyAdmin
         catch (Exception e) when (e is System.Text.Json.JsonException or NotSupportedException or InvalidOperationException) { }
         if (what.StartsWith("create", StringComparison.Ordinal) && response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests
             && code is not null && (code.Contains("limit", StringComparison.OrdinalIgnoreCase) || code.Contains("quota", StringComparison.OrdinalIgnoreCase)))
-            throw new NativeKeyUnavailableException("The model service would not issue another key for the platform right now. Ask the platform operator.");
+            throw new NativeKeyUnavailableException("The model service would not issue another key for the platform right now. Ask the platform operator.", capacityExhausted: true);
         throw new HttpRequestException($"OpenAI admin API: could not {what}: {(int)response.StatusCode}{(code is null ? "" : " " + code)}.", null, response.StatusCode);
     }
 

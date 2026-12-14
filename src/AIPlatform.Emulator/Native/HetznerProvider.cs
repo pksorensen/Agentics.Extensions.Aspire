@@ -785,7 +785,8 @@ public sealed class HetznerProvider : INativeKeyProvider, INativeKeyAdmin
         using var response = await SendAsync(upstream, HttpMethod.Post, "/inference_tokens", body, ct);
         if (response.StatusCode == HttpStatusCode.Forbidden && await CodeAsync(response, ct) == "resource_limit_exceeded")
             throw new NativeKeyUnavailableException(
-                "The model service account holds as many keys as it may, so no key could be issued for this registration. Ask the platform operator.");
+                "The model service account holds as many keys as it may, so no key could be issued for this registration. Ask the platform operator.",
+                capacityExhausted: true);
         if (!response.IsSuccessStatusCode) await ThrowAsync(response, "create an inference token", ct);
         var answer = await ReadAsync(response, ct);
         var key = (string?)answer["key"];

@@ -192,6 +192,16 @@ public sealed class PlatformFixture : IAsyncLifetime
     public static async Task<(JsonObject Grant, string Key, string CredentialId)> RegisterAsync(HttpClient client, string token,
         string project, string app, object? request = null, string tier = "experiment")
     {
+        var grant = await RegisterWithoutKeyAsync(client, token, project, app, request, tier);
+        var mint = await MintAsync(client, token, project, app);
+        Assert.Equal(HttpStatusCode.Created, mint.Status);
+        return (grant, mint.Body!["key"]!.GetValue<string>(), mint.Body!["id"]!.GetValue<string>());
+    }
+
+    /// <summary>Creates a project with an app and a dev registration; no key.</summary>
+    public static async Task<JsonObject> RegisterWithoutKeyAsync(HttpClient client, string token,
+        string project, string app, object? request = null, string tier = "experiment")
+    {
         var created = await SendAsync(client, HttpMethod.Post, "/api/v1/projects", token, new { id = project, displayName = project, tier });
         Assert.True(created.Status is HttpStatusCode.Created or HttpStatusCode.Conflict, $"create project: {created.Status} {created.Body}");
         var put = await SendAsync(client, HttpMethod.Put, $"/api/v1/projects/{project}/apps/{app}", token, new { displayName = app });
@@ -199,10 +209,12 @@ public sealed class PlatformFixture : IAsyncLifetime
         var grant = await SendAsync(client, HttpMethod.Put, $"/api/v1/projects/{project}/apps/{app}/stages/dev", token,
             request ?? new { roles = new object[] { new { name = "chat" }, new { name = "code", protocols = new[] { "openai.responses" } } }, dataBoundary = new[] { "EU" } });
         Assert.Equal(HttpStatusCode.OK, grant.Status);
-        var mint = await SendAsync(client, HttpMethod.Post, $"/api/v1/projects/{project}/apps/{app}/stages/dev/credentials", token, new { label = "test" });
-        Assert.Equal(HttpStatusCode.Created, mint.Status);
-        return ((JsonObject)grant.Body!, mint.Body!["key"]!.GetValue<string>(), mint.Body!["id"]!.GetValue<string>());
+        return (JsonObject)grant.Body!;
     }
+
+    /// <summary>Mints a developer key at the dev stage; the answer as it came.</summary>
+    public static Task<(HttpStatusCode Status, JsonNode? Body, HttpResponseMessage Response)> MintAsync(HttpClient client, string token, string project, string app) =>
+        SendAsync(client, HttpMethod.Post, $"/api/v1/projects/{project}/apps/{app}/stages/dev/credentials", token, new { label = "test" });
 
     /// <summary>The model the caller may name, plus every way measured or read of steering a routing upstream to
     /// another one: a header over the body's model, a top-level fallback list, a gateway fallback list under

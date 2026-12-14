@@ -219,13 +219,16 @@ public sealed class LiteLlmProviderTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task With_caller_keys_and_the_default_prefix_the_proxy_refuses_the_value_and_the_mint_still_answers()
+    public async Task With_caller_keys_and_the_default_prefix_the_proxy_refuses_the_value_and_the_mint_fails_with_502()
     {
         var (_, c) = Platform(Seed("passthrough", "caller"));
-        var (_, key, _) = await RegisterAllAsync(c);   // asserts 201
-        Assert.StartsWith("aip_", key);
+        var token = await TokenAsync(c, Mikkel);
+        await RegisterWithoutKeyAsync(c, token, "thin", "app", AllRoles);
+        // spec §8.8.1 [D9.8-16]: the key could never work at the proxy the grant resolves to, so it is not minted.
+        var mint = await MintAsync(c, token, "thin", "app");
+        Assert.Equal((HttpStatusCode.BadGateway, "upstream_unavailable"), (mint.Status, (string?)mint.Body!["code"]));
+        Assert.Null(mint.Body["key"]);
         Assert.Empty(_stub.Keys);
-        Assert.Equal(HttpStatusCode.BadGateway, (await ChatAsync(c, key, "lite-chat")).Status);
     }
 
     // ---- the stub ----

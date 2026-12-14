@@ -398,6 +398,7 @@ internal static class ControlPlane
             if (Grants.Str(body["holder"]) is { } holder && holder != "developer")
                 return Problem.Of(context, 422, "holder_mismatch", $"A develop token at stage {s} receives a developer key, not '{holder}'.");
             var now = DateTimeOffset.UtcNow;
+            if (OverCap(context, store, $"{p}/{a}/{s}", caller.Username, now) is { } over) return over;
             key = context.RequestServices.GetRequiredService<EmulatorConfig>().KeyPrefix + Ids.Random(32);
             credential = new CredentialRecord
             {
@@ -412,8 +413,25 @@ internal static class ControlPlane
         // Register the upstream key before answering, so the very next L3 call works.
         try { await mirror.PushAsync(credential, context.RequestAborted); }
         catch (HttpRequestException) { /* the mirror loop retries */ }
+        // The Foundry emulator's mirrored key is not a reason to refuse the mint: the data plane registers it again on
+        // the upstream's first 401 and retries, so the key works on its first request either way.
         // The credential's native key at every upstream that keeps keys of its own; `key` is known only here.
-        var readyAt = await context.RequestServices.GetRequiredService<Native.NativeKeys>().MintedAsync(credential, key, context.RequestAborted);
+        var native = context.RequestServices.GetRequiredService<Native.NativeKeys>();
+        var (readyAt, failure) = await native.MintedAsync(credential, key, context.RequestAborted);
+        if (failure is not null)
+        {
+            // A key that cannot be delivered is not minted (spec §8.8.1 [D9.8-16]): revoked at once, so it never works,
+            // is never listed and counts against no cap, and whatever another upstream made for it is removed.
+            lock (store.Gate) { credential.RevokedAt = DateTimeOffset.UtcNow; store.Save(); }
+            try
+            {
+                if (await mirror.RemoveAsync(credential, context.RequestAborted))
+                    lock (store.Gate) { credential.UpstreamRemoved = true; store.Save(); }
+            }
+            catch (HttpRequestException) { /* the mirror loop retries */ }
+            await native.RevokedAsync(credential, context.RequestAborted);
+            return NativeProblem(context, failure);
+        }
         context.Response.Headers.Location = $"/api/v1/projects/{p}/apps/{a}/stages/{s}/credentials/{credential.Id}";
         var minted = new JsonObject
         {
@@ -430,6 +448,32 @@ internal static class ControlPlane
         // Whole seconds, rounded up: a client that waits until readyAt must not arrive before it.
         if (readyAt is { } ready) minted["readyAt"] = Time.Iso(ready.AddTicks(TimeSpan.TicksPerSecond - 1));
         return Json(minted, 201);
+    }
+
+    /// <summary><c>429 too_many_credentials</c> when the registration or the developer already holds the most live
+    /// keys allowed (spec §8.8.1); null otherwise. Call with the store's gate held.</summary>
+    private static IResult? OverCap(HttpContext context, PlatformStore store, string registration, string developer, DateTimeOffset now)
+    {
+        var config = context.RequestServices.GetRequiredService<EmulatorConfig>();
+        var perKey = context.RequestServices.GetRequiredService<Native.NativeKeys>().Managed.Count > 0;
+        var limits = config.CredentialLimits ?? new CredentialLimitsConfig();
+        var perRegistration = limits.PerRegistration ?? (perKey ? CredentialLimitsConfig.DefaultPerRegistration : 0);
+        var perDeveloper = limits.PerDeveloper ?? (perKey ? CredentialLimitsConfig.DefaultPerDeveloper : 0);
+        var live = store.Doc.Credentials.Where(c => c.IsLive(now)).ToList();
+        if (perRegistration > 0 && live.Count(c => c.RegistrationKey == registration) >= perRegistration)
+            return Problem.Of(context, 429, "too_many_credentials",
+                $"Registration {registration} already holds {perRegistration} live keys, the most this platform allows. Revoke one first.");
+        if (perDeveloper > 0 && live.Count(c => string.Equals(c.Developer, developer, StringComparison.OrdinalIgnoreCase)) >= perDeveloper)
+            return Problem.Of(context, 429, "too_many_credentials",
+                $"You already hold {perDeveloper} live developer keys, the most this platform allows. Revoke one first.");
+        return null;
+    }
+
+    /// <summary>A mint or a resume that failed at an upstream (spec §8.8.1, §8.10), with <c>Retry-After</c> when known.</summary>
+    private static IResult NativeProblem(HttpContext context, Native.NativeFailure failure)
+    {
+        if (failure.RetryAfterSeconds is { } wait) context.Response.Headers.RetryAfter = wait.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return Problem.Of(context, failure.Status, failure.Code, failure.Message);
     }
 
     private static IResult ListCredentials(HttpContext context, string p, string a, string s)

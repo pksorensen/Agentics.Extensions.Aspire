@@ -672,20 +672,24 @@ public sealed class OpenAIProviderTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task The_admin_api_is_down_at_mint_and_the_key_arrives_with_the_next_request()
+    public async Task The_admin_api_is_down_at_mint_and_the_mint_is_502_until_it_is_back()
     {
         _oa.AdminKey = "rotated";   // every admin call is refused: 401
         var (factory, c) = Platform(Seed());
-        var (_, key, id) = await RegisterAllAsync(c);   // 201 all the same (spec §8.8.1: the key is shown once)
-        Assert.Empty(_oa.Projects);
-        // Nothing to present: the platform answers 502, never the admin key, never the unused shared key.
-        Assert.Equal(HttpStatusCode.BadGateway, (await ChatAsync(c, key, "chat")).Status);
+        var token = await TokenAsync(c, Mikkel);
+        await RegisterWithoutKeyAsync(c, token, "thin", "app", AllRoles);
+        // spec §8.8.1 [D9.8-16]: a key whose upstream credential cannot be made is not minted.
+        var refused = await MintAsync(c, token, "thin", "app");
+        Assert.Equal((HttpStatusCode.BadGateway, "upstream_unavailable"), (refused.Status, (string?)refused.Body!["code"]));
+        Assert.Null(refused.Body["key"]);
+        Assert.DoesNotContain(AdminKey, refused.Body.ToJsonString());
 
         _oa.AdminKey = AdminKey;
-        await factory.Services.GetRequiredService<NativeKeys>().SyncAsync(Ct);
-        Assert.Equal(HttpStatusCode.OK, (await ChatAsync(c, key, "chat")).Status);
+        var minted = await MintAsync(c, token, "thin", "app");
+        Assert.Equal(HttpStatusCode.Created, minted.Status);
+        Assert.Equal(HttpStatusCode.OK, (await ChatAsync(c, minted.Body!["key"]!.GetValue<string>(), "chat")).Status);
         Assert.Equal(Assert.Single(_oa.Projects.Values.Single().Keys.Values).Value, Presented);
-        Assert.NotEqual("", NativeOf(factory, id).Key);
+        Assert.NotEqual("", NativeOf(factory, minted.Body!["id"]!.GetValue<string>()).Key);
     }
 
     private static async Task<(HttpStatusCode, string?)> Code(Task<(HttpStatusCode Status, JsonNode? Body, HttpResponseMessage Response)> call)

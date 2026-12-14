@@ -30,6 +30,11 @@ public sealed class EmulatorConfig
     public List<SeedProjectConfig> SeedProjects { get; set; } = [];
     public int MirrorIntervalSeconds { get; set; } = 10;
 
+    /// <summary>The most live keys a registration and a developer may hold (spec §8.8.1, upstream credential
+    /// quotas): a mint over either is <c>429 too_many_credentials</c>. Null: the defaults of
+    /// <see cref="CredentialLimitsConfig"/>, which apply only when an upstream keeps a key per platform credential.</summary>
+    public CredentialLimitsConfig? CredentialLimits { get; set; }
+
     /// <summary>The prefix of the keys this platform mints (discovery <c>credentials.keyPrefix</c>, spec §9.2).
     /// Change it only when an upstream with <c>native.keys: caller</c> demands a prefix of its own for key values.</summary>
     public string KeyPrefix { get; set; } = "aip_";
@@ -462,6 +467,18 @@ public sealed class ClientConfig
     public List<string> RedirectUris { get; set; } = [];
 
     public bool Allows(string grant) => Grants.Contains(grant, StringComparer.Ordinal);
+}
+
+/// <summary>Caps on live platform keys (spec §8.8.1). A value of 0 turns a cap off; null takes the default, which
+/// is applied only where an upstream keeps a key per platform credential and an unbounded mint could use up the
+/// upstream account's quota for every other registration (§17). An explicit value is applied always.</summary>
+public sealed class CredentialLimitsConfig
+{
+    public const int DefaultPerRegistration = 20;
+    public const int DefaultPerDeveloper = 10;
+
+    public int? PerRegistration { get; set; }
+    public int? PerDeveloper { get; set; }
 }
 
 public sealed class TierConfig

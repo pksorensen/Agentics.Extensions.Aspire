@@ -663,25 +663,28 @@ public sealed class HetznerProviderTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task At_the_account_limit_the_mint_still_succeeds_and_the_data_plane_refuses_clearly_until_there_is_room()
+    public async Task At_the_account_limit_the_mint_is_503_upstream_capacity_exhausted_until_there_is_room()
     {
         var (_, c) = Platform(Seed("registration", PerRegistration), sharedKey: null);
         _hz.MaxTokens = _hz.Tokens.Count;   // the account is full
-        var (_, key, _) = await RegisterAllAsync(c);
-        Assert.Empty(Ours);
+        var token = await TokenAsync(c, Mikkel);
+        await RegisterWithoutKeyAsync(c, token, "hz", "app", AllRoles);
 
-        var refused = await Post(c, key, "/openai/v1/chat/completions", Chat("chat"));
-        Assert.Equal(HttpStatusCode.BadGateway, refused.Status);
-        Assert.Contains("as many keys as it may", refused.Body!["error"]!["message"]!.GetValue<string>());
-        Assert.Equal("upstream_unavailable", (string?)refused.Body["error"]!["code"]);
-        var messages = await Post(c, key, "/anthropic/v1/messages", new { model = "chat-de", max_tokens = 8, messages = new[] { new { role = "user", content = "x" } } }, anthropicStyle: true);
-        Assert.Equal(HttpStatusCode.BadGateway, messages.Status);
-        Assert.Equal("api_error", messages.Body!["error"]!["type"]!.GetValue<string>());
-        Assert.StartsWith("upstream_unavailable:", messages.Body["error"]!["message"]!.GetValue<string>());
+        // spec §8.8.1 [D9.8-16]: a key whose upstream credential cannot be made is not minted.
+        var refused = await MintAsync(c, token, "hz", "app");
+        Assert.Equal((HttpStatusCode.ServiceUnavailable, "upstream_capacity_exhausted"), (refused.Status, (string?)refused.Body!["code"]));
+        Assert.True(refused.Response.Headers.RetryAfter?.Delta > TimeSpan.Zero);
+        Assert.Contains("as many keys as it may", (string?)refused.Body["detail"]);
+        Assert.Null(refused.Body["key"]);
+        Assert.Empty(Ours);
+        var listed = await SendAsync(c, HttpMethod.Get, "/api/v1/projects/hz/apps/app/stages/dev/credentials", token);
+        Assert.Empty(listed.Body!["credentials"]!.AsArray());
 
         _hz.MaxTokens = 20;   // a support request raised the limit
-        Assert.Equal(HttpStatusCode.OK, (await Post(c, key, "/openai/v1/chat/completions", Chat("chat"))).Status);
+        var minted = await MintAsync(c, token, "hz", "app");
+        Assert.Equal(HttpStatusCode.Created, minted.Status);
         Assert.Single(Ours);
+        Assert.Equal(HttpStatusCode.OK, (await Post(c, minted.Body!["key"]!.GetValue<string>(), "/openai/v1/chat/completions", Chat("chat"))).Status);
         AssertNoKeyLeaked();
     }
 

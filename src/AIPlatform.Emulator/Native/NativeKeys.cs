@@ -203,11 +203,57 @@ public sealed class NativeKeys : BackgroundService
     /// platform holds the key value; <c>keys: caller</c> registers it natively here.</summary>
     /// <para>Returns when the key works at every upstream, when an upstream takes a moment to accept a new native
     /// key (<see cref="NativeKey.ReadyAt"/>); null when it works at once. The mint answer carries it as <c>readyAt</c>.</para>
-    public async Task<DateTimeOffset?> MintedAsync(CredentialRecord credential, string platformKey, CancellationToken ct)
+    /// <para>A key that cannot be delivered is not minted [D9.8-16]: when the native key at an upstream the
+    /// registration's grant resolves to cannot be created, the answer is a <see cref="NativeFailure"/> and the caller
+    /// revokes the credential. An upstream the grant does not resolve to never fails a mint (the loop tries again).</para>
+    public async Task<(DateTimeOffset? ReadyAt, NativeFailure? Failure)> MintedAsync(CredentialRecord credential, string platformKey, CancellationToken ct)
     {
+        var resolved = Resolved(credential.RegistrationKey);
         foreach (var upstream in _managed)
-            await Guard(upstream, "mint", () => EnsureAsync(upstream, credential, upstream.Native!.IsCaller ? platformKey : null, ct));
-        return ReadyAt([credential]);
+        {
+            Task Ensure() => EnsureAsync(upstream, credential, upstream.Native!.IsCaller ? platformKey : null, ct);
+            if (!resolved.Contains(upstream)) { await Guard(upstream, "mint", Ensure); continue; }
+            if (await Required(upstream, "mint", Ensure) is { } failure) return (null, failure);
+        }
+        return (ReadyAt([credential]), null);
+    }
+
+    /// <summary>The managed upstreams the registration's grant resolves to: the upstreams of its roles' models,
+    /// whatever the grant's status.</summary>
+    private HashSet<UpstreamConfig> Resolved(string registration)
+    {
+        lock (_store.Gate)
+        {
+            var reg = _store.Registration(registration);
+            return reg is null ? [] : reg.Roles.Values.Select(r => _config.FindModel(r.Model)).Where(m => m is not null)
+                .Select(m => _config.FindUpstream(m!.Upstream)).Where(u => u is not null && _managed.Contains(u)).Select(u => u!).ToHashSet();
+        }
+    }
+
+    /// <summary>How long a caller is asked to wait after <c>upstream_capacity_exhausted</c>.</summary>
+    internal static int CapacityRetryAfterSeconds { get; set; } = 60;
+
+    /// <summary>Runs a provider call whose failure fails the platform's answer: <c>503 upstream_capacity_exhausted</c>
+    /// when the upstream allows no further credentials, else <c>502 upstream_unavailable</c>. Null on success. The
+    /// message names neither the upstream nor anything it said beyond a provider's caller-safe reason.</summary>
+    private async Task<NativeFailure?> Required(UpstreamConfig upstream, string what, Func<Task> act)
+    {
+        try { await act(); return null; }
+        catch (NativeKeyUnavailableException e) when (e.CapacityExhausted)
+        {
+            _log.LogWarning("Native keys at {Upstream}: {What} refused, the upstream allows no further credentials: {Message}", upstream.Id, what, e.Message);
+            return new NativeFailure(503, "upstream_capacity_exhausted", e.Message, CapacityRetryAfterSeconds);
+        }
+        catch (NativeKeyUnavailableException e)
+        {
+            _log.LogWarning("Native keys at {Upstream}: {What} failed: {Message}", upstream.Id, what, e.Message);
+            return new NativeFailure(502, "upstream_unavailable", e.Message, null);
+        }
+        catch (Exception e) when (e is not OperationCanceledException || e is TaskCanceledException)
+        {
+            _log.LogWarning("Native keys at {Upstream}: {What} failed: {Message}", upstream.Id, what, e.Message);
+            return new NativeFailure(502, "upstream_unavailable", "The model service could not issue a key for this registration right now.", null);
+        }
     }
 
     /// <summary>The latest <see cref="NativeKeyState.ReadyAt"/> still ahead among these credentials' native keys.</summary>
@@ -455,8 +501,9 @@ public sealed class NativeKeys : BackgroundService
                 await Guard(upstream, what, () => act(upstream, credential));
     }
 
-    /// <summary>A provider that fails never fails the platform's own answer: the platform refuses a revoked or
-    /// suspended credential itself, and the loop tries the upstream again.</summary>
+    /// <summary>A provider that fails does not fail the platform's own answer: the platform refuses a revoked or
+    /// suspended credential itself, and the loop tries the upstream again. The exception is a mint or a resume at an
+    /// upstream the grant resolves to (<see cref="Required"/>).</summary>
     private async Task Guard(UpstreamConfig upstream, string what, Func<Task> act)
     {
         try { await act(); }
@@ -468,3 +515,7 @@ public sealed class NativeKeys : BackgroundService
         }
     }
 }
+
+/// <summary>Why a mint or a resume failed at an upstream (spec §8.8.1 [D9.8-16], §8.10): the status and L2 code to
+/// answer with, a message for the caller (no upstream id, no secret), and <c>Retry-After</c> when there is one.</summary>
+public sealed record NativeFailure(int Status, string Code, string Message, int? RetryAfterSeconds);

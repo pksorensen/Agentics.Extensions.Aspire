@@ -6,8 +6,9 @@ namespace AIPlatform.Emulator.Native;
 /// The seam between the platform's credentials and an upstream's own ("native") keys. One implementation per
 /// kind of upstream that can hold a key per platform credential: a routing gateway, a provider's admin API, an
 /// API-management layer. The platform stays the source of truth (spec §8.7–§8.10): it calls the provider after
-/// its own state changed, never before, and a failing provider never blocks a platform answer, because the
-/// platform checks credential and registration state itself on every L3 request.
+/// its own state changed, never before, and checks credential and registration state itself on every L3 request.
+/// A failing provider blocks a platform answer only where the spec says so: a mint or a resume whose upstream
+/// credential, at an upstream the grant resolves to, cannot be created (§8.8.1 [D9.8-16], §8.10).
 /// <para>
 /// To add a provider: one new file in this folder with a class that implements this interface, and one line in
 /// <see cref="NativeProviders"/>. An upstream selects it with <c>"native": { "kind": "…" }</c> in the config.
@@ -184,7 +185,13 @@ public enum UpstreamRefusalKind
 /// <summary>A provider could not make a native key and knows why: the platform then refuses on the data plane with
 /// this message (no secret, no upstream id in it) instead of presenting a key that cannot work. Thrown from
 /// <see cref="INativeKeyProvider.EnsureAsync"/>, e.g. when the upstream account holds as many keys as it may.</summary>
-public sealed class NativeKeyUnavailableException(string message) : Exception(message);
+/// <param name="capacityExhausted">The upstream allows the operator no further credentials (an account's key quota),
+/// rather than failing for another reason: a mint or a resume is then <c>503 upstream_capacity_exhausted</c> with
+/// <c>Retry-After</c>, not <c>502 upstream_unavailable</c> (spec §8.8.1, §8.10).</param>
+public sealed class NativeKeyUnavailableException(string message, bool capacityExhausted = false) : Exception(message)
+{
+    public bool CapacityExhausted { get; } = capacityExhausted;
+}
 
 /// <summary>The caller's request is one the provider will not send (e.g. an <c>anthropic-beta</c> value the operator
 /// did not allow): the platform answers 400 with this message in the surface's own shape. Thrown from

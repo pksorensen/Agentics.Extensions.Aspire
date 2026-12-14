@@ -29,6 +29,8 @@ internal static class Problem
         ["git_unavailable"] = "Git host unavailable",
         ["forbidden"] = "Forbidden",
         ["upstream_unavailable"] = "Upstream unavailable",
+        ["upstream_capacity_exhausted"] = "Upstream capacity exhausted",
+        ["too_many_credentials"] = "Too many credentials",
         ["unknown_user"] = "Unknown user",
         ["owner_cannot_be_removed"] = "Owner cannot be removed",
         ["access_required"] = "Access required",
