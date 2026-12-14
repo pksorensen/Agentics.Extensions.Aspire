@@ -355,6 +355,8 @@ internal static class DataPlane
                 dropUsageChunk = true;
             }
         }
+        var provider = native.ProviderOf(upstream);
+        provider.PrepareBody(upstream, protocol, reg.Key, body);
         var forwardBody = Encoding.UTF8.GetBytes(body.ToJsonString(Wire.Options));
         var target = upstream switch
         {
@@ -369,6 +371,7 @@ internal static class DataPlane
             var message = new HttpRequestMessage(HttpMethod.Post, target) { Content = new ByteArrayContent(forwardBody) };
             message.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
             CopyRequestHeaders(context, message, upstream, holder);
+            provider.PrepareHeaders(upstream, protocol, reg.Key, message);
             if (upstream.IsFoundry)
                 message.Headers.TryAddWithoutValidation("api-key", mirror.UpstreamKey(holder.Credential.Id));
             else
@@ -433,6 +436,7 @@ internal static class DataPlane
             foreach (var (name, values) in response.Headers.Concat(response.Content.Headers))
             {
                 if (HopByHop.Contains(name) || UpstreamOnly(name) || native.UpstreamOnly(upstream, name) || name.StartsWith(ContextPrefix, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!native.RelaysResponseHeader(upstream, name)) continue;
                 if (Native.UpstreamExchange.Leaks(native.ProviderOf(upstream), upstream, values, presentedKey)) continue;
                 context.Response.Headers[name] = values.ToArray();
             }
@@ -448,7 +452,15 @@ internal static class DataPlane
                 context.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
                 await context.Response.StartAsync(context.RequestAborted);
                 await using var upstreamStream = await response.Content.ReadAsStreamAsync(context.RequestAborted);
-                usage = await RelayEvents(upstreamStream, context, callerModel!, dropUsageChunk);
+                var mismatchLogged = false;
+                usage = await RelayEvents(upstreamStream, context, callerModel!, dropUsageChunk, json => provider.SanitizeAnswer(upstream, json),
+                    json =>
+                    {
+                        // Already streaming: the answer cannot become a 502 any more, so it is logged for the operator.
+                        if (mismatchLogged || OtherModel(provider.ServedModels(upstream, json), model.Deployment) is not { } other) return;
+                        mismatchLogged = true;
+                        log.LogWarning("Upstream {Upstream} streamed an answer from model {Served} for {Registration}, which was granted {Model}", upstream.Id, other, reg.Key, model.Id);
+                    });
             }
             else
             {
@@ -459,10 +471,30 @@ internal static class DataPlane
                     {
                         if (JsonNode.Parse(bytes) is JsonObject json)
                         {
+                            if (OtherModel(provider.ServedModels(upstream, json), model.Deployment) is { } other)
+                            {
+                                // A routing upstream served another model than the one granted (a steering field the
+                                // provider did not know to remove): the answer is not the grant's, so it is not relayed.
+                                log.LogWarning("Upstream {Upstream} answered from model {Served} for {Registration}, which was granted {Model}; refused", upstream.Id, other, reg.Key, model.Id);
+                                context.Response.Headers.Clear();
+                                await Refuse(context, protocol, 502, null, "The model service answered from a model other than the one granted.", "api_error").ExecuteAsync(context);
+                                return;
+                            }
                             usage = TokenCount.From(json["usage"] as JsonObject);
                             if (json["model"] is JsonValue) json["model"] = callerModel;
+                            provider.SanitizeAnswer(upstream, json);
                             bytes = Encoding.UTF8.GetBytes(json.ToJsonString(Wire.Options));
                         }
+                    }
+                    catch (JsonException) { /* pass through untouched */ }
+                }
+                else if (mediaType.Contains("json", StringComparison.OrdinalIgnoreCase))
+                {
+                    // A relayed error: the provider removes what names its routing (spec §9.8).
+                    try
+                    {
+                        if (JsonNode.Parse(bytes) is JsonObject json && provider.SanitizeAnswer(upstream, json))
+                            bytes = Encoding.UTF8.GetBytes(json.ToJsonString(Wire.Options));
                     }
                     catch (JsonException) { /* pass through untouched */ }
                 }
@@ -496,6 +528,7 @@ internal static class DataPlane
         {
             if (HopByHop.Contains(name) || CredentialHeaders.Contains(name) || UpstreamOnly(name) || native.UpstreamOnly(upstream, name)) continue;
             if (name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!native.ForwardsRequestHeader(upstream, name)) continue;
             if (name.StartsWith(ContextPrefix, StringComparison.OrdinalIgnoreCase))
             {
                 if (!upstream.SendsCallerContext) continue;
@@ -515,7 +548,12 @@ internal static class DataPlane
 
     /// <summary>Relays SSE one event at a time: rewrites <c>model</c> back to the caller's value
     /// (gap G-15), finds the last usage, and drops the usage-only chat chunk the caller did not ask for.</summary>
-    private static async Task<TokenCount?> RelayEvents(Stream upstream, HttpContext context, string callerModel, bool dropUsageChunk)
+    /// <summary>The first served model id that is not <paramref name="deployment"/>, or null.</summary>
+    private static string? OtherModel(IReadOnlyCollection<string> served, string deployment) =>
+        served.FirstOrDefault(s => !string.Equals(s, deployment, StringComparison.OrdinalIgnoreCase));
+
+    private static async Task<TokenCount?> RelayEvents(Stream upstream, HttpContext context, string callerModel, bool dropUsageChunk, Func<JsonObject, bool>? sanitize = null,
+        Action<JsonObject>? inspect = null)
     {
         TokenCount? usage = null;
         var ct = context.RequestAborted;
@@ -538,6 +576,7 @@ internal static class DataPlane
                     catch (JsonException) { }
                 }
                 if (json is null) { output.Append(line).Append('\n'); continue; }
+                inspect?.Invoke(json);
 
                 if (json["usage"] is JsonObject chatUsage) usage = TokenCount.Merge(usage, TokenCount.From(chatUsage));
                 if (json["message"] is JsonObject m)   // Messages: message_start carries the model and the input tokens
@@ -552,6 +591,7 @@ internal static class DataPlane
                 }
                 if (json["model"] is JsonValue) json["model"] = callerModel;
                 if (dropUsageChunk && json["choices"] is JsonArray { Count: 0 } && json["usage"] is JsonObject) { skip = true; break; }
+                sanitize?.Invoke(json);
                 output.Append("data: ").Append(json.ToJsonString(Wire.Options)).Append('\n');
             }
             lines.Clear();

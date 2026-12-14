@@ -148,6 +148,13 @@ internal static class UpstreamExchange
         }
         switch (outcome.Refusal?.Kind)
         {
+            case UpstreamRefusalKind.CostCap when outcome.Refusal.AccountWide:
+                // The upstream account's credit or an operator's budget: no registration reached a limit of its own, so
+                // not token_limit_exceeded and no {prefix}limit (spec §9.7 limits are per registration). The operator's
+                // fault to fix; Retry-After says when the platform tries again.
+                log.LogWarning("Upstream {Upstream} has no credit or budget left ({Registration}): top it up or raise the budget", upstream.Id, registration);
+                return DataPlane.Refuse(context, protocol, 503, null, "The model service is out of credit. Retry later.", "api_error", null,
+                    outcome.Refusal.RetryAfterSeconds ?? RetryAfter(outcome.Response) ?? 300);
             case UpstreamRefusalKind.CostCap:
                 // The upstream's spending cap is a monthly budget: the protocol's monthly limit (spec §9.7).
                 return DataPlane.Refuse(context, protocol, 429, "token_limit_exceeded",

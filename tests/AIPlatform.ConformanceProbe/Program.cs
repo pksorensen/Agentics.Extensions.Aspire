@@ -130,6 +130,7 @@ sealed class Probe(Options o)
     [
         "x-litellm-", "llm_provider-", "openai-organization", "openai-project", "anthropic-organization-id", "x-fakegw-",
         "apim-request-id", "x-ms-region", "x-ms-deployment-name", "azureml-model-session",
+        "x-vercel-", "x-matched-path", "x-generation-id", "x-ai-gateway-", "ai-gateway-",
     ];
 
     private void Row(string id, bool? ok, string detail)
