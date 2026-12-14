@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>Agentics.Extensions.Aspire.OpenAIOrganization</PackageId>
+    <!-- "OpenAIOrganization", never "OpenAI": Microsoft ships Aspire.Hosting.OpenAI (AddOpenAI, OpenAIResource,
+         namespace Aspire.Hosting.OpenAI), and an AppHost may reference both packages. -->
+    <AssemblyName>Agentics.Extensions.Aspire.OpenAIOrganization</AssemblyName>
+    <RootNamespace>Aspire.Hosting.OpenAIOrganization</RootNamespace>
+    <Description>Aspire hosting and emulator for an OpenAI API organisation: AddOpenAIOrganization(...) is the real API (api.openai.com, a project key and an organisation admin key) as parameters, and RunAsEmulator() runs a local stand-in under aspire start — Chat Completions, Responses, Embeddings and Models, and the organisation Admin API (projects, service accounts, keys with spend limits, model allow-lists, rate limits, usage and costs) with OpenAI's measured errors and quirks.</Description>
+    <PackageTags>$(PackageTags);openai;inference;admin-api;emulator</PackageTags>
+    <EnableAspireIntegrationAnalyzers>true</EnableAspireIntegrationAnalyzers>
+    <NoWarn>$(NoWarn);ASPIREEXPORT008</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Aspire.Hosting" Version="17.0.1" />
+    <PackageReference Include="Aspire.Hosting.Dotnet" Version="17.0.1" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="OpenAIOrganization.Emulator.Tests" />
+    <InternalsVisibleTo Include="AIPlatform.Emulator.Tests" />
+  </ItemGroup>
+</Project>
