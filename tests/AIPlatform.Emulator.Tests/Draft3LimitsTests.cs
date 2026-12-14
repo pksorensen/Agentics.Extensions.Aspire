@@ -213,13 +213,14 @@ public sealed class Draft3LimitsTests : IAsyncLifetime
         Assert.InRange(admitted, 2, parallel - 2);   // the test means something only if some are refused
 
         _gate.Closed = true;
-        var sentAt = DateTimeOffset.UtcNow;
         var calls = Enumerable.Range(0, parallel).Select(_ => Raw(c, key, body)).ToArray();
         // Every call is either held at the gate, in flight, or refused by the platform.
         var deadline = DateTime.UtcNow.AddSeconds(20);
         while (Volatile.Read(ref _gate.Arrived) + calls.Count(t => t.IsCompleted) < parallel && DateTime.UtcNow < deadline)
             await Task.Delay(20, Ct);
         Assert.Equal(admitted, Volatile.Read(ref _gate.Arrived));
+        // Every admitted request started before this moment (on a starved machine admission can be well after the sends).
+        var heldAt = DateTimeOffset.UtcNow;
         var refused = calls.Where(t => t.IsCompleted).Select(t => t.Result).ToList();
         Assert.Equal(parallel - admitted, refused.Count);
         Assert.All(refused, r =>
@@ -233,10 +234,10 @@ public sealed class Draft3LimitsTests : IAsyncLifetime
 
         // §14.2 [D14-1]: a request in flight is not in the ledger yet, so the report is complete only up to its start.
         // completeThrough is in whole seconds, so the requests are held past the next one.
-        while (DateTimeOffset.UtcNow < sentAt.AddSeconds(1.2)) await Task.Delay(50, Ct);
+        while (DateTimeOffset.UtcNow < heldAt.AddSeconds(1.2)) await Task.Delay(50, Ct);
         var during = await SendAsync(c, HttpMethod.Get, "/api/v1/usage?project=burst", token);
         var completeDuring = DateTimeOffset.Parse(during.Body!["completeThrough"]!.GetValue<string>());
-        Assert.True(completeDuring <= sentAt, $"{completeDuring:o} is after the requests in flight started at {sentAt:o}");
+        Assert.True(completeDuring <= heldAt, $"{completeDuring:o} is after the requests in flight were all admitted at {heldAt:o}");
 
         _gate.Open.TrySetResult();
         var served = await Task.WhenAll(calls);
