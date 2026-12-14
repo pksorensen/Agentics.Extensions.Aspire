@@ -39,7 +39,7 @@ public sealed class VercelGatewayTests : IAsyncLifetime
         { "id": "embed", "family": "fake-embed", "kinds": ["embedding"], "protocols": ["openai.embeddings"], "geography": ["global"], "upstream": "vercel", "deployment": "mistral/fake-embed" }
         """;
 
-    private static string Seed(string settings = "", string? models = null, string boundary = "\"global\"", string dataPlane = "full") => $$"""
+    private static string Seed(string settings = "", string? models = null, string boundary = "\"global\"", string dataPlane = "full", string native = "") => $$"""
         {
           "publicUrl": "{{PlatformUrl}}",
           "platform": { "name": "Tangkraft AI", "operator": "Tangkraft IT", "instance": "twin" },
@@ -51,7 +51,7 @@ public sealed class VercelGatewayTests : IAsyncLifetime
           "upstreams": [
             { "id": "vercel", "kind": "openai-compatible", "baseUrl": "http://ai-gateway.vercel.test/v1", "anthropicBaseUrl": "http://ai-gateway.vercel.test",
               "apiKeyVariable": "VERCEL_KEY", "dataPlane": "{{dataPlane}}",
-              "native": { "kind": "vercel", "settings": { {{settings}} } } }
+              "native": { "kind": "vercel", {{native}} "settings": { {{settings}} } } }
           ],
           "models": [ {{models ?? DefaultModels}} ],
           "mirrorIntervalSeconds": 3600
@@ -767,6 +767,27 @@ public sealed class VercelGatewayTests : IAsyncLifetime
     // =========================================================================================
     // configurations the platform refuses
     // =========================================================================================
+
+    [Theory]
+    // What the hosting writes: the shared native.poolKeyVariables array, the seam every pooled provider reads.
+    [InlineData("\"poolKeyVariables\": [\"VERCEL_KEY_2\"],", "")]
+    // Both forms naming the same variable: one pool member, not two.
+    [InlineData("\"poolKeyVariables\": [\"VERCEL_KEY_2\"],", ", \"poolKeyVariables\": \"VERCEL_KEY_2\"")]
+    public async Task A_pool_named_in_native_poolKeyVariables_is_the_same_pool(string native, string setting)
+    {
+        _gw.Add(Second);
+        var c = Platform(Seed("\"upstreamKeys\": \"pool\"" + setting, native: native), extra: new() { ["VERCEL_KEY_2"] = Second });
+        var (_, key) = await RegisterAllAsync(c);
+        for (var i = 0; i < 4; i++) Assert.Equal(HttpStatusCode.OK, (await Post(c, key, "/openai/v1/chat/completions", Chat("chat-fast"))).Status);
+        Assert.True(_gw.Keys[Shared].Requests >= 1 && _gw.Keys[Second].Requests >= 1, "both pool keys served");
+        var report = await SendAsync(c, HttpMethod.Get, "/api/v1/admin/upstreams/vercel/native-usage", await TokenAsync(c, Anders, "ai.develop ai.admin"));
+        Assert.Equal(["pool-0", "pool-1"], report.Body!["keys"]!.AsArray().Select(k => k!["key"]!.GetValue<string>()));
+        AssertNoLeak();
+    }
+
+    [Fact]
+    public void A_typed_pool_without_pool_mode_stops_the_platform_at_start() =>
+        Assert.Contains("upstreamKeys is not pool", StartFails(Seed(native: "\"poolKeyVariables\": [\"X\"],")).ToString());
 
     [Theory]
     [InlineData("\"upstreamKeys\": \"registration\"", "needs a Vercel account access token")]
