@@ -103,6 +103,7 @@ internal static partial class Usage
                     Ts = u.Ts, Project = u.Project, App = u.App, Stage = u.Stage, Developer = null, CredentialId = u.CredentialId,
                     PlatformModel = u.PlatformModel, Geography = Geo.Served(u.Geography), Requests = u.Requests,
                     InputTokens = u.InputTokens, OutputTokens = u.OutputTokens, CachedInputTokens = u.CachedInputTokens,
+                    UsageMissing = u.UsageMissing,
                 })
             .Where(u => string.IsNullOrEmpty(app) || u.App == app)
             .Where(u => string.IsNullOrEmpty(stage) || u.Stage == stage)
@@ -121,6 +122,8 @@ internal static partial class Usage
                 row["inputTokens"] = g.Sum(u => u.InputTokens);
                 row["outputTokens"] = g.Sum(u => u.OutputTokens);
                 row["cachedInputTokens"] = g.Sum(u => u.CachedInputTokens);
+                // Spec §14.2 [D14-1]: requests counted without their tokens, on every row where there are any.
+                if (g.Where(u => u.UsageMissing).Sum(u => u.Requests) is var unmetered and > 0) row["unmeteredRequests"] = unmetered;
                 return (Key: g.Key, Row: row);
             })
             .OrderBy(x => x.Key, StringComparer.Ordinal)

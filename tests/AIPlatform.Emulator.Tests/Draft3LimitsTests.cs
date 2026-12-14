@@ -171,4 +171,47 @@ public sealed class Draft3LimitsTests : IAsyncLifetime
         Assert.Equal(3, below.Body!["limits"]!["requestsPerMinute"]!.GetValue<long>());
         Assert.Empty(Codes(below.Body!));
     }
+
+    // ---- /usage completeness [D14-1] ----
+
+    [Fact]
+    public async Task A_passthrough_request_without_tokens_is_an_unmetered_request_on_its_row()
+    {
+        var c = Platform(Seed("passthrough"));
+        var (token, _, key) = await RegisterAsync(c, "pt-usage");
+        var before = DateTimeOffset.UtcNow.AddSeconds(-1);
+        Assert.Equal(HttpStatusCode.OK, (await Raw(c, key, Body(16))).Status);
+        Assert.Equal(HttpStatusCode.OK, (await Raw(c, key, Body(16))).Status);
+
+        var usage = await SendAsync(c, HttpMethod.Get, "/api/v1/usage?project=pt-usage&groupBy=app", token);
+        var row = Assert.Single(usage.Body!["rows"]!.AsArray())!;
+        Assert.Equal(2, row["requests"]!.GetValue<long>());
+        Assert.Equal(2, row["unmeteredRequests"]!.GetValue<long>());
+        Assert.Equal(0, row["inputTokens"]!.GetValue<long>());
+        // No upstream here reports usage late and nothing is in flight: complete up to the moment of the report.
+        var complete = DateTimeOffset.Parse(usage.Body!["completeThrough"]!.GetValue<string>());
+        Assert.InRange(complete, before, DateTimeOffset.UtcNow.AddSeconds(1));
+    }
+
+    [Fact]
+    public async Task Usage_an_upstream_reports_late_is_complete_through_the_last_pass_that_read_it()
+    {
+        var c = Platform(Seed("passthrough", FakeGatewayNative), out var factory);
+        var (token, _, key) = await RegisterAsync(c, "pt-late");
+        Assert.Equal(HttpStatusCode.OK, (await Raw(c, key, Body(16))).Status);
+        var answered = DateTimeOffset.UtcNow;
+
+        // Until a pass has read the gateway's usage since the request, the report does not claim the request's time.
+        var before = await SendAsync(c, HttpMethod.Get, "/api/v1/usage?project=pt-late", token);
+        if (before.Body!["completeThrough"] is { } early) Assert.True(DateTimeOffset.Parse(early.GetValue<string>()) <= answered);
+
+        while (DateTimeOffset.UtcNow < answered.AddSeconds(1.1)) await Task.Delay(50, Ct);   // whole seconds on the wire
+        await factory.Services.GetRequiredService<NativeKeys>().SyncAsync(Ct);
+        var after = await SendAsync(c, HttpMethod.Get, "/api/v1/usage?project=pt-late", token);
+        Assert.True(DateTimeOffset.Parse(after.Body!["completeThrough"]!.GetValue<string>()) >= answered.AddSeconds(-1));
+        var row = Assert.Single(after.Body!["rows"]!.AsArray())!;
+        Assert.Equal(1, row["requests"]!.GetValue<long>());
+        Assert.True(row["inputTokens"]!.GetValue<long>() > 0);
+        Assert.Null(row["unmeteredRequests"]);
+    }
 }

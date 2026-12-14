@@ -249,6 +249,7 @@ internal static partial class Usage
                     Ts = u.Ts, Project = u.Project, App = u.App, Stage = u.Stage, Developer = null, CredentialId = u.CredentialId,
                     PlatformModel = u.PlatformModel, Geography = Geo.Served(u.Geography), Requests = u.Requests,
                     InputTokens = u.InputTokens, OutputTokens = u.OutputTokens, CachedInputTokens = u.CachedInputTokens,
+                    UsageMissing = u.UsageMissing,
                 })
             .Where(u => string.IsNullOrEmpty(app) || u.App == app)
             .Where(u => string.IsNullOrEmpty(stage) || u.Stage == stage)
@@ -263,6 +264,8 @@ internal static partial class Usage
                 row["inputTokens"] = g.Sum(u => u.InputTokens);
                 row["outputTokens"] = g.Sum(u => u.OutputTokens);
                 row["cachedInputTokens"] = g.Sum(u => u.CachedInputTokens);
+                // Spec §14.2 [D14-1]: requests counted without their tokens, on every row where there are any.
+                if (g.Where(u => u.UsageMissing).Sum(u => u.Requests) is var unmetered and > 0) row["unmeteredRequests"] = unmetered;
                 return (Key: g.Key, Row: row);
             })
             .OrderBy(x => x.Key, StringComparer.Ordinal)
@@ -277,7 +280,25 @@ internal static partial class Usage
             ["rows"] = new JsonArray(rows),
             ["next"] = null,
         };
+        if (CompleteThrough(context.RequestServices, now) is { } complete) body["completeThrough"] = Time.Iso(complete);
         return Results.Content(body.ToJsonString(Wire.Options), "application/json");
+    }
+
+    /// <summary>Spec §14.2 [D14-1]: the instant before which the ledger holds every token count it will get. A request
+    /// is written to the ledger when its answer ends, dated when it started, so the oldest request still in flight
+    /// bounds it; so does the last complete pass that copied usage from upstreams that report it late (passthrough).
+    /// Null, and the member left out, while such an upstream has not been read completely once.</summary>
+    internal static DateTimeOffset? CompleteThrough(IServiceProvider services, DateTimeOffset now)
+    {
+        var complete = now;
+        if (services.GetRequiredService<LimitWindows>().OldestInFlight() is { } inFlight && inFlight < complete) complete = inFlight;
+        var native = services.GetRequiredService<Native.NativeKeys>();
+        if (native.ReportsUsageLate)
+        {
+            if (native.UsageCompleteThrough is not { } copied) return null;
+            if (copied < complete) complete = copied;
+        }
+        return complete;
     }
 
     /// <summary>The ledger plus <c>seedUsage</c> generated for the window. Seeded rows exist only here:

@@ -83,6 +83,13 @@ public sealed class NativeKeys : BackgroundService
 
     public DateTimeOffset? LastSyncUtc { get; private set; }
 
+    /// <summary>A passthrough upstream reports usage, read by the loop: its tokens reach the ledger late.</summary>
+    public bool ReportsUsageLate => _managed.Any(u => u.IsPassthrough && CapabilitiesOf(u).Usage);
+
+    /// <summary>The start of the last pass that read every such upstream's usage without a failure, or of the oldest
+    /// request then in flight if earlier (spec §14.2 [D14-1]). Null before the first such pass.</summary>
+    public DateTimeOffset? UsageCompleteThrough { get; private set; }
+
     /// <summary>Puts the upstream's key on a request, in the header the upstream's API reads: the provider's
     /// <see cref="NativeCapabilities.KeyHeader"/>, else <c>Authorization: Bearer</c> (and <c>x-api-key</c> on the
     /// Messages path, which is what Anthropic SDK-shaped services read).</summary>
@@ -447,6 +454,10 @@ public sealed class NativeKeys : BackgroundService
             foreach (var upstream in _maintained)
                 await Guard(upstream, "maintain", () => ProviderOf(upstream).MaintainAsync(upstream, ct));
             var now = DateTimeOffset.UtcNow;
+            // What this pass can vouch for (spec §14.2 [D14-1]): requests that had ended when it started. One still in
+            // flight then is reported by the upstream only after it ends, so the next pass covers it.
+            var watermark = _windows.OldestInFlight() is { } inFlight && inFlight < now ? inFlight : now;
+            var copied = true;
             List<CredentialRecord> live, dead;
             lock (_store.Gate)
             {
@@ -462,10 +473,15 @@ public sealed class NativeKeys : BackgroundService
                     // A key the upstream would not issue is asked for again, at the loop's pace.
                     if ((state is null || state is { KeyId.Length: 0, Unavailable: not null }) && !upstream.Native!.IsCaller)
                         await Guard(upstream, "reconcile", () => EnsureAsync(upstream, c, null, ct));
-                    if (upstream.IsPassthrough && CapabilitiesOf(upstream).Usage) await Guard(upstream, "usage", () => CopyUsageAsync(upstream, c, now, ct));
+                    if (upstream.IsPassthrough && CapabilitiesOf(upstream).Usage)
+                    {
+                        var read = false;
+                        copied &= await Guard(upstream, "usage", async () => read = await CopyUsageAsync(upstream, c, now, ct)) && read;
+                    }
                 }
                 foreach (var c in dead) await Guard(upstream, "expire", () => RemoveAsync(upstream, c, ct));
             }
+            if (copied) UsageCompleteThrough = watermark;
             LastSyncUtc = DateTimeOffset.UtcNow;
         }
         finally { _sync.Release(); }
@@ -473,14 +489,15 @@ public sealed class NativeKeys : BackgroundService
 
     /// <summary>Appends what the upstream metered since the last pass to the platform's ledger (spec §14.1), and
     /// to the limit windows, so the platform's own limits (§9.7) bite, late, in passthrough too.</summary>
-    private async Task CopyUsageAsync(UpstreamConfig upstream, CredentialRecord credential, DateTimeOffset now, CancellationToken ct)
+    /// <returns>False when the upstream's usage could not be read.</returns>
+    private async Task<bool> CopyUsageAsync(UpstreamConfig upstream, CredentialRecord credential, DateTimeOffset now, CancellationToken ct)
     {
         NativeKeyState? state;
         lock (_store.Gate) state = State(credential, upstream);
-        if (state is null || state.Removed) return;
+        if (state is null || state.Removed) return true;
         // Totals since the credential was minted; the difference to what was copied before is new.
         var rows = await ProviderOf(upstream).UsageAsync(Ref(upstream, credential, state), credential.CreatedAt, ct);
-        if (rows is null) return;
+        if (rows is null) return false;
         foreach (var row in rows)
         {
             long[] seen;
@@ -499,6 +516,7 @@ public sealed class NativeKeys : BackgroundService
             _store.AppendUsage(record);
             lock (_store.Gate) { state.UsageSeen![row.UpstreamModel] = total; _store.Save(); }
         }
+        return true;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -536,14 +554,15 @@ public sealed class NativeKeys : BackgroundService
     /// <summary>A provider that fails does not fail the platform's own answer: the platform refuses a revoked or
     /// suspended credential itself, and the loop tries the upstream again. The exception is a mint or a resume at an
     /// upstream the grant resolves to (<see cref="Required"/>).</summary>
-    private async Task Guard(UpstreamConfig upstream, string what, Func<Task> act)
+    private async Task<bool> Guard(UpstreamConfig upstream, string what, Func<Task> act)
     {
-        try { await act(); }
+        try { await act(); return true; }
         // Everything but the host stopping: an adapter that trips over an admin answer it did not expect must not
         // turn a mint into a 500 after the key was saved (it is shown once, spec §8.8.1). The loop tries again.
         catch (Exception e) when (e is not OperationCanceledException || e is TaskCanceledException)
         {
             _log.LogWarning("Native keys at {Upstream}: {What} failed: {Message}", upstream.Id, what, e.Message);
+            return false;
         }
     }
 }
