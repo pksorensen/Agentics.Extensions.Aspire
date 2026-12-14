@@ -228,6 +228,37 @@ public sealed class ThinPlatformTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(c, HttpMethod.Delete, $"{Stage}/credentials/{minted.Body!["id"]!.GetValue<string>()}", token)).Status);
     }
 
+    [Theory]
+    [InlineData("http", HttpStatusCode.BadGateway, "upstream_unavailable")]
+    [InlineData("capacity", HttpStatusCode.ServiceUnavailable, "upstream_capacity_exhausted")]
+    public async Task A_resume_whose_upstream_credentials_cannot_come_back_fails_and_the_registration_stays_suspended(string failure, HttpStatusCode status, string code)
+    {
+        var (factory, c) = Platform(Seed(native: RecordingNative));
+        var (_, key, _) = await RegisterAllAsync(c);
+        var admin = await TokenAsync(c, Anders, "ai.develop ai.admin");
+        _recorder.Fail = failure;
+        // Not suspended: nothing to bring back, so a provider that fails does not fail the resume.
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(c, HttpMethod.Post, Stage + "/resume", admin, new { reason = "no-op" })).Status);
+        _recorder.Fail = null;
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(c, HttpMethod.Post, Stage + "/suspend", admin, new { reason = "audit TK-4411" })).Status);
+
+        _recorder.Fail = failure;
+        var resume = await SendAsync(c, HttpMethod.Post, Stage + "/resume", admin, new { reason = "done" });
+        Assert.Equal((status, code), (resume.Status, (string?)resume.Body!["code"]));
+        if (status == HttpStatusCode.ServiceUnavailable) Assert.True(resume.Response.Headers.RetryAfter?.Delta > TimeSpan.Zero);
+        // spec §8.10: still suspended, with its reason, on L2 and L3.
+        var stage = await SendAsync(c, HttpMethod.Get, Stage, admin);
+        Assert.True(stage.Body!["suspended"]!.GetValue<bool>());
+        var store = factory.Services.GetRequiredService<PlatformStore>();
+        lock (store.Gate) Assert.Equal("audit TK-4411", store.Registration("thin", "app", "dev")!.SuspendReason);
+        var refused = await ChatAsync(c, key, "gw-chat");
+        Assert.Equal((HttpStatusCode.Forbidden, "registration_suspended"), (refused.Status, (string?)refused.Body!["error"]!["code"]));
+
+        _recorder.Fail = null;
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(c, HttpMethod.Post, Stage + "/resume", admin, new { reason = "done" })).Status);
+        Assert.Equal(HttpStatusCode.OK, (await ChatAsync(c, key, "gw-chat")).Status);
+    }
+
     [Fact]
     public async Task An_upstream_the_grant_does_not_resolve_to_never_fails_a_mint()
     {

@@ -553,6 +553,26 @@ internal static class ControlPlane
         var (config, store) = Services(context);
         var body = await ReadBody(context) ?? [];
         var logger = context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("AIPlatform.Emulator.Admin");
+        var native = context.RequestServices.GetRequiredService<Native.NativeKeys>();
+        if (verb == "resume")
+        {
+            bool suspended;
+            lock (store.Gate)
+            {
+                if (Scope(context, caller, store, p, out _, a, s) is { } fail) return fail;
+                var current = store.Registration(p, a, s);
+                if (current is null) return Problem.NotFound(context, $"No registration {p}/{a} at stage {s}.");
+                suspended = current.Suspended;
+            }
+            // Spec §8.10: the upstream credentials come back first, while the platform still refuses the registration;
+            // if they cannot, the resume fails and the registration stays suspended, reason and all.
+            // A registration that is not suspended has nothing to bring back: the resume stays a no-op.
+            if (suspended && await native.ResumingAsync($"{p}/{a}/{s}", context.RequestAborted) is { } failure)
+            {
+                logger.LogWarning("resume {Registration} by {Admin} failed at an upstream: {Code}", $"{p}/{a}/{s}", caller.Username, failure.Code);
+                return NativeProblem(context, failure);
+            }
+        }
         JsonObject grant;
         lock (store.Gate)
         {
@@ -577,8 +597,10 @@ internal static class ControlPlane
             logger.LogInformation("{Verb} {Registration} by {Admin}: {Reason}", verb, reg.Key, caller.Username, reason);
             grant = Grants.Render(config, reg);
         }
-        // The platform already refuses the registration on every request (§8.10); the native keys follow.
-        await context.RequestServices.GetRequiredService<Native.NativeKeys>().SuspensionChangedAsync($"{p}/{a}/{s}", context.RequestAborted);
+        // The platform already refuses the registration on every request (§8.10); the native keys follow. A resumed
+        // registration's keys were unblocked above: wait until the upstream accepts them.
+        if (verb != "resume") await native.SuspensionChangedAsync($"{p}/{a}/{s}", context.RequestAborted);
+        await native.ResumedAsync($"{p}/{a}/{s}", context.RequestAborted);
         return Json(grant);
     }
 

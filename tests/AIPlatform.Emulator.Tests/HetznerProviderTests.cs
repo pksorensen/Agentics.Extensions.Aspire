@@ -644,6 +644,32 @@ public sealed class HetznerProviderTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_resume_at_the_account_limit_is_503_and_the_registration_stays_suspended_until_there_is_room()
+    {
+        var (_, c) = Platform(Seed("registration", PerRegistration), sharedKey: null);
+        var (_, key, _) = await RegisterAllAsync(c);
+        var admin = await TokenAsync(c, Anders, "ai.develop ai.admin");
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(c, HttpMethod.Post, "/api/v1/projects/hz/apps/app/stages/dev/suspend", admin, new { reason = "test" })).Status);
+        Assert.Empty(Ours);
+        Remember();
+        _hz.MaxTokens = _hz.Tokens.Count;   // meanwhile the account filled up
+
+        // spec §8.10: the token cannot be made again, so the resume fails and nothing is served.
+        var resume = await SendAsync(c, HttpMethod.Post, "/api/v1/projects/hz/apps/app/stages/dev/resume", admin, new { });
+        Assert.Equal((HttpStatusCode.ServiceUnavailable, "upstream_capacity_exhausted"), (resume.Status, (string?)resume.Body!["code"]));
+        Assert.True(resume.Response.Headers.RetryAfter?.Delta > TimeSpan.Zero);
+        Assert.Empty(Ours);
+        var refused = await Post(c, key, "/openai/v1/chat/completions", Chat("chat"));
+        Assert.Equal((HttpStatusCode.Forbidden, "registration_suspended"), (refused.Status, (string?)refused.Body!["error"]!["code"]));
+
+        _hz.MaxTokens = 20;
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(c, HttpMethod.Post, "/api/v1/projects/hz/apps/app/stages/dev/resume", admin, new { })).Status);
+        Assert.Single(Ours);
+        Assert.Equal(HttpStatusCode.OK, (await Post(c, key, "/openai/v1/chat/completions", Chat("chat"))).Status);
+        AssertNoKeyLeaked();
+    }
+
+    [Fact]
     public async Task The_token_goes_with_the_last_revoked_credential_of_its_registration()
     {
         var (_, c) = Platform(Seed("registration", PerRegistration), sharedKey: null);

@@ -291,12 +291,39 @@ public sealed class NativeKeys : BackgroundService
         await EnsureAsync(upstream, credential, null, ct);
     }, "grant");
 
-    /// <summary>The registration was suspended or resumed (spec §8.10). A resume returns once the registration's
-    /// native keys are accepted again: an upstream that re-mints on resume may take a moment (<see cref="NativeKey.ReadyAt"/>),
-    /// and the resume has no <c>readyAt</c> of its own to tell the caller.</summary>
-    public async Task SuspensionChangedAsync(string registration, CancellationToken ct)
+    /// <summary>The registration was suspended, or approved (spec §8.10): the native keys follow the platform's state.
+    /// A resume goes through <see cref="ResumingAsync"/> and <see cref="ResumedAsync"/> instead.</summary>
+    public Task SuspensionChangedAsync(string registration, CancellationToken ct) =>
+        ForRegistration(registration, (upstream, credential) => SetBlockedAsync(upstream, credential, null, ct), "suspend");
+
+    /// <summary>Before a suspended registration is resumed (spec §8.10): its native keys are recreated or unblocked
+    /// while the platform still refuses it. A failure at an upstream the grant resolves to is the resume's answer
+    /// (<c>502 upstream_unavailable</c>, or <c>503 upstream_capacity_exhausted</c> with <c>Retry-After</c>); what
+    /// was unblocked is blocked again (best effort) and the registration stays suspended. Null: go ahead.</summary>
+    public async Task<NativeFailure?> ResumingAsync(string registration, CancellationToken ct)
     {
-        await SuspensionChangedCoreAsync(registration, ct);
+        if (_managed.Count == 0) return null;
+        var resolved = Resolved(registration);
+        List<CredentialRecord> live;
+        var now = DateTimeOffset.UtcNow;
+        lock (_store.Gate) live = _store.Doc.Credentials.Where(c => c.RegistrationKey == registration && c.IsLive(now)).ToList();
+        foreach (var upstream in _managed)
+            foreach (var credential in live)
+            {
+                Task Unblock() => SetBlockedAsync(upstream, credential, false, ct);
+                if (!resolved.Contains(upstream)) { await Guard(upstream, "resume", Unblock); continue; }
+                if (await Required(upstream, "resume", Unblock) is not { } failure) continue;
+                await SuspensionChangedAsync(registration, ct);   // still suspended: block again what was unblocked
+                return failure;
+            }
+        return null;
+    }
+
+    /// <summary>After a resume was saved (spec §8.10): returns once the registration's native keys are accepted
+    /// again. An upstream that re-mints on resume may take a moment (<see cref="NativeKey.ReadyAt"/>), and the
+    /// resume has no <c>readyAt</c> of its own to tell the caller.</summary>
+    public async Task ResumedAsync(string registration, CancellationToken ct)
+    {
         bool blocked;
         List<CredentialRecord> live;
         var now = DateTimeOffset.UtcNow;
@@ -311,25 +338,27 @@ public sealed class NativeKeys : BackgroundService
         if (wait > TimeSpan.Zero) await Task.Delay(wait, ct);
     }
 
-    private Task SuspensionChangedCoreAsync(string registration, CancellationToken ct) => ForRegistration(registration, async (upstream, credential) =>
+    /// <summary>Blocks or unblocks one credential's native key: by the registration's state, or
+    /// <paramref name="blockedOverride"/> (a resume unblocks before the platform lifts its own suspension).</summary>
+    private async Task SetBlockedAsync(UpstreamConfig upstream, CredentialRecord credential, bool? blockedOverride, CancellationToken ct)
     {
         var provider = ProviderOf(upstream);
         bool blocked;
         NativeKeyState? state;
         lock (_store.Gate)
         {
-            blocked = Blocked(_store.Registration(registration));
+            blocked = blockedOverride ?? Blocked(_store.Registration(credential.RegistrationKey));
             state = State(credential, upstream);
         }
         if (state is null || !CapabilitiesOf(upstream).Suspend)
         {
-            if (state is not null || !upstream.Native!.IsCaller) await EnsureAsync(upstream, credential, null, ct);
+            if (state is not null || !upstream.Native!.IsCaller) await EnsureAsync(upstream, credential, null, ct, blockedOverride);
             return;
         }
         var key = Ref(upstream, credential, state);
         if (blocked) await provider.SuspendAsync(key, ct); else await provider.ResumeAsync(key, ct);
         lock (_store.Gate) { state.Blocked = blocked; _store.Save(); }
-    }, "suspend");
+    }
 
     /// <summary>The credential was revoked (spec §8.8.3).</summary>
     public async Task RevokedAsync(CredentialRecord credential, CancellationToken ct)
@@ -340,7 +369,9 @@ public sealed class NativeKeys : BackgroundService
 
     /// <summary>Mints or re-scopes one credential's native key at one upstream. Also the data plane's answer to an
     /// upstream that no longer knows a mirrored key.</summary>
-    public async Task EnsureAsync(UpstreamConfig upstream, CredentialRecord credential, string? callerKey, CancellationToken ct)
+    /// <para><paramref name="blockedOverride"/>: block or unblock whatever the registration's state says (a resume
+    /// unblocks before the platform lifts its own suspension). A pending registration is never unblocked.</para>
+    public async Task EnsureAsync(UpstreamConfig upstream, CredentialRecord credential, string? callerKey, CancellationToken ct, bool? blockedOverride = null)
     {
         var provider = ProviderOf(upstream);
         NativeKeyRequest request;
@@ -356,7 +387,8 @@ public sealed class NativeKeys : BackgroundService
             request = new NativeKeyRequest(upstream, credential.Id, key, state?.KeyId,
                 credential.Project, credential.App, credential.Stage, credential.Holder, credential.Developer,
                 models.Select(m => m.Deployment).Distinct(StringComparer.Ordinal).ToList(), models.Select(m => m.Id).ToList(),
-                reg?.Limits.TokensPerMinute ?? 0, reg?.Limits.TokensPerMonth ?? 0, credential.ExpiresAt, Blocked(reg),
+                reg?.Limits.TokensPerMinute ?? 0, reg?.Limits.TokensPerMonth ?? 0, credential.ExpiresAt,
+                blockedOverride is { } forced && !(reg is null || reg.Status == "pending") ? forced : Blocked(reg),
                 new Dictionary<string, string>(reg?.Context ?? [], StringComparer.Ordinal));
         }
         NativeKey native;
