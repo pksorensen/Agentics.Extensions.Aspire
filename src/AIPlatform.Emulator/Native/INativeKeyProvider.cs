@@ -208,6 +208,10 @@ public interface INativeKeyPoolAdmin
 /// Null: every header but the built-in and <paramref name="UpstreamOnlyHeaderPrefixes"/> denylists.</param>
 /// <param name="RelayedResponseHeaders">An allowlist: when set, only these upstream response headers reach the
 /// caller (the platform's own <c>ai-platform-*</c> are added after). Null: every header but the denylists.</param>
+/// <param name="PlatformOwnedBodyFields">Top-level request body members with the meaning of something the platform
+/// sets itself (e.g. Anthropic's <c>user_profile_id</c>, the body form of the attribution header). A caller's
+/// request that carries one is the platform's own 400, on the full and the passthrough data plane alike, whatever
+/// the provider's settings: neither plane may send a caller-chosen value on.</param>
 public sealed record NativeCapabilities(
     bool PerCredentialKeys = false,
     bool CallerChosenKey = false,
@@ -222,7 +226,8 @@ public sealed record NativeCapabilities(
     bool ProviderPicksKey = false,
     bool Maintained = false,
     IReadOnlyList<string>? ForwardedRequestHeaders = null,
-    IReadOnlyList<string>? RelayedResponseHeaders = null);
+    IReadOnlyList<string>? RelayedResponseHeaders = null,
+    IReadOnlyList<string>? PlatformOwnedBodyFields = null);
 
 /// <summary>Everything a provider may use to mint or re-scope one native key.</summary>
 /// <param name="Upstream">The upstream: its base URL, and under <see cref="UpstreamConfig.Native"/> the admin URL,

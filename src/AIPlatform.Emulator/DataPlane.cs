@@ -335,6 +335,14 @@ internal static class DataPlane
             await Fail(Refuse(context, protocol, 502, null, $"No model service is configured for '{callerModel}'.", "api_error"));
             return;
         }
+        // A body member the platform owns (e.g. an attribution id): the caller's 400 on both planes, never sent on.
+        if (native.CapabilitiesOf(upstream!).PlatformOwnedBodyFields is { Count: > 0 } owned
+            && Native.ModelPeek.FirstTopLevel(raw, owned) is { } ownedField)
+        {
+            await Fail(Refuse(context, protocol, 400, null,
+                $"{ownedField}: set by the platform; a request must not carry it.", "invalid_request_error", ownedField));
+            return;
+        }
         if (upstream!.IsPassthrough)
         {
             await Native.Passthrough.ForwardAsync(context, upstream, model, holder, raw, peek, path, protocol, countOnly, now);

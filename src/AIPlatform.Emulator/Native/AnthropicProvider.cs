@@ -106,7 +106,12 @@ public sealed class AnthropicProvider : INativeKeyProvider, INativeKeyAdmin, INa
         "x-ratelimit-", "x-request-id",
     ];
 
-    private static readonly NativeCapabilities SharedCaps = new(KeyHeader: "x-api-key", UpstreamOnlyHeaderPrefixes: UpstreamHeaders);
+    /// <summary>The body form of the attribution header: the Messages API takes <c>user_profile_id</c> in the body too
+    /// (measured 2026-12-13), and uses it when no header is present. The platform owns both.</summary>
+    private static readonly string[] OwnedBodyFields = ["user_profile_id"];
+
+    private static readonly NativeCapabilities SharedCaps = new(KeyHeader: "x-api-key", UpstreamOnlyHeaderPrefixes: UpstreamHeaders,
+        PlatformOwnedBodyFields: OwnedBodyFields);
     private static readonly NativeCapabilities MaintainedSharedCaps = SharedCaps with { Maintained = true };
     private static readonly NativeCapabilities PoolCaps = SharedCaps with { ProviderPicksKey = true, Maintained = true };
 

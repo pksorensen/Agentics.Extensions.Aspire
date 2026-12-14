@@ -47,7 +47,9 @@ registration at the emulator; in pool mode it spread requests over all three key
 
 There is no key per registration: the Anthropic API cannot create keys. `Anthropic:Attribution` (default `true`)
 makes one Anthropic user profile per registration and sends it as `anthropic-user-profile-id`, so a safety action
-lands on that registration and not on the whole organisation.
+lands on that registration and not on the whole organisation. The platform owns the attribution in both forms: a
+caller's request that carries the header is stripped of it, and one that carries the body field `user_profile_id`
+(which the Messages API also reads) is the platform's own 400, with attribution on or off and on either data plane.
 
 ## What a consumer sees
 

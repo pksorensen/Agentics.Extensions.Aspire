@@ -37,12 +37,15 @@ public sealed class AnthropicEmulatorChainTests : IAsyncLifetime
     private readonly List<IDisposable> _platforms = [];
     private readonly List<string> _seen = [];
     private readonly List<string> _upstreamHeaders = [];
+    private readonly List<string> _upstreamBodies = [];
 
-    /// <summary>Records the header names the emulator answered the platform with.</summary>
-    private sealed class UpstreamHeaders(List<string> names) : DelegatingHandler
+    /// <summary>Records what the platform sent the emulator, and the header names it answered with.</summary>
+    private sealed class UpstreamHeaders(List<string> names, List<string> bodies) : DelegatingHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            var sent = request.Content is null ? "" : await request.Content.ReadAsStringAsync(ct);
+            lock (bodies) bodies.Add(request.RequestUri!.PathAndQuery + " " + sent);
             var response = await base.SendAsync(request, ct);
             lock (names) names.AddRange(response.Headers.Select(h => h.Key.ToLowerInvariant()));
             return response;
@@ -78,7 +81,7 @@ public sealed class AnthropicEmulatorChainTests : IAsyncLifetime
         if (_anthropic is not null) await _anthropic.DisposeAsync();
     }
 
-    private static string Seed(string mode) => $$"""
+    private static string Seed(string mode, string attribution = "on", string plane = "full") => $$"""
         {
           "publicUrl": "{{PlatformUrl}}",
           "platform": { "name": "Tangkraft AI", "operator": "Tangkraft IT", "instance": "twin" },
@@ -88,10 +91,10 @@ public sealed class AnthropicEmulatorChainTests : IAsyncLifetime
           "projectPolicy": { "dataBoundary": ["global"] },
           "upstreams": [
             { "id": "anthropic", "kind": "openai-compatible", "baseUrl": "http://anthropic-emulator.test/v1", "anthropicBaseUrl": "http://anthropic-emulator.test",
-              "apiKeyVariable": "ANTHROPIC_KEY",
+              "apiKeyVariable": "ANTHROPIC_KEY", "dataPlane": "{{plane}}",
               "native": { "kind": "anthropic", "keys": "mirrored", "adminUrl": "http://anthropic-emulator.test/v1/organizations", "adminKeyVariable": "ANTHROPIC_ADMIN_KEY",
                 "poolKeyVariables": [{{(mode == "pool" ? "\"ANTHROPIC_KEY_2\"" : "")}}],
-                "settings": { "upstreamKeys": "{{mode}}", "attribution": "on", "accessType": "application", "instance": "{{Instance}}" } } }
+                "settings": { "upstreamKeys": "{{mode}}", "attribution": "{{attribution}}", "accessType": "application", "instance": "{{Instance}}" } } }
           ],
           "models": [
             { "id": "chat-fast", "family": "claude-haiku", "protocols": ["anthropic.messages", "openai.chat"], "geography": ["global"], "upstream": "anthropic", "deployment": "claude-haiku-5-5" }
@@ -110,7 +113,7 @@ public sealed class AnthropicEmulatorChainTests : IAsyncLifetime
             b.UseSetting("ANTHROPIC_KEY_2", _second);
             b.UseSetting("ANTHROPIC_ADMIN_KEY", _admin);
             b.ConfigureTestServices(s => s.AddHttpClient("upstream").ConfigurePrimaryHttpMessageHandler(() =>
-                new UpstreamHeaders(_upstreamHeaders) { InnerHandler = _anthropic!.GetTestServer().CreateHandler() }));
+                new UpstreamHeaders(_upstreamHeaders, _upstreamBodies) { InnerHandler = _anthropic!.GetTestServer().CreateHandler() }));
             b.ConfigureLogging(l => l.ClearProviders());
         });
         _platforms.Add(factory);
@@ -215,6 +218,40 @@ public sealed class AnthropicEmulatorChainTests : IAsyncLifetime
         Assert.DoesNotContain(names, h => h.StartsWith("x-ratelimit-", StringComparison.Ordinal));
         Assert.DoesNotContain("x-request-id", names);
         Assert.DoesNotContain(names, h => h.StartsWith("anthropic-ratelimit-", StringComparison.Ordinal));
+        AssertNoKeyLeaked();
+    }
+
+    /// <summary>The emulator, like the live API, uses a body <c>user_profile_id</c> when no header is present: a
+    /// caller who sent one would choose whose profile the usage lands on. The platform refuses it before either plane.</summary>
+    [Theory]
+    [InlineData("off", "full")]
+    [InlineData("on", "full")]
+    [InlineData("off", "passthrough")]
+    [InlineData("on", "passthrough")]
+    public async Task A_callers_body_user_profile_id_never_reaches_the_emulator_and_attributes_nothing(string attribution, string plane)
+    {
+        var victim = Org.CreateProfile("application", "someone else", new JsonObject(), new JsonObject());
+        var c = Platform(Seed("shared", attribution, plane));
+        var token = await TokenAsync(c, Mikkel);
+        var (_, key, _) = await RegisterAsync(c, token, "an", "app", Roles);
+
+        var spoof = await SendAsync(c, HttpMethod.Post, "/anthropic/v1/messages", null,
+            new JsonObject
+            {
+                ["model"] = "chat-fast", ["max_tokens"] = 64, ["user_profile_id"] = victim.Id,
+                ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "Hallo" }),
+            },
+            r => { r.Headers.TryAddWithoutValidation("x-api-key", key); r.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01"); });
+        Assert.Equal(HttpStatusCode.BadRequest, spoof.Status);
+        Assert.Equal("invalid_request_error", spoof.Body!["error"]!["type"]!.GetValue<string>());
+        Assert.DoesNotContain(victim.Id, spoof.Body.ToJsonString());
+
+        // An honest request still works, and the ledger never names the caller's choice.
+        Assert.Equal(HttpStatusCode.OK, (await Messages(c, key)).Status);
+        Assert.DoesNotContain(Org.Ledger, r => r.UserProfileId == victim.Id);
+        lock (_upstreamBodies) Assert.DoesNotContain(_upstreamBodies, b => b.Contains(victim.Id, StringComparison.Ordinal));
+        if (attribution == "on") Assert.All(Org.Ledger, r => Assert.NotNull(r.UserProfileId));
+        else Assert.All(Org.Ledger, r => Assert.Null(r.UserProfileId));
         AssertNoKeyLeaked();
     }
 

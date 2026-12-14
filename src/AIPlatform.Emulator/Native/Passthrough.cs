@@ -179,6 +179,27 @@ internal readonly record struct ModelPeek(bool IsObject, string? Model, int Star
         catch (JsonException) { return default; }
     }
 
+    /// <summary>The first top-level member of the JSON object whose (unescaped) name is one of
+    /// <paramref name="names"/>, or null. Read with a JSON reader, so an escaped name is found too.</summary>
+    public static string? FirstTopLevel(ReadOnlySpan<byte> json, IReadOnlyList<string> names)
+    {
+        try
+        {
+            var reader = new Utf8JsonReader(json);
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) return null;
+            while (reader.Read())
+            {
+                if (reader.TokenType != JsonTokenType.PropertyName || reader.CurrentDepth != 1) continue;
+                foreach (var name in names)
+                    if (reader.ValueTextEquals(name)) return name;
+                reader.Read();
+                reader.Skip();
+            }
+            return null;
+        }
+        catch (JsonException) { return null; }
+    }
+
     /// <summary>The same bytes with the model value replaced.</summary>
     public static byte[] Replace(byte[] json, ModelPeek peek, string model)
     {

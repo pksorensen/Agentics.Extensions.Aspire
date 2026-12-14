@@ -363,11 +363,10 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
         return body;
     }
 
-    [Theory]
-    [InlineData("user_profile_id")]
-    [InlineData("anthropic-user-profile-id")]
-    public async Task A_callers_body_field_named_like_the_profile_is_the_callers_400_and_never_replaces_the_profile(string field)
+    [Fact]
+    public async Task A_callers_body_field_named_like_the_header_is_the_services_400_and_never_replaces_the_profile()
     {
+        const string field = "anthropic-user-profile-id";
         var (_, c) = Platform(Seed(), adminKey: false);
         var (_, key) = await RegisterAllAsync(c);
         Assert.Equal(HttpStatusCode.OK, (await Messages(c, key, Body("chat-fast"))).Status);
@@ -390,13 +389,52 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
         AssertNoKeyLeaked();
     }
 
-    [Fact]
-    public async Task With_attribution_off_a_callers_body_field_named_like_the_profile_is_still_the_callers_400()
+    /// <summary>The Messages API takes <c>user_profile_id</c> in the body too and uses it when no header is present
+    /// (measured): a caller who sends one would choose the attribution. The platform owns it: its own 400, on both
+    /// data planes, attribution on or off, and nothing is sent upstream.</summary>
+    [Theory]
+    [InlineData("on", "full")]
+    [InlineData("off", "full")]
+    [InlineData("on", "passthrough")]
+    [InlineData("off", "passthrough")]
+    public async Task A_callers_body_user_profile_id_is_the_platforms_400_and_never_reaches_the_service(string attribution, string plane)
     {
-        var (_, c) = Platform(Seed(attribution: "off"), adminKey: false);
+        var seed = Seed(attribution: attribution).Replace("\"apiKeyVariable\": \"ANTHROPIC_KEY\",", $"\"apiKeyVariable\": \"ANTHROPIC_KEY\", \"dataPlane\": \"{plane}\",");
+        var (_, c) = Platform(seed, adminKey: false);
         var (_, key) = await RegisterAllAsync(c);
-        Assert.Equal(HttpStatusCode.BadRequest, (await Messages(c, key, BodyWith("user_profile_id", 1))).Status);
-        Assert.Equal(0, _org.ProfileCreates);
+        Assert.Equal(HttpStatusCode.OK, (await Messages(c, key, Body("chat-fast"))).Status);
+        var profiles = _org.Profiles.Keys.ToList();
+        var creates = _org.ProfileCreates;
+        // A profile the organisation really has: the spoof the service would accept.
+        var victim = "uprof_01" + new string('V', 22);
+        _org.EverMade[victim] = true;
+        var before = Inferences;
+
+        foreach (var value in new object[] { victim, 1 })
+        {
+            var answer = await Messages(c, key, BodyWith("user_profile_id", value));
+            Assert.Equal(HttpStatusCode.BadRequest, answer.Status);
+            Assert.Equal("invalid_request_error", answer.Body!["error"]!["type"]!.GetValue<string>());
+            Assert.StartsWith("user_profile_id:", answer.Body["error"]!["message"]!.GetValue<string>());
+            Assert.DoesNotContain(victim, answer.Body.ToJsonString());
+            answer = await Messages(c, key, BodyWith("user_profile_id", value, count: true), path: "/anthropic/v1/messages/count_tokens");
+            Assert.Equal(HttpStatusCode.BadRequest, answer.Status);
+            Assert.StartsWith("user_profile_id:", answer.Body!["error"]!["message"]!.GetValue<string>());
+        }
+        // An escaped member name is the same member.
+        var escaped = await SendAsync(c, HttpMethod.Post, "/anthropic/v1/messages", null, null, r =>
+        {
+            r.Headers.TryAddWithoutValidation("x-api-key", key);
+            r.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
+            r.Content = new StringContent($$"""{"model":"chat-fast","max_tokens":64,"messages":[{"role":"user","content":"Hi"}],"user\u005fprofile_id":"{{victim}}"}""",
+                System.Text.Encoding.UTF8, "application/json");
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, escaped.Status);
+
+        Assert.Equal(before, Inferences);   // none of them was sent on
+        Assert.DoesNotContain(_state.Seen, s => System.Text.Encoding.UTF8.GetString(s.Body).Contains(victim, StringComparison.Ordinal));
+        Assert.Equal(creates, _org.ProfileCreates);
+        Assert.Equal(profiles, _org.Profiles.Keys.ToList());
         AssertNoKeyLeaked();
     }
 

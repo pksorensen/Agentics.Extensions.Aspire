@@ -192,6 +192,9 @@ public static class FakeAnthropicApp
     private static readonly HashSet<string> MessageFields = new(CountFields, StringComparer.Ordinal)
     {
         "max_tokens", "stream", "metadata", "stop_sequences", "temperature", "top_p", "top_k", "service_tier", "container", "inference_geo", "speed",
+        // Measured: the body form of the attribution header; a non-string is refused, a valid id is used when no
+        // header is present.
+        "user_profile_id",
     };
 
     private static async Task<IResult> Messages(HttpContext http, FakeVendorState state, FakeAnthropicOrg org, bool count)
@@ -207,6 +210,11 @@ public static class FakeAnthropicApp
         // Measured: a top-level field the endpoint does not know is refused, named (count_tokens refuses `stream`).
         if (body.Select(p => p.Key).FirstOrDefault(k => !(count ? CountFields : MessageFields).Contains(k)) is { } extra)
             return Error(http, request, 400, "invalid_request_error", $"{extra}: Extra inputs are not permitted");
+        if (body["user_profile_id"] is { } field && field.GetValueKind() != JsonValueKind.String)
+            return Error(http, request, 400, "invalid_request_error", "user_profile_id: Input should be a valid string");
+        if (http.Request.Headers["anthropic-user-profile-id"].Count == 0 && (string?)body["user_profile_id"] is { Length: > 0 } inBody
+            && !org.EverMade.ContainsKey(inBody))
+            return Error(http, request, 400, "invalid_request_error", $"The `user_profile_id` '{inBody}' does not belong to this organization.");
         if (!count && body["max_tokens"] is null) return Error(http, request, 400, "invalid_request_error", "max_tokens: Field required");
         if (!org.Catalogue.Contains(model)) return Error(http, request, 404, "not_found_error", $"model: {model}");
 
