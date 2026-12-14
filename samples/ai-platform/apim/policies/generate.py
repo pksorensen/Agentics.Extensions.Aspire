@@ -307,6 +307,22 @@ inference = r'''<!--
                     <set-body>⟦T ⟦ERROR_BODY⟧⟧</set-body>
                 </return-response>
             </when>
+            <!-- A product policy written before the fragment aip-request-fields existed does not include it: its
+                 requests would reach the model unjudged and with the caller's model name. Fail closed until the
+                 control plane rewrites that product (any grant change or new key does). -->
+            <when condition=⟦A @(!context.Variables.ContainsKey("aip-fields"))⟧>
+                <set-variable name="aip-surface" value=⟦A @(⟦SURFACE⟧)⟧ />
+                <set-variable name="aip-refuse" value="api_error" />
+                <set-variable name="aip-refuse-status" value="@(500)" />
+                <set-variable name="aip-refuse-message" value="This registration's gateway policy predates the platform's request checks; nothing was sent." />
+                <return-response>
+                    <set-status code="500" reason="Internal Server Error" />
+                    <set-header name="Content-Type" exists-action="override">
+                        <value>application/json</value>
+                    </set-header>
+                    <set-body>⟦T ⟦ERROR_BODY⟧⟧</set-body>
+                </return-response>
+            </when>
         </choose>
         <!-- Spec 9.2: strip every credential header. Authorization is replaced below. -->
         <set-header name="api-key" exists-action="delete" />

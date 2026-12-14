@@ -109,6 +109,44 @@ public sealed class AzureApimProviderTests : IAsyncLifetime
     // ---- the life of a credential ----
 
     [Fact]
+    public async Task The_operators_request_field_rules_and_betas_reach_the_gateway_per_model()
+    {
+        var seed = Seed()
+            .Replace("\"dataPlane\": \"passthrough\",", """
+                "dataPlane": "passthrough",
+                "requestFields": {
+                  "tools[*]{type=web_search_*}": { "action": "allow", "reason": "Tangkraft pays for search", "protocols": ["anthropic.messages"] },
+                  "service_tier": { "action": "allow", "values": ["auto", "default", "flex"], "protocols": ["openai.responses"] }
+                },
+                """)
+            .Replace("\"service\": \"apim-tangkraft\",", "\"service\": \"apim-tangkraft\", \"betas\": \"context-1m-2025-08-07, interleaved-thinking-2025-05-14\",");
+        Assert.Contains("requestFields", seed);
+        Assert.Contains("betas", seed);
+        var (_, c) = Platform(seed);
+        await RegisterAsync(c);
+        var reg = Registration(Policy());
+        Assert.Equal(["context-1m-2025-08-07", "interleaved-thinking-2025-05-14"], reg["betas"]!.AsArray().Select(b => b!.GetValue<string>()));
+        var models = reg["models"]!.AsObject();
+        // Only what differs from the baseline, per protocol of each name the registration may send.
+        var code = models["code"]!["fields"]!.AsObject();
+        Assert.Equal(["anthropic.messages"], code.Select(p => p.Key));
+        Assert.Equal(["tools[*]{type=web_search_*}"], code["anthropic.messages"]!["set"]!.AsArray().Select(r => r!["p"]!.GetValue<string>()));
+        Assert.Equal("allow", code["anthropic.messages"]!["set"]![0]!["a"]!.GetValue<string>());
+        var chat = models["chat"]!["fields"]!.AsObject();
+        Assert.Equal(["openai.responses"], chat.Select(p => p.Key));
+        Assert.Equal(["auto", "default", "flex"], chat["openai.responses"]!["set"]![0]!["v"]!.AsArray().Select(v => v!.GetValue<string>()));
+        // The interpreter reads the same thing back: an allowed search tool passes, a flex tier passes on Responses only.
+        var route = Newtonsoft.Json.Linq.JObject.Parse(Policy().Element("inbound")!.Elements("set-variable").Single().Attribute("value")!.Value)["models"]!;
+        string Verdict(string name, string path, string body) => AIPlatform.ApimExpressions.RequestFieldsExpression.Verdict(path, path.StartsWith("/anthropic") ? "anthropic" : "openai", body,
+            Policy().Element("inbound")!.Elements("set-variable").Single().Attribute("value")!.Value, route[name]!.ToString(Newtonsoft.Json.Formatting.None), name,
+            "", AzureApimPolicy.BaselineJson());
+        Assert.DoesNotContain("\"code\"", Verdict("code", "/anthropic/v1/messages", """{"model":"code","messages":[],"tools":[{"type":"web_search_20250305","name":"web_search"}]}"""));
+        Assert.Contains("field_not_allowed", Verdict("code", "/anthropic/v1/messages", """{"model":"code","messages":[],"tools":[{"type":"web_fetch_20250910","name":"web_fetch"}]}"""));
+        Assert.DoesNotContain("\"code\"", Verdict("chat", "/openai/v1/responses", """{"model":"chat","input":"Hej","service_tier":"flex"}"""));
+        Assert.Contains("field_not_allowed", Verdict("chat", "/openai/v1/chat/completions", """{"model":"chat","messages":[],"service_tier":"flex"}"""));
+    }
+
+    [Fact]
     public async Task A_minted_credential_is_a_subscription_to_its_registrations_product()
     {
         var (_, c) = Platform(Seed());
@@ -492,10 +530,11 @@ public sealed class AzureApimProviderTests : IAsyncLifetime
           Product policy of ONE registration (project invoice-bot, app api, stage prod). An example of what the platform's
           azure-apim provider writes through Resource Manager; never edit one by hand, the next grant change replaces it.
           It holds data only: the registration as JSON, one header per context key, and the token limits as numbers.
-          The logic is in fragment-aip-registration-gate.xml and api-inference.policy.xml.
+          The logic is in fragment-aip-registration-gate.xml, fragment-aip-request-fields.xml and api-inference.policy.xml.
 
           This file is checked against the generator by the test suite (AzureApimProviderTests).
-          Loaded into a live API Management Basic v2 instance on 2026-12-13 (conformance probe: 19 of 21 MUST rows pass).
+          Its earlier form, without the aip-request-fields include, was loaded into a live API Management Basic v2
+          instance on 2026-12-13 (conformance probe: 19 of 21 MUST rows pass). This form has not been loaded.
         -->
 
         """;
@@ -525,6 +564,8 @@ public sealed class AzureApimProviderTests : IAsyncLifetime
         Assert.Superset(new HashSet<string> { "api-key", "x-api-key" }, deleted.ToHashSet());
         Assert.Equal(("subscription-key", "delete"), ((string)inference.Element("inbound")!.Element("set-query-parameter")!.Attribute("name")!, (string)inference.Element("inbound")!.Element("set-query-parameter")!.Attribute("exists-action")!));
         Assert.NotNull(inference.Element("inbound")!.Element("authentication-managed-identity"));
+        // A product policy that does not include aip-request-fields (written by an older platform) is refused, not relayed.
+        Assert.Contains(inference.Element("inbound")!.Element("choose")!.Elements("when"), w => ((string)w.Attribute("condition")!).Contains("!context.Variables.ContainsKey(\"aip-fields\")"));
         Assert.Equal("false", (string)inference.Element("backend")!.Element("forward-request")!.Attribute("buffer-response")!);
         // The retry-after variable the product's llm-token-limit writes is the one the global policy reads.
         Assert.Contains("aip-retry-after", XDocument.Load(Path.Combine(dir, "global.policy.xml")).ToString());

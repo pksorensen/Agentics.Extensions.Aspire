@@ -16,7 +16,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
-using Newtonsoft.Json;
+
 using Newtonsoft.Json.Linq;
 
 namespace AIPlatform.ApimExpressions
@@ -323,11 +323,11 @@ namespace AIPlatform.ApimExpressions
                     if (action == "strip" && present) { strip.Add(p); }
                     if (action == "allow" && present && !((JArray)rule["v"]).Any(a => JToken.DeepEquals(a, value)))
                     {
-                        string shown = value.ToString(Formatting.None);
+                        string shown = value.ToString(Newtonsoft.Json.Formatting.None);
                         if (shown.Length > 80) { shown = shown.Substring(0, 77) + "..."; }
                         code = "field_not_allowed"; param = p;
                         message = p + ": " + shown + " is not allowed on this platform; " + (string)rule["r"] + " ("
-                            + (((JArray)rule["v"]).Count == 0 ? "leave it out" : "allowed: " + string.Join(", ", ((JArray)rule["v"]).Select(a => a.ToString(Formatting.None)))) + ").";
+                            + (((JArray)rule["v"]).Count == 0 ? "leave it out" : "allowed: " + string.Join(", ", ((JArray)rule["v"]).Select(a => a.ToString(Newtonsoft.Json.Formatting.None)))) + ").";
                         break;
                     }
                     if (action == "allow" && !present && rule["i"] != null && parts.Length == 1 && !countOnly)
@@ -398,11 +398,11 @@ namespace AIPlatform.ApimExpressions
                             }
                             else if (action == "allow" && !((JArray)rule["v"]).Any(a => a.Type != JTokenType.Null && JToken.DeepEquals(a, found[f])))
                             {
-                                string shown = found[f].ToString(Formatting.None);
+                                string shown = found[f].ToString(Newtonsoft.Json.Formatting.None);
                                 if (shown.Length > 80) { shown = shown.Substring(0, 77) + "..."; }
                                 code = "field_not_allowed"; param = foundAt[f];
                                 message = foundAt[f] + ": " + shown + " is not allowed on this platform; " + (string)rule["r"] + " ("
-                                    + (((JArray)rule["v"]).Count == 0 ? "leave it out" : "allowed: " + string.Join(", ", ((JArray)rule["v"]).Select(a => a.ToString(Formatting.None)))) + ").";
+                                    + (((JArray)rule["v"]).Count == 0 ? "leave it out" : "allowed: " + string.Join(", ", ((JArray)rule["v"]).Select(a => a.ToString(Newtonsoft.Json.Formatting.None)))) + ").";
                             }
                         }
                         if (code != null) { break; }
@@ -445,7 +445,7 @@ namespace AIPlatform.ApimExpressions
                                 {
                                     if (list == null) { continue; }
                                     code = "field_not_allowed"; param = typeAt;
-                                    message = typeAt + ": " + typeValue.ToString(Formatting.None) + " is not allowed on this platform; " + (string)list["r"] + ".";
+                                    message = typeAt + ": " + typeValue.ToString(Newtonsoft.Json.Formatting.None) + " is not allowed on this platform; " + (string)list["r"] + ".";
                                     break;
                                 }
                                 type = (string)typeValue;
@@ -490,7 +490,7 @@ namespace AIPlatform.ApimExpressions
                                 if (at == null || at.Type == JTokenType.Null || !JToken.DeepEquals(at, condition["v"]))
                                 {
                                     code = "field_not_allowed"; param = here + "." + (string)condition["m"];
-                                    message = param + ": \"" + type + "\" needs " + (string)condition["m"] + " " + condition["v"].ToString(Formatting.None) + " on this platform; " + (string)condition["r"] + ".";
+                                    message = param + ": \"" + type + "\" needs " + (string)condition["m"] + " " + condition["v"].ToString(Newtonsoft.Json.Formatting.None) + " on this platform; " + (string)condition["r"] + ".";
                                     break;
                                 }
                             }
@@ -509,7 +509,7 @@ namespace AIPlatform.ApimExpressions
                 string deployment = (string)entry["d"];
                 if (modelAt >= 0 && deployment != model)
                 {
-                    editStart.Add(topValueStart[modelAt]); editLength.Add(topValueEnd[modelAt] - topValueStart[modelAt]); editText.Add(new JValue(deployment).ToString(Formatting.None));
+                    editStart.Add(topValueStart[modelAt]); editLength.Add(topValueEnd[modelAt] - topValueStart[modelAt]); editText.Add(new JValue(deployment).ToString(Newtonsoft.Json.Formatting.None));
                 }
                 HashSet<string> stripTop = new HashSet<string>(strip.Where(s => s.IndexOf('.') < 0), StringComparer.Ordinal);
                 for (int level = 0; level <= topName.Count; level++)
@@ -550,11 +550,11 @@ namespace AIPlatform.ApimExpressions
                     int existing = topName.IndexOf(insertName[a]);
                     if (existing >= 0 && topNull[existing])
                     {
-                        editStart.Add(topValueStart[existing]); editLength.Add(4); editText.Add(insertValue[a].ToString(Formatting.None));
+                        editStart.Add(topValueStart[existing]); editLength.Add(4); editText.Add(insertValue[a].ToString(Newtonsoft.Json.Formatting.None));
                         continue;
                     }
                     if (head.Length > 0) { head.Append(','); }
-                    head.Append(new JValue(insertName[a]).ToString(Formatting.None)).Append(':').Append(insertValue[a].ToString(Formatting.None));
+                    head.Append(new JValue(insertName[a]).ToString(Newtonsoft.Json.Formatting.None)).Append(':').Append(insertValue[a].ToString(Newtonsoft.Json.Formatting.None));
                 }
                 if (head.Length > 0)
                 {
@@ -572,7 +572,7 @@ namespace AIPlatform.ApimExpressions
                     copied = editStart[e] + editLength[e];
                 }
                 edited.Append(body, copied, body.Length - copied);
-                result = new JObject(new JProperty("body", edited.ToString())).ToString(Formatting.None);
+                result = new JObject(new JProperty("body", edited.ToString())).ToString(Newtonsoft.Json.Formatting.None);
             }
             while (false);
             if (code != null)
@@ -581,7 +581,7 @@ namespace AIPlatform.ApimExpressions
                     new JProperty("status", status),
                     new JProperty("code", code),
                     new JProperty("param", param == null ? (JToken)JValue.CreateNull() : param),
-                    new JProperty("message", message)).ToString(Formatting.None);
+                    new JProperty("message", message)).ToString(Newtonsoft.Json.Formatting.None);
             }
             return result;
             // END EXPRESSION
