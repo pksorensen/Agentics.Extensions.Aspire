@@ -106,7 +106,8 @@ public sealed class NativeKeys : BackgroundService
 
     /// <summary>A caller request header may go upstream: true unless the provider keeps an allowlist without it.</summary>
     public bool ForwardsRequestHeader(UpstreamConfig upstream, string header) =>
-        CapabilitiesOf(upstream).ForwardedRequestHeaders is not { } allowed || allowed.Contains(header, StringComparer.OrdinalIgnoreCase);
+        (CapabilitiesOf(upstream).ForwardedRequestHeaders is not { } allowed || allowed.Contains(header, StringComparer.OrdinalIgnoreCase))
+        && CapabilitiesOf(upstream).DroppedRequestHeaders?.Contains(header, StringComparer.OrdinalIgnoreCase) != true;
 
     /// <summary>An upstream response header may reach the caller: true unless the provider keeps an allowlist without it.</summary>
     public bool RelaysResponseHeader(UpstreamConfig upstream, string header) =>

@@ -179,7 +179,8 @@ public sealed class OpenAIProviderTests : IAsyncLifetime
         if (dataPlane == "passthrough")
         {
             var deployment = LastSent["model"]!.GetValue<string>();
-            Assert.Equal($$"""{"model":"{{deployment}}","messages":[{"role":"user","content":"Hej"}]}""",
+            // prompt_cache_retention: OpenAI caches for 24h when it is absent, so the platform inserts in_memory.
+            Assert.Equal($$"""{"prompt_cache_retention":"in_memory","model":"{{deployment}}","messages":[{"role":"user","content":"Hej"}]}""",
                 Encoding.UTF8.GetString(_oa.Seen.Last(s => s.Path == "/v1/chat/completions").Body));
         }
         foreach (var (json, field) in new[]

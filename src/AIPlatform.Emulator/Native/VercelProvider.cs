@@ -381,7 +381,7 @@ public sealed class VercelProvider : INativeKeyProvider, INativeKeyAdmin, IHoste
 
     /// <summary>The caller's routing instructions to the gateway are refused, all of them: fallback models (a model
     /// the grant does not name), provider order and filters, request-scoped keys, regions, retention and training
-    /// options (<c>providerOptions.gateway</c>, which carries the platform's own pins). Other vendors' options stay.
+    /// options (<c>providerOptions.gateway</c>, which carries the platform's own pins). A vendor's own options (<c>providerOptions.openai</c>, …) are refused too: they reach the model service past the protocol's rules.
     /// A Chat Completions <c>user</c> (and <c>safety_identifier</c>) lands in Vercel's spend reporting (and is billed
     /// there), and the caller may have put a person's address in it: removed, because it changes nothing about how
     /// the request is processed. The platform's own attribution, if any, goes in a header.</summary>
@@ -393,6 +393,11 @@ public sealed class VercelProvider : INativeKeyProvider, INativeKeyAdmin, IHoste
         FieldRule.Refuse("models", "a fallback model list routes around the grant", locked: true),
         FieldRule.Refuse("provider", "provider order and filters are set by the platform", locked: true),
         FieldRule.Refuse("provider_options", "provider options are set by the platform", locked: true),
+        // A vendor's options (providerOptions.anthropic.container, providerOptions.openai.store, …) reach the model
+        // service as that vendor's own members, past every body rule of the protocol: refused, whichever vendor.
+        FieldRule.Refuse("providerOptions.*", "a vendor's options reach the model service past this platform's rules for the protocol"),
+        FieldRule.Allow("caching", "the gateway's caching mode", "auto"),
+        FieldRule.Allow("cache_ttl", "a one-hour cache write costs 2x the input price and keeps the prompt for an hour", "5m"),
         // user and safety_identifier: the protocol's baseline removes them for every upstream (RequestFields).
     ];
 

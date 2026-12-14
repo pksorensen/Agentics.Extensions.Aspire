@@ -133,6 +133,26 @@ public sealed partial class OpenAIProvider : INativeKeyProvider, INativeKeyAdmin
         _ => _settings.TryGetValue(upstream.Id, out var s) && s.HasAdmin ? SharedCleanupCaps : SharedCaps,
     };
 
+    /// <summary>Prompt caching at OpenAI. Without the member an organisation that is not enrolled in zero data
+    /// retention caches for 24 hours, keeping the prompt's key/value tensors at the service: the platform sends
+    /// <c>in_memory</c> when the caller sent nothing, and the baseline refuses <c>24h</c>. A model that only caches for
+    /// 24 hours (gpt-5.5, gpt-5.5-pro) takes no <c>in_memory</c>: its requests go as sent when the model's declared
+    /// geography is the EU or the US (where OpenAI keeps the cache in region) and are refused otherwise.</summary>
+    public IReadOnlyList<FieldRule> RequestFields(UpstreamConfig upstream, string protocol, ModelConfig model)
+    {
+        if (protocol is not ("openai.chat" or "openai.responses")) return [];
+        if (!CachesOnlyForADay(model.Deployment))
+            return [FieldRule.Pin("prompt_cache_retention", "in_memory", "a 24-hour prompt cache keeps the prompt's key/value tensors at the model service, possibly outside the region")];
+        if (model.Geography.Count > 0 && model.Geography.All(g => g.Equals("EU", StringComparison.OrdinalIgnoreCase) || g.Equals("US", StringComparison.OrdinalIgnoreCase)))
+            return [FieldRule.Allow("prompt_cache_retention", "this model caches prompts for 24 hours only", "24h")];
+        return [FieldRule.Refuse("model", $"{model.Id} caches every prompt at the model service for 24 hours, and its declared geography is not one where that cache stays in region", locked: true)];
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex DayCacheModels =
+        new(@"^gpt-5\.5(-pro)?(-[0-9]{4}-[0-9]{2}-[0-9]{2})?$", System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    internal static bool CachesOnlyForADay(string deployment) => DayCacheModels.IsMatch(deployment);
+
     public KeyMode ModeOf(UpstreamConfig upstream) => _settings.TryGetValue(upstream.Id, out var s) ? s.Mode : KeyMode.Shared;
 
     /// <summary>The settings of one upstream, read and checked once at start.</summary>

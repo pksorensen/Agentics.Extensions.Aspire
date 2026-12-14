@@ -522,7 +522,8 @@ public sealed class UpstreamConfig
     public List<string> UpstreamOnlyHeaders { get; set; } = [];
 
     /// <summary>The operator's rules for compliance-affecting request members (<c>RequestFields</c>), by
-    /// member path (<c>store</c>, <c>providerOptions.gateway</c>). They replace the protocol's and the provider's rule
+    /// member path (<c>store</c>, <c>providerOptions.gateway</c>, <c>messages[*].content[*].cache_control.ttl</c>,
+    /// <c>tools[*]{type=web_search_*}</c>; see <see cref="Native.FieldPath"/>). They replace the protocol's and the provider's rule
     /// of the same path, except a locked one (the platform's own: an attribution id, a region derived from a model's
     /// geography), which stops the platform at start. Example:
     /// <c>{ "speed": { "action": "allow", "values": ["standard", "fast"] }, "prompt_cache_retention": { "action": "pin", "value": "in_memory" } }</c>.</summary>
@@ -578,8 +579,14 @@ public sealed class UpstreamConfig
         {
             var path = rawPath.Trim();
             var where = $"Upstream '{Id}' requestFields '{path}'";
-            if (path.Length == 0 || path.Split('.') is not ({ Length: 1 } or { Length: 2 }) || path.Split('.').Any(p => p.Length == 0))
-                throw new InvalidOperationException($"{where}: a path is a top-level member or one level below one (e.g. providerOptions.gateway).");
+            global::AIPlatform.Emulator.Native.FieldPath parsed;
+            try { parsed = global::AIPlatform.Emulator.Native.FieldPath.Parse(path); }
+            catch (FormatException e)
+            {
+                throw new InvalidOperationException($"{where}: {e.Message} A path is a member (store), a member below one (prompt_cache_options.ttl), "
+                    + "every element of an array (include[*], messages[*].content[*].cache_control.ttl), every member of an object (providerOptions.*) "
+                    + "or a family of typed elements (tools[*]{type=web_search_*}).");
+            }
             if (field is null) throw new InvalidOperationException($"{where}: needs an action.");
             var reason = string.IsNullOrWhiteSpace(field.Reason) ? "the operator's rule for this upstream" : field.Reason.Trim();
             var action = (field.Action ?? "").Trim().ToLowerInvariant();
@@ -588,11 +595,20 @@ public sealed class UpstreamConfig
             // classes (its attribution members are locked anyway), so an operator may not strip or forward them.
             if (action is "strip" or "forward" && global::AIPlatform.Emulator.Native.RequestFields.BaselinePaths.Contains(path))
                 throw new InvalidOperationException($"{where}: '{action}' would {(action == "strip" ? "silently remove" : "relay without a rule")} a member that changes where a request runs, what is kept or what it costs. Use refuse, allow or pin.");
+            // Below the top two levels the platform refuses or allows; it never edits there (FieldRule).
+            if (action is "strip" or "pin" && !parsed.IsSimple)
+                throw new InvalidOperationException($"{where}: '{action}' is for a member at the top or one level below it; a deeper path is refused or allowed.");
+            if (parsed.IsTypeList)
+                throw new InvalidOperationException($"{where}: the list of types is the platform's own; allow or refuse one family instead (e.g. tools[*]{{type=web_search_*}}).");
             global::AIPlatform.Emulator.Native.FieldRule rule;
             switch (action)
             {
                 case "refuse": rule = global::AIPlatform.Emulator.Native.FieldRule.Refuse(path, reason); break;
                 case "strip": rule = global::AIPlatform.Emulator.Native.FieldRule.Strip(path, reason); break;
+                // A family of typed elements is allowed as a whole: the list's conditions still apply to it.
+                case "allow" when parsed.IsTypeFamily:
+                    rule = new global::AIPlatform.Emulator.Native.FieldRule(path, global::AIPlatform.Emulator.Native.FieldAction.Allow, reason);
+                    break;
                 case "allow":
                     if (field.Values is not { Count: > 0 }) throw new InvalidOperationException($"{where}: allow needs values (use refuse to allow none).");
                     rule = global::AIPlatform.Emulator.Native.FieldRule.Allow(path, reason, [.. field.Values.Select(v => v?.DeepClone())]);

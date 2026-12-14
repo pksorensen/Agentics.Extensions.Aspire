@@ -50,6 +50,25 @@ public sealed class LiteLlmProvider(IHttpClientFactory http) : INativeKeyProvide
         FieldRule.Refuse("metadata.tags", "tag routing picks the proxy's deployment, which is set by the platform", locked: true),
         .. new[] { "user_config", "api_base", "base_url" }
             .Select(f => FieldRule.Refuse(f, "the proxy's deployments are set by the platform", locked: true)),
+        // The proxy takes a body api_key by default and calls the model with it instead of the deployment's key.
+        FieldRule.Refuse("api_key", "the proxy's credentials for the model service are set by the platform", locked: true),
+        // Region and account of a Vertex or Bedrock deployment (documented client-side parameters).
+        .. new[]
+        {
+            "vertex_location", "vertex_project", "vertex_ai_location", "vertex_ai_project", "vertex_credentials",
+            "aws_region_name", "aws_access_key_id", "aws_secret_access_key", "aws_session_token", "aws_profile_name",
+            "aws_role_name", "aws_session_name", "aws_web_identity_token", "aws_sts_endpoint", "aws_bedrock_runtime_endpoint",
+        }.Select(f => FieldRule.Refuse(f, "the region and account of the proxy's deployment are set by the platform", locked: true)),
+        // They tunnel any member or header above to the model service.
+        FieldRule.Refuse("extra_headers", "it sends headers the platform has not judged to the model service", locked: true),
+        FieldRule.Refuse("extra_body", "it sends members the platform has not judged to the model service", locked: true),
+        // The proxy's response cache is keyed by a hash of the body, not by key: an answer could cross registrations,
+        // and ttl or namespace keep it longer. An operator may allow {"no-store":true} or {"no-cache":true} only.
+        FieldRule.Refuse("cache", "the proxy's response cache is shared across registrations and keeps answers"),
+        FieldRule.Refuse("mock_response", "it answers without calling the model the platform counts"),
+        // Attribution, logged to the proxy's callbacks (spec §9.10 rule 3).
+        FieldRule.Strip("metadata.trace_user_id", global::AIPlatform.Emulator.Native.RequestFields.AttributionReason, locked: true),
+        FieldRule.Strip("metadata.end_user", global::AIPlatform.Emulator.Native.RequestFields.AttributionReason, locked: true),
     ];
 
     /// <summary>Anything shaped like a virtual key (<c>sk-…</c>), not only the one presented: another credential's key
@@ -66,7 +85,9 @@ public sealed class LiteLlmProvider(IHttpClientFactory http) : INativeKeyProvide
 
     public NativeCapabilities Capabilities { get; } = new(
         PerCredentialKeys: true, CallerChosenKey: true, ModelScope: true, Limits: true, Suspend: true, Usage: true,
-        DerivedKeyPrefix: "sk-", UpstreamOnlyHeaderPrefixes: ["x-litellm-", "llm_provider-"]);
+        DerivedKeyPrefix: "sk-", UpstreamOnlyHeaderPrefixes: ["x-litellm-", "llm_provider-"],
+        // The proxy reads its cache controls from this header as well as from the body.
+        DroppedRequestHeaders: ["Cache-Control"]);
 
     /// <summary>The proxy's id of a key: the SHA-256 of its value, in hex. Every key call accepts it in place of the value.</summary>
     public static string KeyIdOf(string key) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key)));
@@ -102,6 +123,8 @@ public sealed class LiteLlmProvider(IHttpClientFactory http) : INativeKeyProvide
                 ["aip_credential"] = request.CredentialId, ["project"] = request.Project, ["app"] = request.App, ["stage"] = request.Stage,
                 ["holder"] = request.Holder, ["developer"] = request.Developer,
                 ["platform_models"] = new JsonArray(request.PlatformModels.Select(m => (JsonNode)m).ToArray()),
+                // The key's cache controls outrank the request's: the proxy never stores an answer for this key.
+                ["cache"] = new JsonObject { ["no-store"] = true },
             },
         };
 

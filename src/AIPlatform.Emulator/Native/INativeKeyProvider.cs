@@ -225,6 +225,9 @@ public interface INativeKeyPoolAdmin
 /// (spec §9.10 rule 3). Shorthand for a <see cref="FieldRule.Locked"/> <see cref="FieldAction.Strip"/> rule on every
 /// protocol (<see cref="INativeKeyProvider.RequestFields"/>). A member that changes processing belongs in
 /// <see cref="INativeKeyProvider.RequestFields"/> as a refusal instead.</param>
+/// <param name="DroppedRequestHeaders">Caller request headers (exact names, any case) that never go upstream because
+/// the upstream would read them as an instruction that only widens what it keeps (LiteLLM's <c>Cache-Control</c>):
+/// without them the upstream does what the platform set up for the key.</param>
 public sealed record NativeCapabilities(
     bool PerCredentialKeys = false,
     bool CallerChosenKey = false,
@@ -240,7 +243,8 @@ public sealed record NativeCapabilities(
     bool Maintained = false,
     IReadOnlyList<string>? ForwardedRequestHeaders = null,
     IReadOnlyList<string>? RelayedResponseHeaders = null,
-    IReadOnlyList<string>? PlatformOwnedBodyFields = null);
+    IReadOnlyList<string>? PlatformOwnedBodyFields = null,
+    IReadOnlyList<string>? DroppedRequestHeaders = null);
 
 /// <summary>Everything a provider may use to mint or re-scope one native key.</summary>
 /// <param name="Upstream">The upstream: its base URL, and under <see cref="UpstreamConfig.Native"/> the admin URL,

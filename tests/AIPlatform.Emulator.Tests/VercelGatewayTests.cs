@@ -293,6 +293,13 @@ public sealed class VercelGatewayTests : IAsyncLifetime
         Assert.Equal("providerOptions.gateway", chat.Body!["error"]!["param"]!.GetValue<string>());
         Assert.Same(before, _gw.Last);
         ((JsonObject)body["providerOptions"]!).Remove("gateway");
+        // A vendor's own options reach the model service as that vendor's members, past the protocol's rules
+        // (providerOptions.openai.store, providerOptions.anthropic.container): refused too, by name.
+        chat = await SendAsync(c, HttpMethod.Post, "/openai/v1/chat/completions", null, body, r => r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key));
+        Assert.Equal(HttpStatusCode.BadRequest, chat.Status);
+        Assert.Equal("providerOptions.openai", chat.Body!["error"]!["param"]!.GetValue<string>());
+        Assert.Same(before, _gw.Last);
+        body.Remove("providerOptions");
         chat = await SendAsync(c, HttpMethod.Post, "/openai/v1/chat/completions", null, body, r =>
         {
             r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
@@ -302,8 +309,7 @@ public sealed class VercelGatewayTests : IAsyncLifetime
         });
         Assert.Equal(HttpStatusCode.OK, chat.Status);
         var seen = LastUpstreamBody;
-        Assert.Null(seen["providerOptions"]!["gateway"]);
-        Assert.Equal("low", seen["providerOptions"]!["openai"]!["reasoningEffort"]!.GetValue<string>());   // other vendors' options stay
+        Assert.Null(seen["providerOptions"]?["gateway"]);
         Assert.Null(seen["user"]);   // an end-user id for the gateway's spend reporting is removed, not refused
         Assert.False(_gw.Last!.Headers.ContainsKey("ai-reporting-user"));   // attribution is off by default
         Assert.False(_gw.Last.Headers.ContainsKey("ai-reporting-tags"));
