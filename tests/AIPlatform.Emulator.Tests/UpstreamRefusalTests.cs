@@ -130,6 +130,17 @@ public sealed class UpstreamRefusalTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("Invalid value (request req_fixtureplanted0001, organization org-fixtureplanted0001).", "Invalid value (request [redacted], organization [redacted]).")]
+    [InlineData("Project proj_abc123def456 has no access.", "Project [redacted] has no access.")]
+    [InlineData("request_validation_error: an org-specific setting is wrong", null)]
+    [InlineData("req_validation_error in organization_settings", null)]
+    public void Common_upstream_identifier_shapes_leave_a_relayed_error_body_and_words_stay(string body, string? expected)
+    {
+        var scrubbed = Encoding.UTF8.GetString(UpstreamExchange.ScrubIds(Encoding.UTF8.GetBytes(body)));
+        Assert.Equal(expected ?? body, scrubbed);
+    }
+
     // ---- on the wire ----
 
     [Fact]

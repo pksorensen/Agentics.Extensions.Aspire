@@ -259,10 +259,11 @@ internal static class UpstreamExchange
 
     /// <summary>
     /// The identifier shapes the common upstream conventions put in an error body, whatever the provider (spec §9.11:
-    /// MUST for a relayed error body): request ids (<c>req_…</c>, <c>request_…</c>), organisation and project ids
+    /// MUST for a relayed error body): request ids (<c>req_…</c>), organisation and project ids
     /// (<c>org-…</c>, <c>org_…</c>, <c>proj_…</c>) and workspace ids (<c>wrkspc_…</c>). A provider that knows its own
-    /// adds to this through <see cref="INativeKeyProvider.ScrubText"/>. Eight or more characters after the prefix, so
-    /// a word such as <c>request_id</c> stays.
+    /// adds to this through <see cref="INativeKeyProvider.ScrubText"/>. Eight or more letters and digits after the prefix,
+    /// at least one a digit and none an underscore or hyphen, so words and codes such as <c>org-specific</c> or
+    /// <c>req_validation_error</c> stay. Shape-based: an id of another shape (a bare UUID, <c>gen-…</c>) is not caught.
     /// </summary>
     public static byte[] ScrubIds(byte[] body)
     {
@@ -272,7 +273,7 @@ internal static class UpstreamExchange
         return scrubbed == text ? body : Encoding.UTF8.GetBytes(scrubbed);
     }
 
-    private static readonly Regex UpstreamIds = new(@"(?<![A-Za-z0-9])(?:req_|request_|org-|org_|proj_|wrkspc_)[A-Za-z0-9]{8,}(?![A-Za-z0-9])", RegexOptions.Compiled);
+    private static readonly Regex UpstreamIds = new(@"(?<![A-Za-z0-9_-])(?:req_|org-|org_|proj_|wrkspc_)(?=[A-Za-z0-9]*[0-9])[A-Za-z0-9]{8,}(?![A-Za-z0-9_-])", RegexOptions.Compiled);
     private static readonly Regex ModelNotFound = new(@"""code""\s*:\s*""model_not_found""", RegexOptions.Compiled);
 
     /// <summary>The key, and its first 12 characters (what a provider shows as a key prefix), never reach the caller
