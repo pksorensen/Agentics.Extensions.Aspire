@@ -76,7 +76,7 @@ a key value:
 - `GET /_emulator/protected-writes`
 - `GET /_emulator/requests` (key ids only)
 - `GET /_emulator/admin-calls`
-- `POST /_emulator/usage` (`{keyId, model, input, output}`), which puts spend on a key
+- `POST /_emulator/usage` (`{keyId, model, api, input, output}`), which puts spend on a key
 - `POST /_emulator/credit` (`{usd}`)
 
 ## What is emulated, what was measured, what is not emulated
@@ -84,12 +84,13 @@ a key value:
 "Measured" means checked against the real API on 2026-12-13 and recorded in the measurement round's two documents:
 
 - `openai-live-measurements.md`, the "Measurements" table and "Usage and costs lag" (**M** below)
-- `openai-findings.md`, the "Measured timings" and "Not verified live" sections (**F** below)
+- `openai-findings.md`, the "Capability per platform operation" and "Not verified live" sections (**F** below)
+- the raw responses of the first read-only probe, `openai-probe/` (**P** below)
 
-Both live in the workspace's `data/tmp/aipp-thin/` folder, not in this repository. "Documented" means taken from
-OpenAI's API reference.
+All three live in the workspace's `data/tmp/aipp-thin/` folder, not in this repository. "Documented" means taken
+from OpenAI's API reference; "assumed" means neither measured nor documented, and is listed under the deviations.
 
-Each measured behaviour has a test named after it in `tests/OpenAIOrganization.Emulator.Tests`.
+The measured behaviours are pinned by tests in `tests/OpenAIOrganization.Emulator.Tests`, one per behaviour.
 
 | Behaviour | Emulated as | Source |
 | --- | --- | --- |
@@ -100,18 +101,18 @@ Each measured behaviour has a test named after it in `tests/OpenAIOrganization.E
 | Embeddings | `text-embedding-3-small`: 1536 dimensions, usage `{prompt_tokens, total_tokens}`. `dimensions` and `encoding_format: base64` are supported. | M; options documented |
 | `GET /v1/models` | The current models, filtered at once by the project's allow-list. | M |
 | Retired models | `gpt-5` and `gpt-5-mini`: `404 model_not_found` "has been deprecated". | M (gpt-5-mini) |
-| Admin key on the data plane | `403` with `error` as a plain string (missing scope `api.model.read`). | M |
+| Admin key on the data plane | `403` with `error` as a plain string (missing scope `api.model.read`). | P (`models_w_admin`) |
 | Deleted key | Refused on the next request. On `/v1/models`: `401 invalid_api_key` with the key masked. On inference: `401 token_invalidated` with type null and a top-level `status`. | M: Delete, then refused |
 | New key | Usable at once, with no propagation delay. | M: Create, then key usable |
-| Projects | Create, list, get, modify, archive. Archive only: there is no delete, and a DELETE is the unknown-route 404. `residency` is kept and returned. A new project is readable by id at once and listed after `WithProjectListLag` (measured ~5.7 s). | M: Project create |
-| Service accounts | Create returns `api_key.value` once, never again. Ids are `user-…`. Delete answers `organization.project.service_account.deleted` and takes its keys with it. | M (create, delete); taking the keys along is not measured |
-| API keys | List, get, update (scopes, expiry, spend limit) and delete. Delete answers `organization.project.api_key.deleted`; a get after it is `404 object_not_found`. | M |
+| Projects | Create, list, get, modify, archive. Archive only: there is no delete (F), and a DELETE is the unknown-route 404 (assumed). `residency` is kept and returned (documented). A new project is readable by id at once and listed after `WithProjectListLag` (measured ~5.7 s). | M: Project create; F |
+| Service accounts | Create returns `api_key.value` once, never again. Ids are `user-…`. Delete answers `organization.project.service_account.deleted` and takes its keys with it. In an archived project even a read is `400 project_archived`. | M (create, delete, `user-` ids); F (`project_archived` on list); object names documented; taking the keys along assumed |
+| API keys | List, get, update (scopes, expiry, spend limit) and delete. Delete answers `deleted: true`; a get after it is `404 object_not_found`. | M; the update fields documented |
 | Spend limit | `threshold_amount` in whole US cents, at least 1. `currency` must be `"USD"`: `"usd"` is `400 invalid_value`, param `spend_limit.currency`. The echo is `enforcement.status: inactive`. | M |
 | Spend-limit enforcement | **Not measured.** When a key's month reaches its cap, the emulator answers `429 insufficient_quota` with the documented wording. The real answer has never been observed. | F: Not verified live |
 | Model permissions | `404 object_not_found` until set. An allow-list or deny-list reaches only keys minted after it, unless `WithAllowListReachingExistingKeys`. A key it reaches gets `403 model_not_found` "Project … does not have access to model …". | M |
-| Rate limits | The measured entry, listed only for allowed models. Above the organisation's limit: `400 organization_rate_limit_exceeded`, param null. RPM and TPM are enforced per project and model with `429 rate_limit_exceeded` and `Retry-After`. | M (entry, 400); 429 documented |
-| Usage and costs | Usage is grouped by project, key and model; costs by project, key and line item, at list prices. `group_by` is a repeated parameter, and a comma-joined value is a 400 naming the supported values. Data appears after `WithUsageLag`, all at once. | M (comma 400, ~15 min lag); prices implied by M (terra $1/$5 per M); sol's input price not measured |
-| Error envelope | `{error:{message,type,param,code}}`. An unknown route is 404 "Invalid URL (METHOD /path)" with a null code. | M, documented |
+| Rate limits | The measured entry, listed only for allowed models. Above the organisation's limit: `400 organization_rate_limit_exceeded`, param null. RPM and TPM are enforced per project and model with `429 rate_limit_exceeded`, `Retry-After` and `x-ratelimit-*`. | M (entry, 400); the 429 documented |
+| Usage and costs | Usage is grouped by project, key and model; costs by project, key and line item, at list prices. `group_by` is a repeated parameter, and a comma-joined value is `400 invalid_value` naming the supported values. Data appears after `WithUsageLag`, all at once. | F (repeated `group_by`); P (`costs`, the comma 400); M (~15 min lag); prices assumed (terra $1/$5 per M; sol $2/$10) |
+| Error envelope | `{error:{message,type,param,code}}`. An unknown route is 404 "Invalid URL (METHOD /path)" with a null code. | M (envelope); the unknown-route wording assumed |
 | Protected project | Writes are logged as warnings and recorded; with `refuseWrites` they are refused `403 protected_project`. | The emulator's own feature |
 
 **Not emulated:**
@@ -139,3 +140,6 @@ Each measured behaviour has a test named after it in `tests/OpenAIOrganization.E
 - **Writes to an archived project.** They answer `400 project_archived`. This was measured only for listing an
   archived project's service accounts.
 - **Usage lag.** The default is 0, so tests do not wait. The measured lag was 15 minutes or more.
+- **Assumed, not measured:** the unknown-route 404 wording, a DELETE on a project being that 404, a service
+  account's delete taking its keys with it, and the list prices (only terra's $1/$5 per million is implied by the
+  measured costs; sol's input price is a guess).
