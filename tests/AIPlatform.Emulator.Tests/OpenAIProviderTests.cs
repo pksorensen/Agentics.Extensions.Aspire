@@ -28,7 +28,7 @@ public sealed class OpenAIProviderTests : IAsyncLifetime
     private readonly FakeOpenAIState _oa = new() { AdminKey = AdminKey };
     private readonly List<IDisposable> _platforms = [];
 
-    private static string Seed(string dataPlane = "full", string keys = "mirrored", string settings = """{ "usageIntervalSeconds": "0" }""", string protocols = """["openai.chat", "openai.responses"]""") => $$"""
+    private static string Seed(string dataPlane = "full", string keys = "mirrored", string settings = """{ "upstreamKeys": "project", "projectName": "aip", "usageIntervalSeconds": "0" }""", string protocols = """["openai.chat", "openai.responses"]""") => $$"""
         {
           "publicUrl": "{{PlatformUrl}}",
           "platform": { "name": "Tangkraft AI", "operator": "Tangkraft IT", "instance": "twin" },
@@ -126,7 +126,8 @@ public sealed class OpenAIProviderTests : IAsyncLifetime
 
         // One service account, named after the credential, with one key that expires with the credential.
         var account = Assert.Single(project.ServiceAccounts.Values);
-        Assert.Equal((id, "member"), (account.Name, account.Role));
+        Assert.Equal("member", account.Role);
+        Assert.EndsWith("-cred-" + id.ToLowerInvariant(), account.Name);
         var native = Assert.Single(project.Keys.Values);
         Assert.StartsWith("sk-svcacct-", native.Value);
         Assert.NotNull(native.ExpiresAt);
@@ -145,6 +146,18 @@ public sealed class OpenAIProviderTests : IAsyncLifetime
         Assert.Equal("chat", chat.Body!["model"]!.GetValue<string>());
         Assert.DoesNotContain(chat.Response.Headers, h => h.Key.StartsWith("openai-", StringComparison.OrdinalIgnoreCase));
         Assert.Equal("global", chat.Response.Headers.GetValues("ai-platform-geography").Single());
+    }
+
+    [Fact]
+    public async Task Settings_from_before_the_toggle_still_mean_a_project_per_registration_named_aip()
+    {
+        // What WithOpenAIProjects wrote before upstreamKeys existed: an admin key and no mode.
+        var (_, c) = Platform(Seed(settings: """{ "usageIntervalSeconds": "0" }"""));
+        var (_, key, id) = await RegisterAllAsync(c);
+        var project = Assert.Single(_oa.Projects.Values);
+        Assert.Equal("aip:thin/app/dev", project.Name);
+        Assert.EndsWith("-cred-" + id.ToLowerInvariant(), Assert.Single(project.ServiceAccounts.Values).Name);
+        Assert.Equal(HttpStatusCode.OK, (await ChatAsync(c, key, "chat")).Status);
     }
 
     [Fact]
@@ -177,7 +190,9 @@ public sealed class OpenAIProviderTests : IAsyncLifetime
         var second = await SendAsync(c, HttpMethod.Post, "/api/v1/projects/thin/apps/app/stages/dev/credentials", token, new { label = "second" });
         Assert.Equal(HttpStatusCode.Created, second.Status);
         var project = Assert.Single(_oa.Projects.Values);
-        Assert.Equal([first, second.Body!["id"]!.GetValue<string>()], project.ServiceAccounts.Values.Select(a => a.Name).Order(StringComparer.Ordinal));
+        // Named after the credential, under this platform instance's prefix: the platform's proof the account is its own.
+        Assert.Equal([first, second.Body!["id"]!.GetValue<string>()], project.ServiceAccounts.Values.Select(a => a.Name[(a.Name.IndexOf("-cred-", StringComparison.Ordinal) + 6)..]).Order(StringComparer.Ordinal), StringComparer.OrdinalIgnoreCase);
+        Assert.All(project.ServiceAccounts.Values, a => Assert.StartsWith("aipp-", a.Name));
         Assert.Equal(2, project.Keys.Count);
 
         await RegisterAllAsync(c, "thin", "other-app");
@@ -235,7 +250,7 @@ public sealed class OpenAIProviderTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Revoke_deletes_the_key_and_the_account_and_leaves_the_project_because_it_cannot_be_deleted()
+    public async Task Revoke_deletes_the_key_and_the_account_and_archives_the_project_when_it_was_the_last_credential()
     {
         var (_, c) = Platform(Seed());
         var (token, key, id) = await RegisterAllAsync(c);
@@ -245,16 +260,17 @@ public sealed class OpenAIProviderTests : IAsyncLifetime
         var project = Assert.Single(_oa.Projects.Values);
         Assert.Empty(project.Keys);
         Assert.Empty(project.ServiceAccounts);
-        Assert.Null(project.ArchivedAt);   // archiving is permanent; the registration may mint again tomorrow
-        Assert.DoesNotContain(_oa.AdminCalls, call => call.Contains("/archive"));
+        // Projects cannot be deleted, only archived: the last credential gone, the project is archived so it cannot be
+        // used again and stops counting against the organisation.
+        Assert.NotNull(project.ArchivedAt);
         Assert.Equal(HttpStatusCode.Unauthorized, (await ChatAsync(c, key, "chat")).Status);
         Assert.Equal(HttpStatusCode.Unauthorized, (await SendAsync(_openai!.GetTestClient(), HttpMethod.Post, "/v1/chat/completions", value, new { model = "gpt-5-mini", messages = Array.Empty<object>() })).Status);
 
-        // The next key of the same registration lands in the same project.
+        // The next key of the same registration gets a new project of the same name; the archived one is not reused.
         var again = await SendAsync(c, HttpMethod.Post, "/api/v1/projects/thin/apps/app/stages/dev/credentials", token, new { label = "again" });
         Assert.Equal(HttpStatusCode.Created, again.Status);
-        Assert.Single(_oa.Projects);
-        Assert.Single(project.Keys);
+        Assert.Equal(2, _oa.Projects.Count);
+        Assert.Single(_oa.Projects.Values.Single(p => p.ArchivedAt is null).Keys);
     }
 
     // ---- repair ----
@@ -350,7 +366,7 @@ public sealed class OpenAIProviderTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task A_limit_openai_enforces_reaches_the_caller_in_openais_shape_and_names_the_organisation()
+    public async Task A_limit_openai_enforces_reaches_the_caller_as_the_platforms_429_without_openais_ids()
     {
         var (_, c) = Platform(Seed("passthrough"));
         var token = await TokenAsync(c, Mikkel);
@@ -358,14 +374,14 @@ public sealed class OpenAIProviderTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, (await ChatAsync(c, key, "chat")).Status);
         var limited = await ChatAsync(c, key, "chat");
         Assert.Equal((HttpStatusCode)429, limited.Status);
-        // Not `token_limit_exceeded` and no `ai-platform-limit` (spec §9.7): the platform has not read any usage yet.
-        Assert.Equal("rate_limit_exceeded", limited.Body!["error"]!["code"]!.GetValue<string>());
+        // OpenAI's rate limit is classified and answered by the platform: not `token_limit_exceeded` (that is a monthly
+        // budget, spec §9.7), with OpenAI's Retry-After, and without the organisation and project OpenAI names (§9.8).
+        Assert.NotEqual("token_limit_exceeded", (string?)limited.Body!["error"]!["code"]);
         Assert.False(limited.Response.Headers.Contains("ai-platform-limit"));
         Assert.True(limited.Response.Headers.Contains("Retry-After"));
-        // And passthrough cannot take the upstream's identifiers out of a body it does not read (spec §9.8).
-        var message = limited.Body["error"]!["message"]!.GetValue<string>();
-        Assert.Contains(_oa.Organization, message);
-        Assert.Contains(_oa.Projects.Values.Single().Id, message);
+        var text = limited.Body.ToJsonString();
+        Assert.DoesNotContain(_oa.Organization, text);
+        Assert.DoesNotContain(_oa.Projects.Values.Single().Id, text);
     }
 
     // ---- usage ----
@@ -417,7 +433,7 @@ public sealed class OpenAIProviderTests : IAsyncLifetime
     [Fact]
     public async Task Usage_older_than_one_page_of_buckets_is_followed_and_reads_are_spaced_out()
     {
-        var (factory, _) = Platform(Seed("passthrough", settings: """{ "usageIntervalSeconds": "3600" }"""));
+        var (factory, _) = Platform(Seed("passthrough", settings: """{ "upstreamKeys": "project", "projectName": "aip", "usageIntervalSeconds": "3600" }"""));
         var provider = factory.Services.GetServices<INativeKeyProvider>().OfType<OpenAIProvider>().Single();
         var upstream = factory.Services.GetRequiredService<EmulatorConfig>().FindUpstream("openai")!;
         var minted = await provider.EnsureAsync(Request(upstream, "cred_old"), Ct);

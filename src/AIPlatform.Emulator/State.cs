@@ -230,6 +230,12 @@ public sealed class StateDocument
     /// registration's requests to (e.g. an Anthropic user profile). Not a secret; never served to a caller.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, Dictionary<string, AttributionRecord>>? NativeAttribution { get; set; }
+
+    /// <summary>upstream id → objects a native provider created at the upstream (projects, service accounts): its
+    /// proof of ownership. A provider changes or deletes only what is recorded here (or what it can otherwise prove
+    /// is its own), never what it merely finds by name. No secrets.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, List<NativeObjectRecord>>? NativeObjects { get; set; }
 }
 
 /// <summary>One registration's attribution id at one upstream (<see cref="StateDocument.NativeAttribution"/>).</summary>
@@ -242,12 +248,39 @@ public sealed class AttributionRecord
     public DateTimeOffset CreatedAt { get; set; }
 }
 
+/// <summary>One object a native provider created at an upstream (<see cref="StateDocument.NativeObjects"/>).</summary>
+public sealed class NativeObjectRecord
+{
+    /// <summary>What it is at the upstream, e.g. <c>project</c> or <c>service_account</c>.</summary>
+    public string Kind { get; set; } = "";
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    /// <summary>The object it lives in (a service account's project), when it has one.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Parent { get; set; }
+    /// <summary>The provider's key mode it was made for, e.g. <c>pool</c>.</summary>
+    public string Mode { get; set; } = "";
+    /// <summary>The registration (project/app/stage) it was made for, when it was made for one.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Registration { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
+    /// <summary>Gone at the upstream (deleted, or archived where that is all the upstream allows).</summary>
+    public bool Gone { get; set; }
+    /// <summary>Taken over from state written before the platform recorded what it created: proof enough to manage the
+    /// keys the platform's own state refers to, never enough for an irreversible change such as archiving.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Adopted { get; set; }
+}
+
 /// <summary>One key of a provider-owned pool (<see cref="StateDocument.NativePools"/>).</summary>
 public sealed class PooledKeyRecord
 {
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
     public string Secret { get; set; } = "";
+    /// <summary>The upstream object the key belongs to, when the upstream keeps keys under one (a service account).</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Account { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     /// <summary>Set when rotated out: no longer picked, deleted upstream after this time.</summary>
     public DateTimeOffset? RetireAt { get; set; }

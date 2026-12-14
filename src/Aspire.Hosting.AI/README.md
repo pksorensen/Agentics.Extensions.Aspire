@@ -79,6 +79,59 @@ only. Exposing upstream keys is an open question for spec Draft 3 and is not imp
 `samples/ai-platform/hetzner` is a runnable demo. The older `WithHetzner(key, m => m.Model(...))` overload stays:
 a chat-only upstream with no key management.
 
+## OpenAI as the model source: `WithOpenAI(apiKey, o => …)`
+
+OpenAI (`https://api.openai.com/v1`: Chat Completions, Responses, Embeddings; there is no Messages API) with the
+same toggle for how the platform holds OpenAI keys:
+
+```csharp
+var openAiKey = builder.AddParameter("openai-key", secret: true);         // a project key (shared mode only)
+var openAiAdmin = builder.AddParameter("openai-admin-key", secret: true); // an organisation admin key, sk-admin-…
+
+ai.WithOpenAI(openAiKey, o =>                       // null instead of openAiKey when the platform mints every key
+{
+    o.AdminKey = openAiAdmin;
+    o.UpstreamKeys = OpenAIUpstreamKeys.PerRegistration(usdPerMillionTokens: 2.00m);   // or .Shared, .Pool(2), …
+    o.Models(m => m.Add("chat-fast", "gpt-6.1-terra")
+                   .Add("chat-big", "gpt-6.2-sol")
+                   .Embeddings("embed", "text-embedding-3-small")
+                   .Default("chat", "chat-fast"));
+});
+```
+
+| `UpstreamKeys` | What the platform does |
+| --- | --- |
+| `Shared` (default) | Every request uses `openAiKey`. No admin key. |
+| `Pool(n, rotateEvery?, spendLimitUsd?)` | `n` service accounts with one key each in one platform project; spreads requests, skips a rate-limited key, parks a key whose own spend limit OpenAI reports as `enforcing`, rotates new-key-first. |
+| `PerRegistration(usdPerMillionTokens?, spendLimitUsd = 10)` | One service account and key per registration (1:1) with a monthly hard spend limit of `tokensPerMonth` × price, in whole US cents rounded up; deleted on suspend (OpenAI cannot disable a key) and on the last revoke, minted again on resume; a grant change puts a drifted limit back. |
+| `ProjectPerRegistration(usdPerMillionTokens?, spendLimitUsd?)` | One OpenAI project per registration, its model allowlist the grant and its rate limits the registration's; one service account per credential. A spend limit only from price × `tokensPerMonth` or an explicit `spendLimitUsd`, else none. Projects can only be archived, never deleted: each registration leaves one behind. This is what `WithOpenAIProjects` declares. |
+
+**Flipping the toggle** on the same data directory strands nothing, but only while the platform runs. Its first
+maintenance pass (the key loop starts it at once, beside the first requests; until it has run, a credential's old
+key, still valid at OpenAI, may carry a request, which the platform's own grant check still covers) deletes the
+service accounts an earlier mode left in the platform project (at once when they are recorded for that mode; an
+unrecorded one with the platform's prefix once it is two minutes old, on the first loop turn after that), revokes every credential's project-mode key (and archives that project when the platform
+created it), and clears the credentials' old keys so the current mode mints its own. Projects adopted from state
+written before the platform recorded what it creates are managed but never archived.
+
+Pool and per-registration keys live in one project the platform creates (`aipp-{instance}-{upstream}`, allowlisted to
+the catalogue's models), or in an operator's project (`o.ProjectId = "proj_…"`), whose model permissions and rate
+limits the platform then never changes. **OpenAI projects and service accounts carry no labels**, so ownership is the
+platform's own record: it changes or deletes only what it created, as recorded in its data directory or named by a
+credential's own key reference, re-reads the name first, never adopts a project by name, and never touches users, invites, admin keys or organisation settings.
+A platform whose data directory was lost cannot see its old service accounts: delete them in the OpenAI dashboard.
+The admin key itself is organisation-wide, so give the platform an organisation of its own where that matters.
+
+Errors are classified by OpenAI's codes: a model the key may not use (`404`/`403 model_not_found`) is a `502`; a
+`429 insufficient_quota` or a spend-limit refusal is `429 token_limit_exceeded` (`tokensPerMonth`); any other `429`
+is the platform's own `429` with OpenAI's `Retry-After`. Relayed error bodies lose anything key-shaped (`sk-…`, also
+OpenAI's masked `sk-svcac*******abcd`) and organisation and project ids. `GET /api/v1/admin/upstreams/openai/native-usage`
+gives admins month-to-date usage and cost per platform key (from `/organization/usage/*` and `/organization/costs`).
+
+**An OpenAI key never reaches a consumer**: apps get `aip_` keys only. Exposing upstream keys is an open question
+for spec Draft 3 and is not implemented. `WithOpenAI(key, m => m.Model(...))` stays: a plain upstream with no key
+management.
+
 ## Sign-in at an Entra tenant: `WithSignIn`
 
 `WithUser` gives the platform a built-in sign-in page (`/idp`) where picking a name is the
