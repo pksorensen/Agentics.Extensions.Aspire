@@ -705,7 +705,7 @@ public sealed class AnthropicProviderTests : IAsyncLifetime
         // Retry-After to the access date, and no protocol limit named (spec §9.7 limits are per registration).
         var capped = await Messages(c, key, Body("chat-fast", "[[fake:spend-cap]]"));
         Assert.Equal(HttpStatusCode.ServiceUnavailable, capped.Status);
-        Assert.Equal("api_error", capped.Body!["error"]!["type"]!.GetValue<string>());
+        Assert.Equal("overloaded_error", capped.Body!["error"]!["type"]!.GetValue<string>());   // §9.8: upstream_budget_exhausted
         Assert.DoesNotContain("token_limit_exceeded", capped.Body!["error"]!["message"]!.GetValue<string>());
         Assert.False(capped.Response.Headers.Contains("ai-platform-limit"));
         Assert.True(int.Parse(capped.Response.Headers.GetValues("Retry-After").Single()) > 0);

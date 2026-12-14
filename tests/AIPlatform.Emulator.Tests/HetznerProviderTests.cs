@@ -356,7 +356,7 @@ public sealed class HetznerProviderTests : IAsyncLifetime
         // so 503 with Retry-After and no protocol limit named, on both surfaces. (Registration mode: see below.)
         var cap = await Post(c, key, "/openai/v1/chat/completions", Chat("chat", "[[fake:cap]]"));
         Assert.Equal(HttpStatusCode.ServiceUnavailable, cap.Status);
-        Assert.Null((string?)cap.Body!["error"]!["code"]);
+        Assert.Equal("upstream_budget_exhausted", (string?)cap.Body!["error"]!["code"]);
         Assert.False(cap.Response.Headers.Contains("ai-platform-limit"));
         Assert.InRange(int.Parse(cap.Response.Headers.GetValues("Retry-After").Single(), CultureInfo.InvariantCulture), 1, 31 * 86400);
         var capMessages = await Post(c, key, "/anthropic/v1/messages", new { model = "chat-de", max_tokens = 8, messages = new[] { new { role = "user", content = "x" } } }, anthropicStyle: true);

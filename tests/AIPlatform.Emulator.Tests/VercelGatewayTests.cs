@@ -372,8 +372,8 @@ public sealed class VercelGatewayTests : IAsyncLifetime
         // A key budget (402 quota_for_entity_exceeded): the operator's, not this registration's monthly limit (§9.7).
         var broke = await Post(c, key, "/openai/v1/chat/completions", Chat("chat-fast", "[[vercel:402]]"));
         Assert.Equal(HttpStatusCode.ServiceUnavailable, broke.Status);
-        Assert.Null(broke.Body!["error"]!["code"]?.GetValue<string>());
-        Assert.Equal("api_error", broke.Body["error"]!["type"]!.GetValue<string>());
+        Assert.Equal("upstream_budget_exhausted", broke.Body!["error"]!["code"]?.GetValue<string>());   // §9.8 [D9.7-6]
+        Assert.Equal("server_error", broke.Body["error"]!["type"]!.GetValue<string>());
         Assert.Equal("120", broke.Response.Headers.GetValues("Retry-After").Single());
         Assert.False(broke.Response.Headers.Contains("ai-platform-limit"));
 
@@ -381,7 +381,7 @@ public sealed class VercelGatewayTests : IAsyncLifetime
         _gw.Keys[Shared].Balance = 0;
         var empty = await Post(c, key, "/anthropic/v1/messages", new { model = "chat-fast", max_tokens = 16, messages = new[] { new { role = "user", content = "Hej" } } }, anthropicStyle: true);
         Assert.Equal(HttpStatusCode.ServiceUnavailable, empty.Status);
-        Assert.Equal("api_error", empty.Body!["error"]!["type"]!.GetValue<string>());
+        Assert.Equal("overloaded_error", empty.Body!["error"]!["type"]!.GetValue<string>());   // §9.8: upstream_budget_exhausted on Messages
         Assert.DoesNotContain("token_limit_exceeded", empty.Body["error"]!["message"]!.GetValue<string>());
         Assert.False(empty.Response.Headers.Contains("ai-platform-limit"));
         _gw.Keys[Shared].Balance = 5;
@@ -584,7 +584,7 @@ public sealed class VercelGatewayTests : IAsyncLifetime
         // The revoked key is still parked; with both refused, the caller hears the gateway's verdict in protocol terms.
         var both = await Post(c, key, "/openai/v1/chat/completions", Chat("chat-fast"));
         Assert.Equal(HttpStatusCode.ServiceUnavailable, both.Status);
-        Assert.Null(both.Body!["error"]!["code"]?.GetValue<string>());   // the account's budget, not the registration's limit
+        Assert.Equal("upstream_budget_exhausted", both.Body!["error"]!["code"]?.GetValue<string>());   // the account's budget, not the registration's limit
 
         var admin = await TokenAsync(c, Anders, "ai.develop ai.admin");
         var report = await SendAsync(c, HttpMethod.Get, "/api/v1/admin/upstreams/vercel/native-usage", admin);
@@ -817,8 +817,26 @@ public sealed class VercelGatewayTests : IAsyncLifetime
     [InlineData("\"inferenceRegion\": \"mars\"", "inferenceRegion 'mars'")]
     [InlineData("\"attribution\": \"yes\"", "must be true or false")]
     [InlineData("\"tags\": \"a\"", "unknown Vercel setting 'tags'")]
+    [InlineData("\"budgetUsd\": \"5\"", "upstreamKeys is not registration")]
+    [InlineData("\"upstreamKeys\": \"pool\", \"poolKeyVariables\": \"VERCEL_KEY_2\", \"readySeconds\": \"3\"", "upstreamKeys is not registration")]
     public void A_bad_setting_stops_the_platform_at_start(string settings, string expected) =>
         Assert.Contains(expected, StartFails(Seed(settings)).ToString());
+
+    [Theory]
+    [InlineData("vck_TangkraftAccountIsAGatewayKey0000000000000000000", "", "holds an AI Gateway key")]
+    [InlineData("emu_acct_tangkraft", ", \"readySeconds\": \"31\"", "at most 30")]
+    [InlineData("emu_acct_tangkraft", ", \"budgetUsd\": \"0.50\"", "budgetUsd")]
+    [InlineData("emu_acct_tangkraft", ", \"keyPrefix\": \"AIPP_\"", "keyPrefix")]
+    [InlineData("emu_acct_tangkraft", ", \"upstreamKeys\": \"per-key\"", "Use shared, pool or registration")]
+    public void A_bad_registration_setting_stops_the_platform_at_start(string accountToken, string settings, string expected)
+    {
+        var seed = Seed("\"upstreamKeys\": \"registration\"" + settings, native: "\"adminKeyVariable\": \"VERCEL_ACCOUNT\",");
+        if (settings.Contains("per-key", StringComparison.Ordinal)) seed = Seed("\"upstreamKeys\": \"per-key\"", native: "\"adminKeyVariable\": \"VERCEL_ACCOUNT\",");
+        var e = StartFails(seed, new() { ["VERCEL_ACCOUNT"] = accountToken }).ToString();
+        Assert.Contains(expected, e);
+        Assert.DoesNotContain("vck_", e);
+        Assert.DoesNotContain("emu_acct_", e);
+    }
 
     [Fact]
     public void Passthrough_is_refused_because_only_the_full_data_plane_removes_the_callers_routing() =>

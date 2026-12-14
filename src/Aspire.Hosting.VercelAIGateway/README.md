@@ -47,6 +47,18 @@ ai.WithVercelAIGateway(vercel, v =>
 The platform adopts the emulator's catalogue at start (prices, context window, eligibility) as it does the
 real gateway's, and waits for the emulator.
 
+A key per registration takes a Vercel account access token, which the resource holds with `WithAccountToken()`
+(`Parameters:vercel-account-token`; under `RunAsEmulator` the emulator makes one up and accepts only it):
+
+```csharp
+var vercel = builder.AddVercelAIGateway("vercel").WithAccountToken().RunAsEmulator();
+ai.WithVercelAIGateway(vercel, v =>
+{
+    v.UpstreamKeys = VercelUpstreamKeys.PerRegistration(budgetUsd: 5);   // WithAccountToken is implied here
+    v.Models(m => m.Add("chat-fast", "openai/gpt-5-mini"));
+});
+```
+
 ## The settings a platform needs
 
 | Setting | Real | Emulator | From the resource |
@@ -54,6 +66,8 @@ real gateway's, and waits for the emulator.
 | OpenAI-compatible base URL | `https://ai-gateway.vercel.sh/v1` | `http://localhost:{port}/v1` | `vercel.Resource.BaseUrl` (`ReferenceExpression`) |
 | Anthropic base URL (the root) | `https://ai-gateway.vercel.sh` | `http://localhost:{port}` | `vercel.Resource.RootUrl`, or `RootUrlLiteral` (string; null on a dynamic port) |
 | Key | `Parameters:vercel-key` | seeded | `vercel.Resource.ApiKey`; pool keys in `vercel.Resource.Keys` |
+| Account token (`WithAccountToken`) | `Parameters:vercel-account-token` | made up, `emu_acct_…` | `vercel.Resource.AccountToken` |
+| Account API | `https://api.vercel.com` | the emulator's root (same port) | `vercel.Resource.AccountApiUrlLiteral` (null on a dynamic port) |
 
 ## Emulator knobs
 
@@ -67,6 +81,8 @@ All on `RunAsEmulator(e => …)`. The defaults are a free-tier (hobby) team as m
 | `WithPaidOnlyModels(ids…)` | `anthropic/claude-haiku-5.5`, `openai/text-embedding-3-small` | 403 "Free tier users…" on the free tier. Empty: none. |
 | `WithSpendReport()` | off | `GET /v1/report` answers spend per `ai-reporting-user` instead of 403. |
 | `WithKeyBudget(keyName, usd)` | none | A key past its budget answers 402 `quota_for_entity_exceeded`. |
+| `WithKeyActivationDelay(ms)` | 0 | A key minted through `/v1/api-keys` answers 401 for this long. Live: usable at the first try, 0.9–1.3 s after the mint. |
+| `WithKeyRevocationDelay(ms)` | 0 | A key deleted through `/v1/api-keys/{id}` keeps answering for this long. Live: 66–77 s. |
 | `WithModel(id, …)`, `WithOnlyAddedModels()` | 7 models | Add to, replace in, or replace the built-in catalogue. |
 | `WithAttributionWriteCost(usd)` | 0.000075 | Added to a call carrying `ai-reporting-user`/`ai-reporting-tags`. |
 | `WithGenerationLookupDelay(ms)` | 0 | `GET /v1/generation` answers 404 "Usage event not found" for this long. |
@@ -114,7 +130,11 @@ hobby team could not show it.
 | `providerOptions.gateway.models` fallback | yes, same rule | documented |
 | 403 `no_providers_available` / `RestrictedModelsError` "Free tier users do not have access to this model…", with the failed routing attempt in `providerMetadata` | yes, configurable list | measured (chat, Messages, embeddings) |
 | Free tier: 5 requests a minute per model, then 429 `rate_limit_exceeded` / `RateLimitExceededError` with `Retry-After` and the failed routing attempt in `providerMetadata` | yes, team-wide sliding window, `Retry-After` computed from it; configurable, 0 = off | measured (body and header); whether the window is per key or per team was not measured |
-| 402 `insufficient_funds` (no credit) and 402 `quota_for_entity_exceeded` (key budget) | yes | documented; never seen live |
+| 402 `insufficient_funds` (no credit) | yes | documented; never seen live |
+| 402 `quota_for_entity_exceeded` (key budget spent): OpenAI-shaped `{error:{message,type}}` on every path including `/v1/messages`, no `code`, no `param`, no `Retry-After`; checked at admission only (a request admitted under the budget runs to the end, streamed or not, so a key overshoots by up to one request); a raised budget reopens the key at the next request | yes, the measured message | measured 2026-12-14 (a $1 key spent to $1.065; spend shows 4–10 s late at Vercel, at once here) |
+| Account API (`api.vercel.com`, account access token): `GET /v2/teams`; `GET /v1/api-keys` (`id`, `name`, 6-character `partialKey`, `purpose`, `teamId`, `projectId`, `expiresAt`, `activeAt` = `createdAt` in ms, `metadata.spendAttribution`, `quota` when budgeted; `quotaEnrichment: "ok"`); `POST /v1/api-keys` `{purpose, name, aiGatewayQuota:{limitAmount ≥ 1, refreshPeriod}}` → `{apiKeyString, apiKey}`; `PATCH /v1/api-keys/{id}/quota` (`limitAmount`, `refreshPeriod`, `active`); `PATCH /v1/api-keys/{id}` (name, metadata); `DELETE` → 204, gone from the list at once | yes; seeded keys are listed too, with stable ids | measured 2026-12-14; error bodies (400/403/404) are the emulator's own, Vercel's wording was not captured |
+| `quota.active: false` switches the budget off, not the key | yes | measured |
+| A minted key works within about a second; a deleted key keeps working 66–77 s | yes, with `WithKeyActivationDelay`/`WithKeyRevocationDelay` (default 0) | measured 2026-12-14 |
 | Gateway headers on every answer: `Server: Vercel`, `x-vercel-id`, `x-vercel-cache`, `x-matched-path`, `cache-control`, CORS lists, HSTS | yes | measured |
 | `ai-reporting-user`/`ai-reporting-tags`: recorded per request, `surcharge_cost` and `reporting_tag_write_cost` 0.000075 added | yes | measured |
 | `GET /v1/credits`: `balance`, `total_used` as strings, `token_pass: null` | yes, falling with every call | measured |
@@ -126,9 +146,8 @@ hobby team could not show it.
 
 **Not emulated:**
 
-- **Account key management** (`api.vercel.com`: creating, listing, revoking AI Gateway keys, budgets and quotas
-  through the Vercel REST API). It takes a Vercel account access token, not an AI Gateway key, and was not
-  measured. Pending: keys here are seeded by the AppHost and managed through `/_emulator/keys`.
+- The rest of the account API (projects, members, user-scoped tokens, `expiresAt`, leak detection) and
+  `refreshPeriod` resets: a `daily`/`weekly`/`monthly` budget is stored and listed but its spend never resets here.
 - Real model output, tool calls, reasoning and `thinking` blocks: every answer is a deterministic text,
   "Emulated reply from {model}." On the real gateway, gpt-5-mini on `/v1/messages` answers with a `thinking`
   block whose signature names the serving cloud; the emulator does not reproduce it.

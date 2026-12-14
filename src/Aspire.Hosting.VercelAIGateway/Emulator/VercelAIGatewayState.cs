@@ -8,14 +8,28 @@ namespace Aspire.Hosting.VercelAIGateway.Emulator;
 /// and nothing it guards is real.</summary>
 internal sealed class VercelAIGatewayKey
 {
+    /// <summary>The account API's id (<c>GET /v1/api-keys</c>).</summary>
+    public string Id { get; set; } = "";
     public string Name { get; set; } = "";
     public string Key { get; set; } = "";
     public decimal? BudgetUsd { get; set; }
     public decimal SpentUsd { get; set; }
     public bool Revoked { get; set; }
     public int Requests { get; set; }
+    /// <summary>Minted through the account API (not seeded).</summary>
+    public bool Minted { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
+    /// <summary>When a minted key starts to work (<see cref="VercelAIGatewayBehaviour.KeyActivationDelayMs"/>).</summary>
+    public DateTimeOffset ActiveAt { get; set; }
+    /// <summary>Deleted through the account API: gone from the list at once, refused from this moment on
+    /// (<see cref="VercelAIGatewayBehaviour.KeyRevocationDelayMs"/> after the delete).</summary>
+    public DateTimeOffset? RefusedFrom { get; set; }
+    public string RefreshPeriod { get; set; } = "none";
+    /// <summary><c>quota.active</c>: false switches off the budget, not the key (measured).</summary>
+    public bool QuotaActive { get; set; } = true;
 
     public string Prefix => Key.Length >= 12 ? Key[..12] : Key;
+    public bool Deleted => RefusedFrom is not null;
 }
 
 /// <summary>A failure the next matching requests get instead of an answer (<c>POST /_emulator/faults</c>).</summary>
@@ -83,6 +97,8 @@ internal sealed class VercelAIGatewayState
     public VercelAIGatewayState(VercelAIGatewaySeed seed, string? dataDir, TimeProvider time)
     {
         _time = time;
+        AccountToken = string.IsNullOrEmpty(seed.AccountToken) ? null : seed.AccountToken;
+        TeamId = seed.TeamId;
         Behaviour = seed.Behaviour ?? new VercelAIGatewayBehaviour();
         Catalogue = VercelAIGatewayCatalog.Build(Behaviour);
         _granted = Behaviour.BalanceUsd;
@@ -106,6 +122,8 @@ internal sealed class VercelAIGatewayState
     }
 
     public VercelAIGatewayBehaviour Behaviour { get; private set; }
+    public string? AccountToken { get; }
+    public string TeamId { get; }
     public List<VercelAIGatewayModelSeed> Catalogue { get; private set; }
     public DateTimeOffset Now => _time.GetUtcNow();
 
@@ -127,7 +145,9 @@ internal sealed class VercelAIGatewayState
         {
             var key = _keys.FirstOrDefault(k => CryptographicOperations.FixedTimeEquals(
                 System.Text.Encoding.UTF8.GetBytes(k.Key), System.Text.Encoding.UTF8.GetBytes(presented)));
-            return key is { Revoked: false } ? key : null;
+            var now = _time.GetUtcNow();
+            if (key is null || key.Revoked || now < key.ActiveAt || key.RefusedFrom is { } from && now >= from) return null;
+            return key;
         }
     }
 
@@ -163,6 +183,63 @@ internal sealed class VercelAIGatewayState
             return true;
         }
     }
+
+    // ---- the account API (/v1/api-keys): keys the platform mints ----
+
+    /// <summary>The account token, compared in fixed time.</summary>
+    public bool AccountTokenMatches(string? presented) =>
+        AccountToken is not null && presented is not null
+        && CryptographicOperations.FixedTimeEquals(System.Text.Encoding.UTF8.GetBytes(AccountToken), System.Text.Encoding.UTF8.GetBytes(presented));
+
+    /// <summary>The keys the account API lists: every key not deleted, seeded ones included.</summary>
+    public IReadOnlyList<VercelAIGatewayKey> ListedKeys { get { lock (_gate) return _keys.Where(k => !k.Deleted).ToList(); } }
+
+    public VercelAIGatewayKey Mint(string name, decimal? limit, string refreshPeriod)
+    {
+        lock (_gate)
+        {
+            var now = _time.GetUtcNow();
+            var key = new VercelAIGatewayKey
+            {
+                Id = NewKeyId(), Name = name, Key = NewKey(), BudgetUsd = limit, RefreshPeriod = refreshPeriod, Minted = true,
+                CreatedAt = now, ActiveAt = now.AddMilliseconds(Behaviour.KeyActivationDelayMs),
+            };
+            _keys.Add(key);
+            Save();
+            return key;
+        }
+    }
+
+    public VercelAIGatewayKey? FindListed(string id) { lock (_gate) return _keys.FirstOrDefault(k => k.Id == id && !k.Deleted); }
+
+    /// <summary>Gone from the list at once; refused after <see cref="VercelAIGatewayBehaviour.KeyRevocationDelayMs"/>.</summary>
+    public bool Delete(string id)
+    {
+        lock (_gate)
+        {
+            var key = _keys.FirstOrDefault(k => k.Id == id && !k.Deleted);
+            if (key is null) return false;
+            key.RefusedFrom = _time.GetUtcNow().AddMilliseconds(Behaviour.KeyRevocationDelayMs);
+            Save();
+            return true;
+        }
+    }
+
+    public void SetQuota(VercelAIGatewayKey key, decimal? limit, string? refreshPeriod, bool? active)
+    {
+        lock (_gate)
+        {
+            if (limit is not null) key.BudgetUsd = limit;
+            if (refreshPeriod is not null) key.RefreshPeriod = refreshPeriod;
+            if (active is not null) key.QuotaActive = active.Value;
+            Save();
+        }
+    }
+
+    public void Rename(VercelAIGatewayKey key, string name) { lock (_gate) { key.Name = name; Save(); } }
+
+    /// <summary>An id in the account API's shape (opaque, 24 characters).</summary>
+    private static string NewKeyId() => RandomNumberGenerator.GetString("abcdefghijklmnopqrstuvwxyz0123456789", 24);
 
     public void AddFault(VercelAIGatewayFault fault) { lock (_gate) _faults.Add(fault); }
     public void ClearFaults() { lock (_gate) _faults.Clear(); }
@@ -259,8 +336,11 @@ internal sealed class VercelAIGatewayState
     {
         if (string.IsNullOrWhiteSpace(seed.Name) || string.IsNullOrWhiteSpace(seed.Key))
             throw new InvalidOperationException("A seeded key needs a name and a key.");
-        var existing = _keys.FirstOrDefault(k => k.Name == seed.Name);
-        if (existing is null) _keys.Add(existing = new VercelAIGatewayKey { Name = seed.Name });
+        var existing = _keys.FirstOrDefault(k => k.Name == seed.Name && !k.Minted);
+        if (existing is null) _keys.Add(existing = new VercelAIGatewayKey { Name = seed.Name, CreatedAt = _time.GetUtcNow() });
+        // A stable id per seeded name, so the account API lists the same key across runs.
+        existing.Id = Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes("seeded\n" + seed.Name)))[..24];
+        existing.RefusedFrom = null;
         existing.Key = seed.Key;
         existing.BudgetUsd = seed.BudgetUsd;
         // A seeded key exists when the emulator starts, whatever a test did to it in an earlier run.
@@ -268,7 +348,10 @@ internal sealed class VercelAIGatewayState
     }
 
     private sealed record Persisted(decimal TotalUsedUsd, decimal GrantedUsd, decimal SeededBalanceUsd, List<PersistedKey> Keys, Dictionary<string, VercelAIGatewaySpend> SpendByUser);
-    private sealed record PersistedKey(string Name, decimal SpentUsd, bool Revoked, int Requests);
+    /// <summary>A seeded key is kept without its value (the seed brings it); a minted one with its value, its id and its
+    /// budget, so the platform's keys outlive an emulator restart as they would at Vercel. Deleted keys are not kept.</summary>
+    private sealed record PersistedKey(string Name, decimal SpentUsd, bool Revoked, int Requests,
+        string? Id = null, string? Key = null, decimal? BudgetUsd = null, DateTimeOffset? CreatedAt = null, string? RefreshPeriod = null, bool QuotaActive = true);
 
     private void Load()
     {
@@ -281,7 +364,13 @@ internal sealed class VercelAIGatewayState
         // A changed seed balance starts over from the new one; the same seed keeps any top-up made since.
         _granted = stored.SeededBalanceUsd == Behaviour.BalanceUsd ? stored.GrantedUsd : Behaviour.BalanceUsd + stored.TotalUsedUsd;
         foreach (var k in stored.Keys ?? [])
-            _keys.Add(new VercelAIGatewayKey { Name = k.Name, SpentUsd = k.SpentUsd, Revoked = k.Revoked, Requests = k.Requests });
+            _keys.Add(new VercelAIGatewayKey
+            {
+                Name = k.Name, SpentUsd = k.SpentUsd, Revoked = k.Revoked, Requests = k.Requests,
+                Minted = k.Key is not null, Id = k.Id ?? "", Key = k.Key ?? "", BudgetUsd = k.BudgetUsd,
+                CreatedAt = k.CreatedAt ?? _time.GetUtcNow(), ActiveAt = k.CreatedAt ?? _time.GetUtcNow(),
+                RefreshPeriod = k.RefreshPeriod ?? "none", QuotaActive = k.QuotaActive,
+            });
         foreach (var (user, spend) in stored.SpendByUser ?? []) _spendByUser[user] = spend;
     }
 
@@ -292,7 +381,9 @@ internal sealed class VercelAIGatewayState
         {
             // Keys loaded from an earlier run but no longer seeded have no key value: they are not kept.
             var persisted = new Persisted(_totalUsed, _granted, Behaviour.BalanceUsd,
-                _keys.Where(k => k.Key.Length > 0).Select(k => new PersistedKey(k.Name, k.SpentUsd, k.Revoked, k.Requests)).ToList(),
+                _keys.Where(k => k.Key.Length > 0 && !k.Deleted).Select(k => k.Minted
+                    ? new PersistedKey(k.Name, k.SpentUsd, k.Revoked, k.Requests, k.Id, k.Key, k.BudgetUsd, k.CreatedAt, k.RefreshPeriod, k.QuotaActive)
+                    : new PersistedKey(k.Name, k.SpentUsd, k.Revoked, k.Requests)).ToList(),
                 new Dictionary<string, VercelAIGatewaySpend>(_spendByUser, StringComparer.Ordinal));
             var temp = _file + ".tmp";
             File.WriteAllText(temp, JsonSerializer.Serialize(persisted, FileJson));

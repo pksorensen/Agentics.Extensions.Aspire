@@ -106,7 +106,7 @@ internal static class DataPlane
     {
         if (retryAfter is not null) context.Response.Headers.RetryAfter = retryAfter.Value.ToString();
         if (limit is not null) context.Response.Headers[ContextPrefix + "limit"] = limit;
-        var type = status switch
+        var type = code is "upstream_budget_exhausted" or "credential_not_ready" ? "overloaded_error" : status switch
         {
             400 or 413 or 422 => "invalid_request_error",
             401 => "authentication_error",

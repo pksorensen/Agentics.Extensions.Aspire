@@ -24,6 +24,18 @@ public static class AIGatewayVercelResourceExtensions
     /// strings only where they are known up front: the real gateway, or an emulator on a pinned port (null otherwise).
     /// Pool keys made with <c>AddKey</c> follow the resource when <c>RunAsEmulator</c> replaces them with seeded ones,
     /// whichever was called first. The platform waits for the emulator.</para>
+    /// <para><see cref="VercelOptions.AccountToken"/> defaults to the resource's (<c>WithAccountToken</c>), and with
+    /// <see cref="VercelUpstreamKeys.PerRegistration"/> the resource gets one if it has none: <c>{name}-account-token</c>,
+    /// a secret parameter, or under <c>RunAsEmulator</c> the emulator's own. The account API's URL is the emulator's
+    /// root then (it answers <c>/v1/api-keys</c> on the gateway's port), else <c>https://api.vercel.com</c>.</para>
+    /// <code>
+    /// var vercel = builder.AddVercelAIGateway("vercel").WithAccountToken().RunAsEmulator();
+    /// ai.WithVercelAIGateway(vercel, v =>
+    /// {
+    ///     v.UpstreamKeys = VercelUpstreamKeys.PerRegistration(budgetUsd: 5);
+    ///     v.Models(m => m.Add("chat-fast", "openai/gpt-5-mini"));
+    /// });
+    /// </code>
     /// </summary>
     [AspireExport("withVercelAIGatewayResource", MethodName = "withVercelAIGatewayResource", RunSyncOnBackgroundThread = true)]
     public static IResourceBuilder<AIGatewayResource> WithVercelAIGateway(this IResourceBuilder<AIGatewayResource> gateway,
@@ -35,16 +47,24 @@ public static class AIGatewayVercelResourceExtensions
         var resource = vercel.Resource;
         var app = gateway.ApplicationBuilder;
 
+        IResourceBuilder<ParameterResource>? ownAccountToken = null;
         gateway.WithVercelAIGateway(app.CreateResourceBuilder(resource.ApiKey), v =>
         {
             configure(v);
-            if (v.BaseUrl is not null)
-                throw new DistributedApplicationException($"Upstream '{name}' takes its URL from Vercel AI Gateway resource '{resource.Name}': leave BaseUrl unset.");
+            if (v.BaseUrl is not null || v.AccountApiUrl is not null)
+                throw new DistributedApplicationException($"Upstream '{name}' takes its URLs from Vercel AI Gateway resource '{resource.Name}': leave BaseUrl unset (and AccountApiUrl).");
+            ownAccountToken = v.AccountToken;
+            if (v.AccountToken is null && (v.UpstreamKeys ?? VercelUpstreamKeys.Shared).Mode == VercelKeyMode.PerRegistration && resource.AccountToken is null)
+                vercel.WithAccountToken();
+            if (v.AccountToken is null && resource.AccountToken is { } token) v.AccountToken = app.CreateResourceBuilder(token);
+            if (v.AccountToken is not null) v.AccountApiUrl = resource.AccountApiUrlLiteral ?? VercelAIGatewayResource.RealAccountApiUrl;
             // A stand-in only until the binding below takes over: the verb wants an absolute URL.
             v.BaseUrl = resource.RootUrlLiteral ?? AIGatewayVercelExtensions.GatewayUrl;
         }, name);
 
         var upstreams = gateway.Resource.Upstreams;
+        var withAdmin = upstreams.Single(u => u.Id == name).Native?.AdminKey is not null;
+        ParameterResource? Admin() => withAdmin ? ownAccountToken?.Resource ?? resource.AccountToken : null;
         // The neutral catalog, from the resource as it is now; stamped again before start, in case RunAsEmulator or
         // AddKey came after the verb. Unknown until start (an emulator on a dynamic port): null, as for Foundry.
         void Stamp()
@@ -55,6 +75,7 @@ public static class AIGatewayVercelResourceExtensions
             var native = declared.Native!;
             // A pool key the resource replaced (RunAsEmulator seeds them) is found again by its parameter name.
             var pool = native.PoolKeys?.Select(p => resource.Keys.Values.FirstOrDefault(k => k.Name == p.Name) ?? p).ToList();
+            var admin = Admin();
             upstreams[index] = declared with
             {
                 BaseUrl = root is null ? null : root + "/v1",
@@ -62,7 +83,11 @@ public static class AIGatewayVercelResourceExtensions
                 AnthropicAtStart = root is null,
                 ApiKeyParameter = resource.ApiKey.Name,
                 ApiKey = resource.ApiKey,
-                Native = native with { PoolKeys = pool, PoolKeyParameters = pool?.Select(p => p.Name).ToList() },
+                Native = native with
+                {
+                    PoolKeys = pool, PoolKeyParameters = pool?.Select(p => p.Name).ToList(),
+                    AdminUrl = admin is null ? null : resource.AccountApiUrlLiteral?.TrimEnd('/'), AdminKeyParameter = admin?.Name, AdminKey = admin,
+                },
             };
         }
         Stamp();
@@ -70,9 +95,10 @@ public static class AIGatewayVercelResourceExtensions
         gateway.Resource.UpstreamResourceBindings[name] = new AIGatewayResource.UpstreamResourceBinding(
             BaseUrl: () => resource.Emulator is { } e ? ReferenceExpression.Create($"{e.Endpoint}/v1") : $"{VercelAIGatewayResource.RealRootUrl}/v1",
             AnthropicBaseUrl: () => resource.Emulator is { } e ? ReferenceExpression.Create($"{e.Endpoint}") : VercelAIGatewayResource.RealRootUrl,
-            AdminUrl: () => null,
+            AdminUrl: () => Admin() is null ? null
+                : resource.Emulator is { } e ? ReferenceExpression.Create($"{e.Endpoint}") : VercelAIGatewayResource.RealAccountApiUrl,
             ApiKey: () => resource.ApiKey,
-            AdminKey: () => null);
+            AdminKey: () => Admin());
 
         // The platform waits for the emulator, whichever of RunAsEmulator was called first.
         app.Eventing.Subscribe<BeforeStartEvent>((_, _) =>

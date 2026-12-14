@@ -150,4 +150,53 @@ public sealed class VercelAIGatewayResourceHostingTests
         Assert.Contains("leave BaseUrl unset", Assert.ThrowsAny<Exception>(() =>
             ai.WithVercelAIGateway(vercel, v => { v.BaseUrl = "http://elsewhere.test"; Models(v); })).Message);
     }
+
+    [Fact]
+    public async Task Per_registration_against_the_emulator_uses_its_account_token_and_its_endpoint_as_the_account_api()
+    {
+        var (builder, ai) = Platform("perreg");
+        var vercel = builder.AddVercelAIGateway("vercel").RunAsEmulator(e => e.WithDataDir(DataDir("v-perreg")).WithKeyRevocationDelay(70_000));
+        ai.WithVercelAIGateway(vercel, v => { v.UpstreamKeys = VercelUpstreamKeys.PerRegistration(budgetUsd: 1); Models(v); });
+
+        var token = Assert.IsType<ParameterResource>(vercel.Resource.AccountToken);
+        Assert.Equal("vercel-account-token", token.Name);
+        Assert.StartsWith("emu_acct_", await token.GetValueAsync(default));
+        var upstream = ai.Resource.Catalog.Upstreams.Single(u => u.Id == "vercel");
+        Assert.Equal("vercel-account-token", upstream.Native!.AdminKeyParameter);
+        Assert.Null(upstream.Native.AdminUrl);   // a dynamic port: bound at start
+
+        var env = await EnvironmentAsync(ai);
+        var json = Assert.IsType<ReferenceExpression>(env["AIP_EMULATOR_JSON"]);
+        Assert.Contains(env.Values, v => ReferenceEquals(v, token));
+        Assert.DoesNotContain("emu_acct_", json.Format);
+        Assert.Contains("\"upstreamKeys\":\"registration\"", json.Format);
+
+        // The emulator is seeded with the same token, and with the delays asked for.
+        var emulatorEnv = new Dictionary<string, object>();
+        var runner = (IResourceWithEnvironment)vercel.Resource.Emulator!.Runner.Resource;
+        var context = new EnvironmentCallbackContext(new DistributedApplicationExecutionContext(DistributedApplicationOperation.Run), runner, emulatorEnv);
+        foreach (var callback in runner.Annotations.OfType<EnvironmentCallbackAnnotation>()) await callback.Callback(context);
+        var seed = JsonNode.Parse(emulatorEnv.Values.OfType<string>().Single(v => v.Contains("\"keys\"", StringComparison.OrdinalIgnoreCase)))!;
+        Assert.Equal(await token.GetValueAsync(default), seed["AccountToken"]?.GetValue<string>() ?? seed["accountToken"]!.GetValue<string>());
+        Assert.Equal(70_000, (seed["Behaviour"] ?? seed["behaviour"])!["KeyRevocationDelayMs"]?.GetValue<int>() ?? (seed["Behaviour"] ?? seed["behaviour"])!["keyRevocationDelayMs"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public void Per_registration_against_the_real_gateway_asks_for_an_account_token_parameter_whichever_order()
+    {
+        var (builder, ai) = Platform("perreg-real");
+        var vercel = builder.AddVercelAIGateway("vercel");
+        ai.WithVercelAIGateway(vercel, v => { v.UpstreamKeys = VercelUpstreamKeys.PerRegistration(); Models(v); });
+        var upstream = ai.Resource.Catalog.Upstreams.Single(u => u.Id == "vercel");
+        Assert.Equal(("vercel-account-token", "https://api.vercel.com"), (upstream.Native!.AdminKeyParameter, upstream.Native.AdminUrl));
+        Assert.Contains(builder.Resources, r => r is ParameterResource { Name: "vercel-account-token", Secret: true });
+
+        // Declared first, emulated after: the token becomes the emulator's.
+        var (b2, ai2) = Platform("perreg-order");
+        var v2 = b2.AddVercelAIGateway("vercel").WithAccountToken();
+        var real = v2.Resource.AccountToken;
+        v2.RunAsEmulator(e => e.WithDataDir(DataDir("v-perreg-order")));
+        Assert.NotSame(real, v2.Resource.AccountToken);
+        Assert.Single(b2.Resources.OfType<ParameterResource>(), p => p.Name == "vercel-account-token");
+    }
 }

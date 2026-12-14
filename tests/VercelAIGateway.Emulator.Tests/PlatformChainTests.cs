@@ -13,6 +13,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using AIPlatform.Emulator.Native;
 
 namespace VercelAIGateway.Emulator.Tests;
 
@@ -33,6 +34,7 @@ public sealed class PlatformChainTests : IAsyncLifetime
     private const string PlatformUrl = "http://localhost:7300";
     private const string Mikkel = "mikkel.lund@tangkraft.test";
     private const string Anders = "anders.berg@tangkraft.test";
+    private const string AccountToken = "emu_acct_tangkraftchain00000000000000000000000";
 
     private WebApplication? _vercel;
     private readonly List<IDisposable> _platforms = [];
@@ -48,7 +50,7 @@ public sealed class PlatformChainTests : IAsyncLifetime
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
-        var seed = new VercelAIGatewaySeed([new("tangkraft-shared", SharedKey), new("tangkraft-pool-b", PoolKey)], behaviour);
+        var seed = new VercelAIGatewaySeed([new("tangkraft-shared", SharedKey), new("tangkraft-pool-b", PoolKey)], behaviour, AccountToken);
         builder.Configuration[VercelAIGatewayEmulatorExtensions.SeedKey] = JsonSerializer.Serialize(seed);
         builder.Configuration[VercelAIGatewayEmulatorExtensions.DataDirKey] = "";
         builder.Services.AddVercelAIGatewayEmulator(builder.Configuration);
@@ -355,6 +357,216 @@ public sealed class PlatformChainTests : IAsyncLifetime
         var broke = await SendAsync(c, HttpMethod.Post, "/openai/v1/embeddings", key, new { model = "embed", input = "Tangkraft" });
         Assert.Equal(HttpStatusCode.ServiceUnavailable, broke.Status);
         AssertNoKeyLeaked();
+    }
+
+    // ---- per-registration keys, minted through the emulator's account API ----
+
+    /// <summary>Registration mode against the emulator: its account API on its own host (routed to the same
+    /// TestServer), the account token in VERCEL_ACCOUNT, and instance <c>chain</c>.</summary>
+    private HttpClient RegistrationPlatform(string settings) => Platform(
+        Seed($"\"upstreamKeys\": \"registration\", \"instance\": \"chain\", {settings}").Replace(
+            "\"native\": { \"kind\": \"vercel\",", "\"native\": { \"kind\": \"vercel\", \"adminKeyVariable\": \"VERCEL_ACCOUNT\", \"adminUrl\": \"http://vercel-api.test\","),
+        new() { ["VERCEL_ACCOUNT"] = AccountToken });
+
+    private IServiceProvider LastPlatform => ((WebApplicationFactory<Program>)_platforms[^1]).Services;
+
+    private const string OwnPrefix = "aipp-chain-vercel-";
+
+    private List<VercelAIGatewayKey> Ours => Gateway.ListedKeys.Where(k => k.Name.StartsWith(OwnPrefix, StringComparison.Ordinal)).ToList();
+
+    private static async Task<(string Token, string Key, string Id, JsonNode Mint)> RegisterOneAsync(HttpClient c, string app = "assistent", object? limits = null)
+    {
+        var token = await TokenAsync(c, Mikkel);
+        Assert.True((await SendAsync(c, HttpMethod.Post, "/api/v1/projects", token, new { id = "kundeservice", displayName = "kundeservice", tier = "experiment" })).Status
+            is HttpStatusCode.Created or HttpStatusCode.Conflict);
+        Assert.True((await SendAsync(c, HttpMethod.Put, $"/api/v1/projects/kundeservice/apps/{app}", token, new { displayName = app })).Status
+            is HttpStatusCode.Created or HttpStatusCode.OK);
+        var grant = await SendAsync(c, HttpMethod.Put, $"/api/v1/projects/kundeservice/apps/{app}/stages/dev", token, limits is null
+            ? new { roles = new object[] { new { name = "chat-fast" } }, dataBoundary = new[] { "global" } }
+            : (object)new { roles = new object[] { new { name = "chat-fast" } }, dataBoundary = new[] { "global" }, requestedLimits = limits });
+        Assert.Equal(HttpStatusCode.OK, grant.Status);
+        var mint = await SendAsync(c, HttpMethod.Post, $"/api/v1/projects/kundeservice/apps/{app}/stages/dev/credentials", token, new { label = "chain" });
+        Assert.Equal(HttpStatusCode.Created, mint.Status);
+        return (token, mint.Body!["key"]!.GetValue<string>(), mint.Body["id"]!.GetValue<string>(), mint.Body);
+    }
+
+    private static async Task WaitReadyAsync(JsonNode mint)
+    {
+        if ((string?)mint["readyAt"] is not { } text) return;
+        var wait = DateTimeOffset.Parse(text, System.Globalization.CultureInfo.InvariantCulture) - DateTimeOffset.UtcNow;
+        if (wait > TimeSpan.Zero) await Task.Delay(wait + TimeSpan.FromMilliseconds(50), Ct);
+    }
+
+    [Fact]
+    public async Task Registration_mode_mints_one_budgeted_key_per_registration_ready_at_readyAt_and_never_shows_it()
+    {
+        await StartGatewayAsync(new VercelAIGatewayBehaviour(RequestsPerMinutePerModel: 0));
+        var c = RegistrationPlatform("\"budgetUsd\": \"5.00\", \"readySeconds\": \"2\"");
+        var (token, key, _, mint) = await RegisterOneAsync(c);
+
+        // §8.8.1: readyAt at most 30 s on; before it 503 credential_not_ready with Retry-After, on both surfaces.
+        var readyAt = DateTimeOffset.Parse(mint["readyAt"]!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture);
+        Assert.InRange(readyAt - DateTimeOffset.UtcNow, TimeSpan.FromSeconds(0.5), TimeSpan.FromSeconds(30));
+        var early = await Chat(c, key);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, early.Status);
+        Assert.Equal("credential_not_ready", early.Body!["error"]!["code"]!.GetValue<string>());
+        Assert.Equal("server_error", early.Body["error"]!["type"]!.GetValue<string>());
+        Assert.NotNull(early.Response.Headers.RetryAfter);
+        var earlyMessages = await SendAsync(c, HttpMethod.Post, "/anthropic/v1/messages", null, new { model = "chat-fast", max_tokens = 16, messages = new[] { new { role = "user", content = "Hej" } } },
+            r => { r.Headers.TryAddWithoutValidation("x-api-key", key); r.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01"); });
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, earlyMessages.Status);
+        Assert.Equal("overloaded_error", earlyMessages.Body!["error"]!["type"]!.GetValue<string>());
+
+        await WaitReadyAsync(mint);
+        Gateway.ClearRequests();
+        Assert.Equal(HttpStatusCode.OK, (await Chat(c, key)).Status);
+        var ours = Assert.Single(Ours);
+        Assert.StartsWith(OwnPrefix + "kundeservice.assistent.dev-", ours.Name);
+        Assert.Equal(5.00m, ours.BudgetUsd);
+        Assert.Equal("none", ours.RefreshPeriod);
+        Assert.Equal(ours.Name, Gateway.Requests.Last().KeyName);   // the registration's key, not the shared one
+
+        // A second credential of the same registration shares the key: nothing new is minted, and it is ready now.
+        var second = await SendAsync(c, HttpMethod.Post, "/api/v1/projects/kundeservice/apps/assistent/stages/dev/credentials", token, new { label = "chain-2" });
+        Assert.Equal(HttpStatusCode.Created, second.Status);
+        Assert.True((string?)second.Body!["readyAt"] is null || DateTimeOffset.Parse(second.Body["readyAt"]!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture) <= DateTimeOffset.UtcNow);
+        Assert.Equal(HttpStatusCode.OK, (await Chat(c, second.Body["key"]!.GetValue<string>())).Status);
+        Assert.Single(Ours);
+
+        // Another registration: a key of its own.
+        var (_, other, _, otherMint) = await RegisterOneAsync(c, "faktura");
+        await WaitReadyAsync(otherMint);
+        Assert.Equal(HttpStatusCode.OK, (await Chat(c, other)).Status);
+        Assert.Equal(2, Ours.Count);
+        Assert.Contains(Ours, k => k.Name.StartsWith(OwnPrefix + "kundeservice.faktura.dev-", StringComparison.Ordinal));
+        AssertNoKeyLeaked();
+    }
+
+    [Fact]
+    public async Task A_spent_operator_budget_is_503_upstream_budget_exhausted_and_a_spent_mirror_is_the_registrations_429()
+    {
+        await StartGatewayAsync(new VercelAIGatewayBehaviour(RequestsPerMinutePerModel: 0));
+        var c = RegistrationPlatform("\"budgetUsd\": \"1.00\", \"readySeconds\": \"0\"");
+        var (_, key, _, _) = await RegisterOneAsync(c);
+        Assert.Equal(HttpStatusCode.OK, (await Chat(c, key)).Status);
+        Single(Ours).SpentUsd = 1.065m;   // the measured overshoot
+        var spent = await Chat(c, key);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, spent.Status);
+        Assert.Equal("upstream_budget_exhausted", spent.Body!["error"]!["code"]!.GetValue<string>());
+        Assert.Equal("server_error", spent.Body["error"]!["type"]!.GetValue<string>());
+        Assert.NotNull(spent.Response.Headers.RetryAfter);
+        Assert.False(spent.Response.Headers.Contains("ai-platform-limit"));   // [D9.7-6]: the operator's, no registration's limit
+
+        // Mirror: the key's budget is the registration's tokensPerMonth at the price; spent, it is that limit (§9.7).
+        await _vercel!.DisposeAsync();
+        await StartGatewayAsync(new VercelAIGatewayBehaviour(RequestsPerMinutePerModel: 0));
+        var m = RegistrationPlatform("\"usdPerMillionTokens\": \"2\", \"readySeconds\": \"0\"");
+        var (_, mirrored, _, _) = await RegisterOneAsync(m, limits: new { tokensPerMonth = 1_000_000 });
+        Assert.Equal(HttpStatusCode.OK, (await Chat(m, mirrored)).Status);
+        var mirror = Single(Ours);
+        Assert.Equal(2.00m, mirror.BudgetUsd);   // 1,000,000 tokens × 2 USD per million, less nothing used yet
+        mirror.SpentUsd = 2.01m;
+        var capped = await Chat(m, mirrored);
+        Assert.Equal(HttpStatusCode.TooManyRequests, capped.Status);
+        Assert.Equal("token_limit_exceeded", capped.Body!["error"]!["code"]!.GetValue<string>());
+        Assert.Equal("tokensPerMonth", capped.Response.Headers.GetValues("ai-platform-limit").Single());
+        AssertNoKeyLeaked();
+
+        static VercelAIGatewayKey Single(List<VercelAIGatewayKey> keys) => Assert.Single(keys);
+    }
+
+    [Fact]
+    public async Task A_revoked_credential_is_refused_by_the_platform_at_once_though_its_deleted_key_still_works_at_the_gateway()
+    {
+        // As measured: a deleted key keeps working at Vercel's edge for 66–77 s.
+        await StartGatewayAsync(new VercelAIGatewayBehaviour(RequestsPerMinutePerModel: 0, KeyRevocationDelayMs: 70_000));
+        var c = RegistrationPlatform("\"readySeconds\": \"0\"");
+        var (token, key, id, _) = await RegisterOneAsync(c);
+        Assert.Equal(HttpStatusCode.OK, (await Chat(c, key)).Status);
+        var upstreamKey = Assert.Single(Ours).Key;
+
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(c, HttpMethod.Delete, $"/api/v1/projects/kundeservice/apps/assistent/stages/dev/credentials/{id}", token)).Status);
+        var after = await Chat(c, key);
+        Assert.Equal(HttpStatusCode.Unauthorized, after.Status);
+        Assert.Equal("invalid_credential", after.Body!["error"]!["code"]!.GetValue<string>());
+        Assert.Empty(Ours);   // deleted at the gateway: gone from the list …
+
+        using var direct = _vercel!.GetTestClient();
+        var stillWorks = await direct.SendAsync(Emulator.Post("/v1/chat/completions", Emulator.Chat(), upstreamKey), Ct);
+        Assert.Equal(HttpStatusCode.OK, stillWorks.StatusCode);   // … yet still answering there, which is why the platform never relies on it
+        AssertNoKeyLeaked();
+    }
+
+    [Fact]
+    public async Task Revoking_one_of_two_credentials_keeps_the_shared_key_for_the_other()
+    {
+        await StartGatewayAsync(new VercelAIGatewayBehaviour(RequestsPerMinutePerModel: 0));
+        var c = RegistrationPlatform("\"readySeconds\": \"0\"");
+        var (token, key, id, _) = await RegisterOneAsync(c);
+        var second = await SendAsync(c, HttpMethod.Post, "/api/v1/projects/kundeservice/apps/assistent/stages/dev/credentials", token, new { label = "chain-2" });
+        var otherKey = second.Body!["key"]!.GetValue<string>();
+        Assert.Equal(HttpStatusCode.OK, (await Chat(c, otherKey)).Status);
+        var shared = Assert.Single(Ours);
+
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(c, HttpMethod.Delete, $"/api/v1/projects/kundeservice/apps/assistent/stages/dev/credentials/{id}", token)).Status);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Chat(c, key)).Status);
+        Assert.Equal(HttpStatusCode.OK, (await Chat(c, otherKey)).Status);
+        Assert.Equal(shared.Id, Assert.Single(Ours).Id);   // still in use: not deleted
+        AssertNoKeyLeaked();
+    }
+
+    [Fact]
+    public async Task Suspend_deletes_the_key_and_resume_mints_one_that_continues_the_periods_spend()
+    {
+        await StartGatewayAsync(new VercelAIGatewayBehaviour(RequestsPerMinutePerModel: 0));
+        var c = RegistrationPlatform("\"budgetUsd\": \"5.00\", \"readySeconds\": \"1\"");
+        var (_, key, _, mint) = await RegisterOneAsync(c);
+        await WaitReadyAsync(mint);
+        Assert.Equal(HttpStatusCode.OK, (await Chat(c, key)).Status);
+        var first = Assert.Single(Ours);
+        first.SpentUsd = 2.00m;
+
+        var admin = await TokenAsync(c, Anders, "ai.develop ai.admin");
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(c, HttpMethod.Post, "/api/v1/projects/kundeservice/apps/assistent/stages/dev/suspend", admin, new { reason = "test" })).Status);
+        var during = await Chat(c, key);
+        Assert.Equal((HttpStatusCode.Forbidden, "registration_suspended"), (during.Status, during.Body!["error"]!["code"]!.GetValue<string>()));
+        Assert.Empty(Ours);
+
+        // Resume answers once the new key is ready (readyAt), so the next call works.
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(c, HttpMethod.Post, "/api/v1/projects/kundeservice/apps/assistent/stages/dev/resume", admin, new { })).Status);
+        Assert.Equal(HttpStatusCode.OK, (await Chat(c, key)).Status);
+        var second = Assert.Single(Ours);
+        Assert.NotEqual(first.Id, second.Id);
+        Assert.Equal(3.00m, second.BudgetUsd);   // 5.00 for the month, 2.00 of it spent by the deleted key
+        AssertNoKeyLeaked();
+    }
+
+    [Fact]
+    public async Task Reconcile_deletes_only_this_instances_unreferenced_keys_and_never_a_foreign_one()
+    {
+        await StartGatewayAsync(new VercelAIGatewayBehaviour(RequestsPerMinutePerModel: 0));
+        var c = RegistrationPlatform("\"readySeconds\": \"0\", \"reconcileSeconds\": \"0\"");
+        var (_, key, _, _) = await RegisterOneAsync(c);
+        Assert.Equal(HttpStatusCode.OK, (await Chat(c, key)).Status);
+        var live = Assert.Single(Ours);
+
+        var old = DateTimeOffset.UtcNow.AddHours(-1);
+        var orphan = Gateway.Mint(OwnPrefix + "kundeservice.gammel.dev-20261201000000", 1m, "none"); orphan.CreatedAt = old;
+        var young = Gateway.Mint(OwnPrefix + "kundeservice.ny.dev-20261214000000", 1m, "none");   // inside the two-minute grace
+        var otherInstance = Gateway.Mint("aipp-other-vercel-kundeservice.x.dev-20261201000000", 1m, "none"); otherInstance.CreatedAt = old;
+        var otherUpstream = Gateway.Mint("aipp-chain-vercel2-kundeservice.x.dev-20261201000000", 1m, "none"); otherUpstream.CreatedAt = old;
+        var handMade = Gateway.Mint("tangkraft-laptop", null, "none"); handMade.CreatedAt = old;
+
+        await LastPlatform.GetRequiredService<NativeKeys>().SyncAsync(Ct);
+
+        var ids = Gateway.ListedKeys.Select(k => k.Id).ToHashSet();
+        Assert.DoesNotContain(orphan.Id, ids);
+        Assert.Contains(live.Id, ids);
+        Assert.Contains(young.Id, ids);
+        foreach (var foreign in new[] { otherInstance, otherUpstream, handMade }) Assert.Contains(foreign.Id, ids);
+        Assert.Contains(Gateway.ListedKeys, k => k.Name == "tangkraft-shared");
+        Assert.Contains(Gateway.ListedKeys, k => k.Name == "tangkraft-pool-b");
+        Assert.Equal(HttpStatusCode.OK, (await Chat(c, key)).Status);
     }
 
     // ---- recording ----

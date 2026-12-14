@@ -29,11 +29,15 @@ public sealed class Emulator : IAsyncDisposable
         Client = client;
     }
 
-    public static async Task<Emulator> StartAsync(VercelAIGatewayBehaviour? behaviour = null, string? dataDir = null, IEnumerable<VercelAIGatewayKeySeed>? keys = null)
+    /// <summary>A made-up account token for the emulated account API.</summary>
+    public const string AccountToken = "emu_acct_tangkraft0000000000000000000000000000";
+
+    public static async Task<Emulator> StartAsync(VercelAIGatewayBehaviour? behaviour = null, string? dataDir = null, IEnumerable<VercelAIGatewayKeySeed>? keys = null,
+        string? accountToken = AccountToken)
     {
         var seed = new VercelAIGatewaySeed(
             keys?.ToList() ?? [new VercelAIGatewayKeySeed("tangkraft-dev", Key), new VercelAIGatewayKeySeed("tangkraft-ci", SecondKey, 0.01m)],
-            behaviour ?? new VercelAIGatewayBehaviour());
+            behaviour ?? new VercelAIGatewayBehaviour(), accountToken);
         var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 13, 12, 0, 0, TimeSpan.Zero));
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();

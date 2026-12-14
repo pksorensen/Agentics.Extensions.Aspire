@@ -23,6 +23,13 @@ internal static class UpstreamExchange
     public static async Task<Outcome?> SendAsync(HttpContext context, string protocol, NativeKeys native, UpstreamConfig upstream,
         CredentialRecord credential, Func<string?, HttpRequestMessage> build, CancellationToken ct, string? upstreamModel = null, string? callerModel = null)
     {
+        // A key minted a moment ago at an upstream that takes a while to accept it (spec §8.8.1: readyAt).
+        if (native.NotReadyFor(upstream, credential) is { } notReady)
+        {
+            await DataPlane.Refuse(context, protocol, 503, "credential_not_ready", "This key is not usable yet. Retry after the time given.", "server_error", null,
+                Math.Max(1, (int)Math.Ceiling(notReady.TotalSeconds))).ExecuteAsync(context);
+            return null;
+        }
         var (key, why) = await native.ResolveAsync(upstream, credential, ct);
         if (why is not null)
         {
@@ -153,7 +160,7 @@ internal static class UpstreamExchange
                 // not token_limit_exceeded and no {prefix}limit (spec §9.7 limits are per registration). The operator's
                 // fault to fix; Retry-After says when the platform tries again.
                 log.LogWarning("Upstream {Upstream} has no credit or budget left ({Registration}): top it up or raise the budget", upstream.Id, registration);
-                return DataPlane.Refuse(context, protocol, 503, null, "The model service is out of credit. Retry later.", "api_error", null,
+                return DataPlane.Refuse(context, protocol, 503, "upstream_budget_exhausted", "The model service is out of credit. Retry later.", "server_error", null,
                     outcome.Refusal.RetryAfterSeconds ?? RetryAfter(outcome.Response) ?? 300);
             case UpstreamRefusalKind.CostCap:
                 // The upstream's spending cap is a monthly budget: the protocol's monthly limit (spec §9.7).

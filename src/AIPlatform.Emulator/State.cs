@@ -191,6 +191,13 @@ public sealed class NativeKeyState
     public string? Unavailable { get; set; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? UnavailableAt { get; set; }
+    /// <summary>When the upstream starts accepting the key (<see cref="Native.NativeKey.ReadyAt"/>); null: at once.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? ReadyAt { get; set; }
+    /// <summary>The provider's own bookkeeping for this key (e.g. what earlier keys of the registration spent this
+    /// period). Never a secret.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, string>? Notes { get; set; }
 }
 
 public sealed class RefreshTokenRecord

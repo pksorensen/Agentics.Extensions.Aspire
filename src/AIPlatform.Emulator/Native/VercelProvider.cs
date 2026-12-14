@@ -24,10 +24,23 @@ namespace AIPlatform.Emulator.Native;
 /// gateway refuses (401), whose budget or credit is used up (402) or that is rate-limited (429) is skipped for a
 /// while (<c>keyRejectedSeconds</c>, <c>budgetRetrySeconds</c>, the gateway's <c>Retry-After</c>) and the request is
 /// sent once more with another key. The keys are the operator's: the platform does not mint, rotate or delete them.</item>
-/// <item><c>registration</c> (a key per registration) is NOT implemented. Vercel can mint, budget and delete AI
-/// Gateway keys (<c>POST/GET/DELETE https://api.vercel.com/v1/api-keys</c>, <c>PATCH …/{id}/quota</c>), but only
-/// with a Vercel account access token, and keys carry a name only (no labels), so ownership would rest on a name
-/// prefix. Asking for it stops the platform at start with that explanation.</item>
+/// <item><c>registration</c>: one AI Gateway key per registration (project, app, stage), minted with a Vercel account
+/// access token (<c>native.adminKeyVariable</c>; <c>POST/GET/DELETE https://api.vercel.com/v1/api-keys</c>,
+/// <c>PATCH …/{id}/quota</c>). Keys carry a name only (no labels), so ownership rests on the name: every key the
+/// platform mints is named <c>{keyPrefix}{instance}-{upstream}-{project}.{app}.{stage}-{time}</c> (<c>keyPrefix</c>
+/// default <c>aipp-</c>), and the platform never reads, changes or deletes a key whose name does not start with its
+/// own <c>{keyPrefix}{instance}-{upstream}-</c>. Each key gets a budget (<c>aiGatewayQuota.limitAmount</c>, USD, at
+/// least 1, <c>refreshPeriod: none</c>): with <c>usdPerMillionTokens</c> it mirrors the registration's
+/// <c>tokensPerMonth</c> (rounded up, never stricter than the grant; a refusal is the registration's own limit,
+/// <c>429 token_limit_exceeded</c>, spec §9.7); otherwise it is the operator's <c>budgetUsd</c> (a refusal is
+/// <c>503 upstream_budget_exhausted</c>). The platform's own counting stays authoritative; the budget is a mirror.
+/// A suspended registration's key is deleted (Vercel cannot pause a key: <c>quota.active=false</c> turns off the
+/// budget, not the key, measured), resume mints a new one whose budget continues the month's consumption, and the
+/// key goes with the registration's last live credential. The platform refuses suspended and revoked credentials on
+/// its own state at once: a deleted key keeps working at the gateway for 66–77 s (measured). A new key is announced
+/// <c>readySeconds</c> after the mint (<c>readyAt</c>, default 3; measured: usable within 1.3 s). Reconcile
+/// (<c>reconcileSeconds</c>, default 300) deletes keys of this platform that no credential refers to (older than two
+/// minutes) and moves budgets into a new month.</item>
 /// </list>
 /// <para>
 /// <b>HARD RULE: a Vercel key never reaches a consumer.</b> Not in a credential mint, discovery, an error body, a log
@@ -110,7 +123,10 @@ public sealed class VercelProvider : INativeKeyProvider, INativeKeyAdmin, IHoste
 {
     public const string ProviderKind = "vercel";
 
-    public enum KeyMode { Shared, Pool }
+    public enum KeyMode { Shared, Pool, Registration }
+
+    /// <summary>Vercel's account API.</summary>
+    public const string DefaultAdminUrl = "https://api.vercel.com";
 
     /// <summary>Anything shaped like an AI Gateway key.</summary>
     internal static readonly Regex KeyShape = new(@"vck_[A-Za-z0-9_\-]{4,}", RegexOptions.CultureInvariant);
@@ -134,6 +150,11 @@ public sealed class VercelProvider : INativeKeyProvider, INativeKeyAdmin, IHoste
     private static readonly NativeCapabilities SharedCaps = new(UpstreamOnlyHeaderPrefixes: GatewayHeaders,
         ForwardedRequestHeaders: ForwardedHeaders, RelayedResponseHeaders: RelayedHeaders);
     private static readonly NativeCapabilities PoolCaps = SharedCaps with { ProviderPicksKey = true };
+    /// <summary>With an account token outside registration mode: nothing is minted, but reconcile deletes the keys
+    /// left from an earlier registration mode, so flipping the toggle strands none.</summary>
+    private static readonly NativeCapabilities SharedCleanupCaps = SharedCaps with { Maintained = true };
+    private static readonly NativeCapabilities PoolCleanupCaps = PoolCaps with { Maintained = true };
+    private static readonly NativeCapabilities RegistrationCaps = SharedCaps with { PerCredentialKeys = true, Limits = true, Maintained = true };
 
     /// <summary>The members of an answer that name the gateway's routing: the serving provider, its attempts, its
     /// response ids and the gateway's generation id.</summary>
@@ -157,7 +178,23 @@ public sealed class VercelProvider : INativeKeyProvider, INativeKeyAdmin, IHoste
 
     private readonly IHttpClientFactory _http;
     private readonly EmulatorConfig _config;
+    private readonly PlatformStore? _store;
     private readonly ILogger<VercelProvider> _log;
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _locks = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Minted> _registrations = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _reconciled = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _confirmed = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, string> _teams = new(StringComparer.Ordinal);
+
+    /// <summary>A registration's key as the platform holds it.</summary>
+    private sealed record Minted(string Id, string Secret, DateTimeOffset? ReadyAt);
+
+    /// <summary>How long a key the account API confirmed to exist is not looked up again after a 401.</summary>
+    internal static TimeSpan ConfirmedFor { get; set; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>A key of this platform that no credential refers to is deleted only once it is older than this: its
+    /// mint may still be on its way to the platform's state.</summary>
+    internal static TimeSpan OrphanGrace { get; set; } = TimeSpan.FromMinutes(2);
     private readonly Dictionary<string, Settings> _settings = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTimeOffset> _parked = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, JsonArray> _adopted = new(StringComparer.Ordinal);
@@ -167,29 +204,40 @@ public sealed class VercelProvider : INativeKeyProvider, INativeKeyAdmin, IHoste
     internal static TimeSpan CatalogTimeout { get; set; } = TimeSpan.FromSeconds(15);
 
     public VercelProvider(IHttpClientFactory http, EmulatorConfig config, IConfiguration configuration, ILogger<VercelProvider> log)
+        : this(http, config, configuration, null, log) { }
+
+    [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
+    public VercelProvider(IHttpClientFactory http, EmulatorConfig config, IConfiguration configuration, PlatformStore? store, ILogger<VercelProvider> log)
     {
-        (_http, _config, _log) = (http, config, log);
+        (_http, _config, _store, _log) = (http, config, store, log);
         foreach (var upstream in config.Upstreams)
             if (string.Equals(upstream.Native?.Kind, ProviderKind, StringComparison.OrdinalIgnoreCase))
-                _settings[upstream.Id] = Settings.Read(upstream, configuration, config);
+                _settings[upstream.Id] = Settings.Read(upstream, configuration, config, store);
     }
 
     public string Kind => ProviderKind;
 
     public NativeCapabilities Capabilities => SharedCaps;
 
-    public NativeCapabilities CapabilitiesFor(UpstreamConfig upstream) => S(upstream).Mode == KeyMode.Pool ? PoolCaps : SharedCaps;
+    public NativeCapabilities CapabilitiesFor(UpstreamConfig upstream) => S(upstream) switch
+    {
+        { Mode: KeyMode.Registration } => RegistrationCaps,
+        { Mode: KeyMode.Pool, HasAdmin: true } => PoolCleanupCaps,
+        { Mode: KeyMode.Pool } => PoolCaps,
+        { HasAdmin: true } => SharedCleanupCaps,
+        _ => SharedCaps,
+    };
+
+    public KeyMode ModeOf(UpstreamConfig upstream) => S(upstream).Mode;
 
     private Settings S(UpstreamConfig upstream) => _settings.TryGetValue(upstream.Id, out var s) ? s
         : throw new InvalidOperationException($"Upstream '{upstream.Id}' is not a Vercel upstream.");
 
-    // ---- never called: this provider keeps no key per credential ----
+    // Registration mode: see "registration mode" below. Never called in shared and pool mode.
+    public Task SuspendAsync(NativeKeyRef key, CancellationToken ct) => throw new NotSupportedException("Vercel cannot pause a key; the platform re-scopes with Blocked instead.");
+    public Task ResumeAsync(NativeKeyRef key, CancellationToken ct) => throw new NotSupportedException("Vercel cannot pause a key; the platform re-scopes instead.");
 
-    public Task<NativeKey> EnsureAsync(NativeKeyRequest request, CancellationToken ct) =>
-        throw new NotSupportedException("Vercel AI Gateway keys are the operator's; the platform keeps none per credential.");
-    public Task SuspendAsync(NativeKeyRef key, CancellationToken ct) => Task.CompletedTask;
-    public Task ResumeAsync(NativeKeyRef key, CancellationToken ct) => Task.CompletedTask;
-    public Task RevokeAsync(NativeKeyRef key, CancellationToken ct) => Task.CompletedTask;
+    /// <summary>Not reported through the seam: the platform meters every request itself (full data plane only).</summary>
     public Task<IReadOnlyList<NativeUsage>?> UsageAsync(NativeKeyRef key, DateTimeOffset since, CancellationToken ct) =>
         Task.FromResult<IReadOnlyList<NativeUsage>?>(null);
 
@@ -208,9 +256,21 @@ public sealed class VercelProvider : INativeKeyProvider, INativeKeyAdmin, IHoste
         bool UnknownModelIsError,
         bool SpendReport,
         int KeyRejectedSeconds,
-        int BudgetRetrySeconds)
+        int BudgetRetrySeconds,
+        string KeyPrefix,
+        string Instance,
+        decimal? UsdPerMillionTokens,
+        decimal BudgetUsd,
+        int ReadySeconds,
+        string? TeamId,
+        string AdminUrl,
+        bool HasAdmin,
+        TimeSpan Reconcile)
     {
-        public static Settings Read(UpstreamConfig upstream, IConfiguration configuration, EmulatorConfig config)
+        /// <summary>The start of every key name this platform may touch at this upstream.</summary>
+        public string OwnPrefix(UpstreamConfig upstream) => $"{KeyPrefix}{Instance}-{Safe(upstream.Id)}-";
+
+        public static Settings Read(UpstreamConfig upstream, IConfiguration configuration, EmulatorConfig config, PlatformStore? store)
         {
             var raw = upstream.Native!.Settings;
             string? Get(string key) => raw.TryGetValue(key, out var v) && !string.IsNullOrWhiteSpace(v) ? v.Trim() : null;
@@ -220,8 +280,16 @@ public sealed class VercelProvider : INativeKeyProvider, INativeKeyAdmin, IHoste
                 : int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) && n >= 0 ? n
                 : throw new InvalidOperationException($"Upstream '{upstream.Id}' setting '{key}' must be a whole number of seconds, not '{v}'.");
 
+            decimal? Usd(string key, decimal min)
+            {
+                if (Get(key) is not { } v) return null;
+                return decimal.TryParse(v, NumberStyles.Number, CultureInfo.InvariantCulture, out var d) && d >= min ? d
+                    : throw new InvalidOperationException($"Upstream '{upstream.Id}' setting '{key}' must be an amount in USD of at least {min.ToString(CultureInfo.InvariantCulture)}, like 10.00, not '{v}'.");
+            }
+
             var known = new[] { "upstreamKeys", "poolKeyVariables", "attribution", "inferenceRegion", "disallowPromptTraining", "zeroDataRetention",
-                "adoptCatalog", "unknownModels", "spendReport", "keyRejectedSeconds", "budgetRetrySeconds" };
+                "adoptCatalog", "unknownModels", "spendReport", "keyRejectedSeconds", "budgetRetrySeconds",
+                "keyPrefix", "instance", "usdPerMillionTokens", "budgetUsd", "readySeconds", "teamId", "reconcileSeconds" };
             foreach (var key in raw.Keys)
                 if (!known.Contains(key, StringComparer.OrdinalIgnoreCase))
                     throw new InvalidOperationException($"Upstream '{upstream.Id}' has an unknown Vercel setting '{key}'. Known: {string.Join(", ", known)}.");
@@ -236,10 +304,32 @@ public sealed class VercelProvider : INativeKeyProvider, INativeKeyAdmin, IHoste
             {
                 "shared" => KeyMode.Shared,
                 "pool" => KeyMode.Pool,
-                "registration" => throw new InvalidOperationException(
-                    $"Upstream '{upstream.Id}' asks for a Vercel key per registration. Not implemented: minting AI Gateway keys needs a Vercel account access token (api.vercel.com/v1/api-keys), not an AI Gateway key. Use shared or pool."),
-                var other => throw new InvalidOperationException($"Upstream '{upstream.Id}' has upstreamKeys '{other}'. Use shared or pool."),
+                "registration" or "per-registration" => KeyMode.Registration,
+                var other => throw new InvalidOperationException($"Upstream '{upstream.Id}' has upstreamKeys '{other}'. Use shared, pool or registration."),
             };
+            var native = upstream.Native;
+            var hasAdmin = !string.IsNullOrEmpty(native.AdminKey);
+            if (mode == KeyMode.Registration && !hasAdmin)
+                throw new InvalidOperationException(
+                    $"Upstream '{upstream.Id}' mints a Vercel key per registration and needs a Vercel account access token in {native.AdminKeyVariable ?? "native.adminKeyVariable"} (not an AI Gateway key).");
+            if (hasAdmin && native.AdminKey!.StartsWith("vck_", StringComparison.Ordinal))
+                throw new InvalidOperationException(
+                    $"Upstream '{upstream.Id}': {native.AdminKeyVariable ?? "native.adminKeyVariable"} holds an AI Gateway key; minting keys needs a Vercel account access token.");
+
+            var prefix = (Get("keyPrefix") ?? "aipp-").ToLowerInvariant();
+            if (!Regex.IsMatch(prefix, "^[a-z0-9][a-z0-9-]{1,23}$"))
+                throw new InvalidOperationException($"Upstream '{upstream.Id}' setting 'keyPrefix' must be 2–24 lowercase letters, digits or hyphens, not '{prefix}'.");
+            var instance = Get("instance") is { } named ? Safe(named)
+                : store is null ? "aip" : "i" + Convert.ToHexStringLower(System.Security.Cryptography.HMACSHA256.HashData(store.UpstreamSecret, Encoding.UTF8.GetBytes("vercel-instance")))[..8];
+            if (instance.Length is 0 or > 32)
+                throw new InvalidOperationException($"Upstream '{upstream.Id}' setting 'instance' must be 1–32 letters, digits, dots or hyphens.");
+            var ready = Seconds("readySeconds", 3);
+            if (ready > 30)
+                throw new InvalidOperationException($"Upstream '{upstream.Id}' setting 'readySeconds' must be at most 30 (spec §8.8.1: readyAt at most 30 s after the mint).");
+            var budget = Usd("budgetUsd", 1m) ?? 10.00m;
+            var price = Usd("usdPerMillionTokens", 0.000001m);
+            if (mode != KeyMode.Registration && (Get("usdPerMillionTokens") ?? Get("budgetUsd") ?? Get("readySeconds")) is not null)
+                throw new InvalidOperationException($"Upstream '{upstream.Id}' sets a per-registration key budget, but upstreamKeys is not registration.");
 
             var pool = new List<(string, string?)>();
             if (mode == KeyMode.Pool)
@@ -275,9 +365,15 @@ public sealed class VercelProvider : INativeKeyProvider, INativeKeyAdmin, IHoste
                 throw new InvalidOperationException($"Upstream '{upstream.Id}' has unknownModels '{unknown}'. Use error or warn.");
 
             return new Settings(mode, pool, Flag("attribution", false), region, Flag("disallowPromptTraining", false), Flag("zeroDataRetention", false),
-                Flag("adoptCatalog", true), unknown == "error", Flag("spendReport", false), Seconds("keyRejectedSeconds", 600), Seconds("budgetRetrySeconds", 300));
+                Flag("adoptCatalog", true), unknown == "error", Flag("spendReport", false), Seconds("keyRejectedSeconds", 600), Seconds("budgetRetrySeconds", 300),
+                prefix, instance, price, budget, ready, Get("teamId"), (native.AdminUrl ?? DefaultAdminUrl).TrimEnd('/'), hasAdmin,
+                TimeSpan.FromSeconds(Seconds("reconcileSeconds", 300)));
         }
     }
+
+    /// <summary>A name segment: lowercase letters, digits, dots and hyphens.</summary>
+    private static string Safe(string value) =>
+        new(value.Trim().ToLowerInvariant().Select(c => c is >= 'a' and <= 'z' or >= '0' and <= '9' or '.' or '-' ? c : '-').ToArray());
 
     // =============================================================================================
     // the request: what the caller may not steer, and what the platform sets
@@ -497,9 +593,16 @@ public sealed class VercelProvider : INativeKeyProvider, INativeKeyAdmin, IHoste
             case 401:
                 return null;   // the key: KeyRejected, answered 502 (never invalid_credential: the caller's key was good)
             case 402:
-                // No positive credit balance, or a key's budget (quota_for_entity_exceeded): the account's or the
-                // operator's, not a registration's monthly limit. A pool moves on to another key; otherwise 503.
-                return new UpstreamRefusal(UpstreamRefusalKind.CostCap, S(upstream).BudgetRetrySeconds, AccountWide: true);
+                // A key's budget (quota_for_entity_exceeded, measured 2026-12-14: "API key budget exceeded. Current
+                // spend: $1.06, limit: $1.00. …", no code, no Retry-After, on every surface) or no positive credit
+                // balance. In registration mode with usdPerMillionTokens the key's budget mirrors the registration's
+                // tokensPerMonth: its refusal is that limit (spec §9.7, 429 token_limit_exceeded). Every other budget
+                // is the operator's (a flat budgetUsd, a pool key's, the account's credit): 503
+                // upstream_budget_exhausted. A pool moves on to another key first.
+                var s = S(upstream);
+                return type == "quota_for_entity_exceeded" && s.Mode == KeyMode.Registration && s.UsdPerMillionTokens is not null
+                    ? new UpstreamRefusal(UpstreamRefusalKind.CostCap)
+                    : new UpstreamRefusal(UpstreamRefusalKind.CostCap, s.BudgetRetrySeconds, AccountWide: true);
             case 403:
                 // Measured: a model the account's plan does not cover ("Free tier users do not have access to this
                 // model", no_providers_available), and ZDR on an account that cannot have it (permission_denied). The
@@ -532,6 +635,398 @@ public sealed class VercelProvider : INativeKeyProvider, INativeKeyAdmin, IHoste
         }
         catch (Exception x) when (x is JsonException or InvalidOperationException or FormatException) { }
         return ("", "", body);
+    }
+
+    // =============================================================================================
+    // registration mode: one AI Gateway key per registration, minted with the account token
+    // =============================================================================================
+
+    public async Task<NativeKey> EnsureAsync(NativeKeyRequest request, CancellationToken ct)
+    {
+        var upstream = request.Upstream;
+        if (S(upstream).Mode != KeyMode.Registration)
+            throw new NotSupportedException("Vercel AI Gateway keys are the operator's in shared and pool mode; the platform keeps none per credential.");
+        var registration = $"{request.Project}/{request.App}/{request.Stage}";
+        var slot = upstream.Id + "\n" + registration;
+        var gate = _locks.GetOrAdd(slot, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            var current = Current(upstream, registration, request);
+            var now = DateTimeOffset.UtcNow;
+            if (request.Blocked)
+            {
+                // Suspended or not approved (spec §8.10). Vercel cannot pause a key (quota.active=false switches off the
+                // budget, not the key), so the key goes and resume mints a new one. What it spent this month is kept,
+                // so the new key's budget continues from there. The platform refuses the registration itself at once;
+                // the deleted key keeps working at the gateway for about a minute (measured 66–77 s).
+                if (current is { } gone)
+                {
+                    var entry = await FindOursAsync(upstream, gone.Id, ct);
+                    if (entry is not null)
+                    {
+                        CarrySpend(upstream, registration, SpendOf(entry), CreatedOf(entry), now);
+                        await DeleteAsync(upstream, gone.Id, ct);
+                        _log.LogInformation("Vercel {Upstream}: deleted key {Id} of suspended {Registration}", upstream.Id, gone.Id, registration);
+                    }
+                }
+                _registrations.TryRemove(slot, out _);
+                return new NativeKey("", "");
+            }
+            if (current is { } known)
+            {
+                var entry = await FindOursAsync(upstream, known.Id, ct);
+                if (entry is not null)
+                {
+                    var limit = LimitFor(upstream, registration, request.TokensPerMonth, SpendOf(entry), CreatedOf(entry), now);
+                    if (LimitOf(entry) != limit) await PatchLimitAsync(upstream, known.Id, limit, ct);
+                    _registrations[slot] = known;
+                    return new NativeKey(known.Id, known.Secret, known.ReadyAt);
+                }
+                _log.LogInformation("Vercel {Upstream}: key {Id} of {Registration} is gone; minting a new one", upstream.Id, known.Id, registration);
+                _registrations.TryRemove(slot, out _);
+            }
+            var cap = LimitFor(upstream, registration, request.TokensPerMonth, 0m, now, now);
+            var (id, secret) = await CreateAsync(upstream, NameFor(upstream, registration, now), cap, ct);
+            var ready = S(upstream).ReadySeconds > 0 ? DateTimeOffset.UtcNow.AddSeconds(S(upstream).ReadySeconds) : (DateTimeOffset?)null;
+            var minted = new Minted(id, secret, ready);
+            _registrations[slot] = minted;
+            _log.LogInformation("Vercel {Upstream}: minted key {Id} for {Registration}, budget {Cap} USD", upstream.Id, id, registration, Usd(cap));
+            return new NativeKey(id, secret, ready);
+        }
+        finally { gate.Release(); }
+    }
+
+    /// <summary>The registration's key as the platform knows it: from this provider's memory, from a live sibling
+    /// credential's stored state, or from the asking credential's own state.</summary>
+    private Minted? Current(UpstreamConfig upstream, string registration, NativeKeyRequest request)
+    {
+        if (_registrations.TryGetValue(upstream.Id + "\n" + registration, out var cached)) return cached;
+        var now = DateTimeOffset.UtcNow;
+        if (_store is not null)
+            lock (_store.Gate)
+                foreach (var c in _store.Doc.Credentials)
+                    if (c.RegistrationKey == registration && c.IsLive(now)
+                        && c.Native?.GetValueOrDefault(upstream.Id) is { KeyId.Length: > 0, Secret.Length: > 0, Removed: false } st)
+                        return new Minted(st.KeyId, st.Secret!, st.ReadyAt);
+        return request.KeyId is { Length: > 0 } id && request.Key.StartsWith("vck_", StringComparison.Ordinal) ? new Minted(id, request.Key, null) : null;
+    }
+
+    /// <summary>
+    /// The key's budget in USD (<c>limitAmount</c>, at least 1, two decimals rounded up). It applies to what the key
+    /// has spent since it was minted (<c>refreshPeriod: none</c>), so it is set to what the key has spent plus what the
+    /// registration has left this month:
+    /// <list type="bullet">
+    /// <item>mirror (<c>usdPerMillionTokens</c> and a <c>tokensPerMonth</c>): keySpend + (tokensPerMonth − the
+    /// platform's own count this month) × price. Rounded up, never stricter than the grant (spec §9.7) as long as no
+    /// model costs more per token than the price.</item>
+    /// <item>operator's budget (<c>budgetUsd</c>): budgetUsd − what earlier keys of the registration spent this month
+    /// (read from the gateway before each was deleted) + what this key had spent before the month began.</item>
+    /// </list>
+    /// </summary>
+    private decimal LimitFor(UpstreamConfig upstream, string registration, long tokensPerMonth, decimal keySpend, DateTimeOffset? keyCreated, DateTimeOffset now)
+    {
+        var s = S(upstream);
+        decimal limit;
+        if (s.UsdPerMillionTokens is { } price && tokensPerMonth > 0)
+        {
+            var used = _store?.MonthTokens(registration, now) ?? 0;
+            limit = keySpend + Math.Max(0, tokensPerMonth - used) / 1_000_000m * price;
+        }
+        else
+        {
+            var month = Month(now);
+            var (period, carried, baseline) = Carried(upstream, registration);
+            if (period != month)
+            {
+                // A new month (or nothing recorded yet): what a key minted before it spent so far belongs to the last one.
+                carried = 0m;
+                baseline = keyCreated is { } created && Month(created) != month ? keySpend : 0m;
+                SetCarried(upstream, registration, month, carried, baseline);
+            }
+            limit = s.BudgetUsd - carried + baseline;
+        }
+        return Math.Max(1.00m, Math.Ceiling(limit * 100m) / 100m);
+    }
+
+    private static string Month(DateTimeOffset now) => now.UtcDateTime.ToString("yyyy-MM", CultureInfo.InvariantCulture);
+
+    /// <summary>The operator's-budget bookkeeping of a registration: the month, what its deleted keys spent in it, and
+    /// what its current key had spent when the month began. Kept on the native state of every live credential of the
+    /// registration, so it survives a restart.</summary>
+    private (string? Period, decimal Carried, decimal Baseline) Carried(UpstreamConfig upstream, string registration)
+    {
+        if (_store is null) return (null, 0m, 0m);
+        var now = DateTimeOffset.UtcNow;
+        decimal D(Dictionary<string, string> n, string k) =>
+            decimal.TryParse(n.GetValueOrDefault(k), NumberStyles.Number, CultureInfo.InvariantCulture, out var d) ? d : 0m;
+        lock (_store.Gate)
+            foreach (var c in _store.Doc.Credentials)
+                if (c.RegistrationKey == registration && c.IsLive(now) && c.Native?.GetValueOrDefault(upstream.Id)?.Notes is { } notes
+                    && notes.TryGetValue("period", out var period))
+                    return (period, D(notes, "carriedUsd"), D(notes, "baselineUsd"));
+        return (null, 0m, 0m);
+    }
+
+    private void SetCarried(UpstreamConfig upstream, string registration, string period, decimal carried, decimal baseline)
+    {
+        if (_store is null) return;
+        var now = DateTimeOffset.UtcNow;
+        lock (_store.Gate)
+        {
+            foreach (var c in _store.Doc.Credentials.Where(c => c.RegistrationKey == registration && c.IsLive(now)))
+            {
+                if (c.Native?.GetValueOrDefault(upstream.Id) is not { } st) continue;
+                st.Notes ??= new(StringComparer.Ordinal);
+                st.Notes["period"] = period;
+                st.Notes["carriedUsd"] = carried.ToString("0.######", CultureInfo.InvariantCulture);
+                st.Notes["baselineUsd"] = baseline.ToString("0.######", CultureInfo.InvariantCulture);
+            }
+            _store.Save();
+        }
+    }
+
+    /// <summary>The registration's key is about to be deleted, having spent <paramref name="spend"/> since its mint:
+    /// what of that falls in this month lowers the next key's budget.</summary>
+    private void CarrySpend(UpstreamConfig upstream, string registration, decimal spend, DateTimeOffset? keyCreated, DateTimeOffset now)
+    {
+        if (S(upstream).UsdPerMillionTokens is not null) return;   // a mirror counts from the platform's own ledger
+        var month = Month(now);
+        var (period, carried, baseline) = Carried(upstream, registration);
+        if (period != month) (carried, baseline) = (0m, keyCreated is { } created && Month(created) != month ? spend : 0m);
+        SetCarried(upstream, registration, month, carried + Math.Max(0m, spend - baseline), 0m);
+    }
+
+    /// <summary>A registration key was refused with a 401. When the account API still lists it the key is fine (it
+    /// may still be activating) and a re-mint cannot help. Looked up at most once per <see cref="ConfirmedFor"/>.</summary>
+    public async Task<bool> ShouldRepairAsync(UpstreamConfig upstream, string? keyId, CancellationToken ct)
+    {
+        if (S(upstream).Mode != KeyMode.Registration || string.IsNullOrEmpty(keyId)) return true;
+        var now = DateTimeOffset.UtcNow;
+        if (_confirmed.TryGetValue(keyId, out var at) && now - at < ConfirmedFor) return false;
+        JsonObject? entry;
+        try { entry = await FindOursAsync(upstream, keyId, ct); }
+        catch (HttpRequestException e)
+        {
+            _log.LogWarning("Vercel {Upstream}: could not read key {Id} after a 401: {Message}", upstream.Id, keyId, e.Message);
+            return false;
+        }
+        if (entry is null) return true;
+        _confirmed[keyId] = now;
+        return false;
+    }
+
+    public async Task RevokeAsync(NativeKeyRef key, CancellationToken ct)
+    {
+        var upstream = key.Upstream;
+        if (S(upstream).Mode != KeyMode.Registration || key.KeyId.Length == 0 || _store is null) return;
+        string? registration;
+        lock (_store.Gate) registration = _store.Doc.Credentials.FirstOrDefault(c => c.Id == key.CredentialId)?.RegistrationKey;
+        if (registration is null) return;
+        var slot = upstream.Id + "\n" + registration;
+        var gate = _locks.GetOrAdd(slot, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            // The key belongs to the registration: it goes with the last live credential that uses it.
+            var now = DateTimeOffset.UtcNow;
+            bool shared;
+            lock (_store.Gate)
+                shared = _store.Doc.Credentials.Any(c => c.Id != key.CredentialId && c.RegistrationKey == registration && c.IsLive(now)
+                    && c.Native?.GetValueOrDefault(upstream.Id) is { Removed: false } st && st.KeyId == key.KeyId);
+            if (shared) return;
+            if (await FindOursAsync(upstream, key.KeyId, ct) is not null) await DeleteAsync(upstream, key.KeyId, ct);
+            _registrations.TryRemove(slot, out _);
+            _log.LogInformation("Vercel {Upstream}: deleted key {Id}; {Registration} has no live credential left", upstream.Id, key.KeyId, registration);
+        }
+        finally { gate.Release(); }
+    }
+
+    /// <summary>Every <c>reconcileSeconds</c>: deletes the keys of this platform (by name) that no credential refers
+    /// to (a crash between a mint and the save, a revoke whose delete failed, a data directory that was reset under
+    /// the same <c>instance</c>), and outside registration mode every key of an earlier registration mode; moves the
+    /// budgets of the registrations' keys into a new month. A key whose name does not start with this platform's
+    /// <c>{keyPrefix}{instance}-{upstream}-</c> is never touched.</summary>
+    public async Task MaintainAsync(UpstreamConfig upstream, CancellationToken ct)
+    {
+        var s = S(upstream);
+        if (!s.HasAdmin) return;
+        var now = DateTimeOffset.UtcNow;
+        if (_reconciled.TryGetValue(upstream.Id, out var last) && now - last < s.Reconcile) return;
+        var gate = _locks.GetOrAdd(upstream.Id + "\n#maintain", _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            var listed = await ListOursAsync(upstream, ct);
+            var referenced = new Dictionary<string, (CredentialRecord Credential, NativeKeyState State)>(StringComparer.Ordinal);
+            if (s.Mode == KeyMode.Registration && _store is not null)
+                lock (_store.Gate)
+                    foreach (var c in _store.Doc.Credentials.Where(c => c.IsLive(now)))
+                        if (c.Native?.GetValueOrDefault(upstream.Id) is { Removed: false, KeyId.Length: > 0 } st) referenced.TryAdd(st.KeyId, (c, st));
+            var minted = s.Mode == KeyMode.Registration ? _registrations.Values.Select(m => m.Id).ToHashSet(StringComparer.Ordinal) : [];
+            foreach (var entry in listed)
+            {
+                var id = (string?)entry["id"] ?? "";
+                if (referenced.TryGetValue(id, out var owner))
+                {
+                    await NewMonthAsync(upstream, owner.Credential, entry, now, ct);
+                    continue;
+                }
+                if (minted.Contains(id)) continue;
+                if (CreatedOf(entry) is { } created && now - created < OrphanGrace) continue;
+                await DeleteAsync(upstream, id, ct);
+                _confirmed.TryRemove(id, out _);
+                _log.LogInformation(s.Mode == KeyMode.Registration
+                    ? "Vercel {Upstream}: deleted key {Id}, which no credential refers to"
+                    : "Vercel {Upstream}: deleted key {Id}, left from an earlier registration mode", upstream.Id, id);
+            }
+            if (s.Mode != KeyMode.Registration && _store is not null)
+                lock (_store.Gate)
+                {
+                    foreach (var c in _store.Doc.Credentials)
+                        if (c.Native?.GetValueOrDefault(upstream.Id) is { } st && (st.Secret is not null || !st.Removed))
+                        {
+                            st.Secret = null;   // a key of an earlier registration mode: deleted above, its value is not kept
+                            st.Removed = true;
+                        }
+                    _store.Save();
+                }
+            _reconciled[upstream.Id] = DateTimeOffset.UtcNow;
+        }
+        finally { gate.Release(); }
+    }
+
+    /// <summary>A registration key's budget, brought in line once a new month began (the key does not refresh itself:
+    /// <c>refreshPeriod: none</c>, so its spend keeps counting and the budget moves up by a month's worth).</summary>
+    private async Task NewMonthAsync(UpstreamConfig upstream, CredentialRecord credential, JsonObject entry, DateTimeOffset now, CancellationToken ct)
+    {
+        if (_store is null) return;
+        var registration = credential.RegistrationKey;
+        long tokensPerMonth;
+        lock (_store.Gate)
+        {
+            if (_store.Registration(registration) is not { } reg) return;
+            tokensPerMonth = reg.Limits.TokensPerMonth;
+        }
+        if (Carried(upstream, registration).Period == Month(now)) return;
+        var limit = LimitFor(upstream, registration, tokensPerMonth, SpendOf(entry), CreatedOf(entry), now);
+        if (S(upstream).UsdPerMillionTokens is not null) SetCarried(upstream, registration, Month(now), 0m, 0m);
+        if (LimitOf(entry) != limit) await PatchLimitAsync(upstream, (string)entry["id"]!, limit, ct);
+    }
+
+    // ---- the account API ----
+
+    private string NameFor(UpstreamConfig upstream, string registration, DateTimeOffset now)
+    {
+        var name = S(upstream).OwnPrefix(upstream) + Safe(registration.Replace('/', '.')) + "-" + now.UtcDateTime.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
+        return name.Length <= 120 ? name : name[..120];
+    }
+
+    /// <summary>The keys whose name starts with this platform's own prefix at this upstream; no other key is returned.</summary>
+    private async Task<List<JsonObject>> ListOursAsync(UpstreamConfig upstream, CancellationToken ct)
+    {
+        var own = S(upstream).OwnPrefix(upstream);
+        using var response = await AdminAsync(upstream, HttpMethod.Get, "/v1/api-keys", null, ct);
+        if (!response.IsSuccessStatusCode) throw await AdminErrorAsync(response, "list AI Gateway keys", ct);
+        var answer = await ReadAsync(response, ct);
+        return (answer["apiKeys"] as JsonArray ?? []).OfType<JsonObject>()
+            .Where(k => (string?)(k["name"] as JsonValue) is { } name && name.StartsWith(own, StringComparison.Ordinal)
+                && (string?)(k["purpose"] as JsonValue) is null or "ai-gateway")
+            .ToList();
+    }
+
+    private async Task<JsonObject?> FindOursAsync(UpstreamConfig upstream, string id, CancellationToken ct) =>
+        (await ListOursAsync(upstream, ct)).FirstOrDefault(k => (string?)k["id"] == id);
+
+    private async Task<(string Id, string Secret)> CreateAsync(UpstreamConfig upstream, string name, decimal limit, CancellationToken ct)
+    {
+        var body = new JsonObject
+        {
+            ["purpose"] = "ai-gateway",
+            ["name"] = name,
+            ["aiGatewayQuota"] = new JsonObject { ["limitAmount"] = limit, ["refreshPeriod"] = "none" },
+        };
+        using var response = await AdminAsync(upstream, HttpMethod.Post, "/v1/api-keys", body, ct);
+        if (!response.IsSuccessStatusCode) throw await AdminErrorAsync(response, "create an AI Gateway key", ct);
+        var answer = await ReadAsync(response, ct);
+        var secret = (string?)(answer["apiKeyString"] as JsonValue);
+        var id = (string?)(answer["apiKey"]?["id"] as JsonValue);
+        if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(secret))
+            throw new HttpRequestException("Vercel API: the created key came without an id or value.");
+        return (id, secret);
+    }
+
+    private async Task PatchLimitAsync(UpstreamConfig upstream, string id, decimal limit, CancellationToken ct)
+    {
+        using var response = await AdminAsync(upstream, HttpMethod.Patch, $"/v1/api-keys/{Uri.EscapeDataString(id)}/quota",
+            new JsonObject { ["limitAmount"] = limit }, ct);
+        // Refused: the old budget stays, and the platform's own limits still bite.
+        if (!response.IsSuccessStatusCode)
+            _log.LogWarning("Vercel {Upstream}: budget of key {Id} stays; {Limit} USD was refused ({Status})", upstream.Id, id, Usd(limit), (int)response.StatusCode);
+    }
+
+    private async Task DeleteAsync(UpstreamConfig upstream, string id, CancellationToken ct)
+    {
+        using var response = await AdminAsync(upstream, HttpMethod.Delete, $"/v1/api-keys/{Uri.EscapeDataString(id)}", null, ct);
+        if (!response.IsSuccessStatusCode && response.StatusCode != HttpStatusCode.NotFound) throw await AdminErrorAsync(response, "delete an AI Gateway key", ct);
+    }
+
+    /// <summary>One call to the account API, scoped to <c>teamId</c>: the setting, or the one team the token sees.</summary>
+    private async Task<HttpResponseMessage> AdminAsync(UpstreamConfig upstream, HttpMethod method, string path, JsonNode? body, CancellationToken ct)
+    {
+        var team = await TeamAsync(upstream, ct);
+        var url = S(upstream).AdminUrl + path + (team is null ? "" : (path.Contains('?') ? "&" : "?") + "teamId=" + Uri.EscapeDataString(team));
+        using var request = new HttpRequestMessage(method, url);
+        if (body is not null) request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
+        request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + (upstream.Native?.AdminKey ?? ""));
+        var response = await _http.CreateClient(UpstreamMirror.ClientName).SendAsync(request, ct);
+        await response.Content.LoadIntoBufferAsync(ct);
+        return response;
+    }
+
+    private async Task<string?> TeamAsync(UpstreamConfig upstream, CancellationToken ct)
+    {
+        var s = S(upstream);
+        if (s.TeamId is { } named) return named;
+        if (_teams.TryGetValue(upstream.Id, out var known)) return known.Length == 0 ? null : known;
+        using var request = new HttpRequestMessage(HttpMethod.Get, s.AdminUrl + "/v2/teams");
+        request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + (upstream.Native?.AdminKey ?? ""));
+        using var response = await _http.CreateClient(UpstreamMirror.ClientName).SendAsync(request, ct);
+        if (!response.IsSuccessStatusCode) throw await AdminErrorAsync(response, "list the token's teams", ct);
+        var teams = ((await ReadAsync(response, ct))["teams"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+        // One team: that one. None or several: the token's own scope, unless teamId names one.
+        var team = teams.Count == 1 ? (string?)(teams[0]["id"] as JsonValue) ?? "" : "";
+        if (teams.Count > 1)
+            _log.LogWarning("Vercel {Upstream}: the account token sees {Count} teams; keys are minted in the token's own scope (set teamId to choose)", upstream.Id, teams.Count);
+        _teams[upstream.Id] = team;
+        return team.Length == 0 ? null : team;
+    }
+
+    private static decimal SpendOf(JsonObject entry) => Dec(entry["quota"]?["currentSpend"]);
+    private static decimal? LimitOf(JsonObject entry) => entry["quota"]?["limitAmount"] is JsonNode n ? Dec(n) : null;
+    private static DateTimeOffset? CreatedOf(JsonObject entry) =>
+        entry["createdAt"] is JsonValue v && v.TryGetValue<long>(out var ms) ? DateTimeOffset.FromUnixTimeMilliseconds(ms) : null;
+
+    private static decimal Dec(JsonNode? node) => node switch
+    {
+        JsonValue v when v.TryGetValue<decimal>(out var d) => d,
+        JsonValue v when v.TryGetValue<double>(out var f) => (decimal)f,
+        JsonValue v when v.TryGetValue<string>(out var t) && decimal.TryParse(t, NumberStyles.Number, CultureInfo.InvariantCulture, out var p) => p,
+        _ => 0m,
+    };
+
+    private static string Usd(decimal value) => value.ToString("0.00", CultureInfo.InvariantCulture);
+
+    private static async Task<JsonObject> ReadAsync(HttpResponseMessage response, CancellationToken ct) =>
+        JsonNode.Parse(await response.Content.ReadAsStringAsync(ct)) as JsonObject ?? throw new HttpRequestException("Vercel API answered without a JSON object.");
+
+    /// <summary>Status and error code only: a message could name a key.</summary>
+    private static async Task<HttpRequestException> AdminErrorAsync(HttpResponseMessage response, string what, CancellationToken ct)
+    {
+        string? code = null;
+        try { code = (string?)((JsonNode.Parse(await response.Content.ReadAsStringAsync(ct)) as JsonObject)?["error"]?["code"] as JsonValue); }
+        catch (JsonException) { }
+        return new HttpRequestException($"Vercel API: could not {what}: {(int)response.StatusCode}{(code is null ? "" : " " + code)}.", null, response.StatusCode);
     }
 
     // =============================================================================================
@@ -717,6 +1212,29 @@ public sealed class VercelProvider : INativeKeyProvider, INativeKeyAdmin, IHoste
         var s = S(upstream);
         var members = s.Mode == KeyMode.Pool ? s.PoolKeys : [("shared", upstream.ApiKey)];
         var keys = new JsonArray();
+        if (s.Mode == KeyMode.Registration)
+        {
+            // The registrations' keys, by name and id: what each may spend and has spent (USD). No value, no prefix.
+            var own = s.OwnPrefix(upstream);
+            try
+            {
+                foreach (var entry in await ListOursAsync(upstream, ct))
+                {
+                    var name = (string?)entry["name"] ?? "";
+                    keys.Add(new JsonObject
+                    {
+                        ["key"] = name[own.Length..], ["keyId"] = (string?)entry["id"],
+                        ["budgetUsd"] = LimitOf(entry), ["spentUsd"] = SpendOf(entry),
+                        ["createdAt"] = CreatedOf(entry) is { } created ? Time.Iso(created) : null,
+                    });
+                }
+            }
+            catch (Exception e) when (e is HttpRequestException or TaskCanceledException or JsonException)
+            {
+                keys.Add(new JsonObject { ["error"] = "keys: not reachable" });
+            }
+            members = upstream.ApiKey is { Length: > 0 } ? [("shared", upstream.ApiKey)] : [];
+        }
         foreach (var (name, secret) in members)
         {
             var row = new JsonObject { ["key"] = name };
@@ -776,6 +1294,13 @@ public sealed class VercelProvider : INativeKeyProvider, INativeKeyAdmin, IHoste
             ["keys"] = keys,
             ["spendReport"] = spend,
             // What the platform sends on every request; only these are facts about where and how requests run.
+            ["keyBudget"] = s.Mode != KeyMode.Registration ? null : new JsonObject
+            {
+                ["source"] = s.UsdPerMillionTokens is null ? "budgetUsd" : "tokensPerMonth × usdPerMillionTokens (registrations without tokensPerMonth: budgetUsd)",
+                ["budgetUsd"] = s.BudgetUsd,
+                ["usdPerMillionTokens"] = s.UsdPerMillionTokens,
+                ["readySeconds"] = s.ReadySeconds,
+            },
             ["enforced"] = new JsonObject
             {
                 ["inferenceRegion"] = s.InferenceRegion,

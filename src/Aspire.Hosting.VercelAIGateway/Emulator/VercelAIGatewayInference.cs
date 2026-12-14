@@ -59,16 +59,22 @@ internal static class VercelAIGatewayInference
     /// <summary><c>{"error":{"message","type","param"}}</c> on every path, Messages included (measured). A gated model's
     /// <c>param</c> repeats the error as an object (measured); others carry null.</summary>
     internal static IResult Error(int status, string type, string message, string? name = null, int? retryAfter = null, HttpContext? http = null,
-        VercelAIGatewayModelSeed? routedTo = null)
+        VercelAIGatewayModelSeed? routedTo = null, bool withParam = true)
     {
         if (retryAfter is not null && http is not null) http.Response.Headers.RetryAfter = retryAfter.Value.ToString(CultureInfo.InvariantCulture);
         var error = new JsonObject { ["message"] = message, ["type"] = type };
-        error["param"] = name is null ? null : new JsonObject { ["error"] = message, ["type"] = type, ["statusCode"] = status, ["name"] = name, ["message"] = message };
+        if (withParam) error["param"] = name is null ? null : new JsonObject { ["error"] = message, ["type"] = type, ["statusCode"] = status, ["name"] = name, ["message"] = message };
         var answer = new JsonObject { ["error"] = error };
         // Measured on 403 (gated model), 429, ZDR and region refusals: the failed routing attempt rides along, top level.
         if (routedTo is not null) answer["providerMetadata"] = FailedRouting(routedTo);
         return Results.Json(answer, Web, statusCode: status);
     }
+
+    /// <summary>The measured wording of a key's spent budget.</summary>
+    internal static string BudgetExceeded(decimal spent, decimal limit) =>
+        $"API key budget exceeded. Current spend: ${spent.ToString("0.00", CultureInfo.InvariantCulture)}, limit: ${limit.ToString("0.00", CultureInfo.InvariantCulture)}. " +
+        "To keep sending requests, a team owner, member, or AI Gateway Budget Manager (or the key's creator, for a user-attributed key) needs to raise this key's budget " +
+        "in AI Gateway Budgets & Spend (https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway%2Fbudgets%3Fdimension%3Dapi-key&title=AI+Gateway+Budgets+%26+Spend).";
 
     private static JsonObject FailedRouting(VercelAIGatewayModelSeed model) => new()
     {
@@ -292,12 +298,12 @@ internal static class VercelAIGatewayInference
                 return true;
             }
 
-            // Credit before limits: no credit, or a key's budget spent, is 402 (documented; not seen live).
-            if (key.BudgetUsd is { } budget && key.SpentUsd >= budget || text.Contains("[[vercel:402-budget]]", StringComparison.Ordinal))
+            // Credit before limits. A key's budget spent (measured 2026-12-14): 402 quota_for_entity_exceeded, OpenAI shape on
+            // every path (Messages included), no code, no param, no Retry-After, checked at admission only (a request
+            // admitted under the budget runs to the end, streamed or not). A budget with quota.active=false is not enforced.
+            if (key.BudgetUsd is { } budget && key.QuotaActive && key.SpentUsd >= budget || text.Contains("[[vercel:402-budget]]", StringComparison.Ordinal))
             {
-                await Error(402, "quota_for_entity_exceeded",
-                    $"API key budget exceeded. Current spend: ${key.SpentUsd.ToString("0.00", CultureInfo.InvariantCulture)}, limit: ${(key.BudgetUsd ?? 0).ToString("0.00", CultureInfo.InvariantCulture)}. Increase the budget or wait for it to refresh.")
-                    .ExecuteAsync(http);
+                await Error(402, "quota_for_entity_exceeded", BudgetExceeded(key.SpentUsd, key.BudgetUsd ?? 0), withParam: false).ExecuteAsync(http);
                 return false;
             }
             if (state.Balance <= 0 || text.Contains("[[vercel:402]]", StringComparison.Ordinal))

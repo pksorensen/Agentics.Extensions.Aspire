@@ -287,6 +287,19 @@ sealed class Probe(Options o)
         Console.WriteLine($"  key still 401 after {seconds}s");
     }
 
+    /// <summary>§8.8.1: a mint may say <c>readyAt</c>, the moment the key works (at most 30 s on); before it the
+    /// platform answers 503 <c>credential_not_ready</c>. The probe waits until then, so the rows test the key and not
+    /// its activation.</summary>
+    private static async Task WaitReady(JsonNode? minted)
+    {
+        if ((string?)minted?["readyAt"] is not { } text || !DateTimeOffset.TryParse(text, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out var ready)) return;
+        var wait = ready - DateTimeOffset.UtcNow;
+        if (wait <= TimeSpan.Zero) return;
+        if (wait > TimeSpan.FromSeconds(30)) wait = TimeSpan.FromSeconds(30);
+        Console.WriteLine($"  readyAt in {wait.TotalSeconds:0.0}s");
+        await Task.Delay(wait + TimeSpan.FromMilliseconds(100));
+    }
+
     private async Task<(JsonNode Grant, string Key, string CredentialId)> Register(string token, string app, JsonObject request)
     {
         var put = await Send(HttpMethod.Put, $"{_api}/projects/{o.Project}/apps/{app}", new JsonObject { ["displayName"] = app }, token);
@@ -295,6 +308,7 @@ sealed class Probe(Options o)
         if (grant.Status != 200 || (string?)grant.Json?["status"] != "active") throw new Exception($"registration {app}: {grant.Status} {grant.Body}");
         var minted = await Send(HttpMethod.Post, $"{_api}/projects/{o.Project}/apps/{app}/stages/dev/credentials", new JsonObject { ["label"] = "probe" }, token);
         if (minted.Status != 201) throw new Exception($"mint key for {app}: {minted.Status} {minted.Body}");
+        await WaitReady(minted.Json);
         await Settle((string)minted.Json!["key"]!);
         return (grant.Json!, (string)minted.Json!["key"]!, (string)minted.Json["id"]!);
     }
@@ -555,6 +569,7 @@ sealed class Probe(Options o)
         {
             var second = await Send(HttpMethod.Post, $"{_api}/projects/{o.Project}/apps/probe-main/stages/dev/credentials", new JsonObject { ["label"] = "probe-revoke" }, token);
             var (secondKey, secondId) = ((string)second.Json!["key"]!, (string)second.Json["id"]!);
+            await WaitReady(second.Json);
             await Settle(secondKey);
             var before = await Call(secondKey);
             var revoke = await Send(HttpMethod.Delete, $"{_api}/projects/{o.Project}/apps/probe-main/stages/dev/credentials/{secondId}", bearer: token);

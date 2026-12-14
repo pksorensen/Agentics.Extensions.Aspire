@@ -201,11 +201,41 @@ public sealed class NativeKeys : BackgroundService
 
     /// <summary>A credential was minted (spec §8.8.1). <paramref name="platformKey"/> is the one moment the
     /// platform holds the key value; <c>keys: caller</c> registers it natively here.</summary>
-    public async Task MintedAsync(CredentialRecord credential, string platformKey, CancellationToken ct)
+    /// <para>Returns when the key works at every upstream, when an upstream takes a moment to accept a new native
+    /// key (<see cref="NativeKey.ReadyAt"/>); null when it works at once. The mint answer carries it as <c>readyAt</c>.</para>
+    public async Task<DateTimeOffset?> MintedAsync(CredentialRecord credential, string platformKey, CancellationToken ct)
     {
         foreach (var upstream in _managed)
             await Guard(upstream, "mint", () => EnsureAsync(upstream, credential, upstream.Native!.IsCaller ? platformKey : null, ct));
+        return ReadyAt([credential]);
     }
+
+    /// <summary>The latest <see cref="NativeKeyState.ReadyAt"/> still ahead among these credentials' native keys.</summary>
+    private DateTimeOffset? ReadyAt(IEnumerable<CredentialRecord> credentials)
+    {
+        var now = DateTimeOffset.UtcNow;
+        lock (_store.Gate)
+        {
+            var ahead = credentials.SelectMany(c => _managed.Select(u => State(c, u)?.ReadyAt))
+                .Where(r => r is { } at && at > now).Select(r => r!.Value).ToList();
+            return ahead.Count == 0 ? null : ahead.Max();
+        }
+    }
+
+    /// <summary>How long until the upstream accepts this credential's native key; null when it does now. The data
+    /// plane answers <c>503 credential_not_ready</c> with <c>Retry-After</c> until then (spec §8.8.1).</summary>
+    public TimeSpan? NotReadyFor(UpstreamConfig upstream, CredentialRecord credential)
+    {
+        if (!_managed.Contains(upstream)) return null;
+        DateTimeOffset? at;
+        lock (_store.Gate) at = State(credential, upstream) is { Removed: false } s ? s.ReadyAt : null;
+        var left = at - DateTimeOffset.UtcNow;
+        return left > TimeSpan.Zero ? left : null;
+    }
+
+    /// <summary>The longest a resume waits for re-minted native keys to be accepted (spec §8.8.1: readyAt SHOULD be
+    /// at most 30 s after the mint).</summary>
+    internal static TimeSpan ResumeReadyWait { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>The grant changed (spec §8.7): models and limits are pushed to every live credential's native key.</summary>
     public Task GrantChangedAsync(string registration, CancellationToken ct) => ForRegistration(registration, async (upstream, credential) =>
@@ -215,8 +245,27 @@ public sealed class NativeKeys : BackgroundService
         await EnsureAsync(upstream, credential, null, ct);
     }, "grant");
 
-    /// <summary>The registration was suspended or resumed (spec §8.10).</summary>
-    public Task SuspensionChangedAsync(string registration, CancellationToken ct) => ForRegistration(registration, async (upstream, credential) =>
+    /// <summary>The registration was suspended or resumed (spec §8.10). A resume returns once the registration's
+    /// native keys are accepted again: an upstream that re-mints on resume may take a moment (<see cref="NativeKey.ReadyAt"/>),
+    /// and the resume has no <c>readyAt</c> of its own to tell the caller.</summary>
+    public async Task SuspensionChangedAsync(string registration, CancellationToken ct)
+    {
+        await SuspensionChangedCoreAsync(registration, ct);
+        bool blocked;
+        List<CredentialRecord> live;
+        var now = DateTimeOffset.UtcNow;
+        lock (_store.Gate)
+        {
+            blocked = Blocked(_store.Registration(registration));
+            live = _store.Doc.Credentials.Where(c => c.RegistrationKey == registration && c.IsLive(now)).ToList();
+        }
+        if (blocked || ReadyAt(live) is not { } ready) return;
+        var wait = ready - DateTimeOffset.UtcNow;
+        if (wait > ResumeReadyWait) wait = ResumeReadyWait;
+        if (wait > TimeSpan.Zero) await Task.Delay(wait, ct);
+    }
+
+    private Task SuspensionChangedCoreAsync(string registration, CancellationToken ct) => ForRegistration(registration, async (upstream, credential) =>
     {
         var provider = ProviderOf(upstream);
         bool blocked;
@@ -285,6 +334,7 @@ public sealed class NativeKeys : BackgroundService
             credential.Native ??= new(StringComparer.Ordinal);
             var state = credential.Native.GetValueOrDefault(upstream.Id) ?? new NativeKeyState();
             state.KeyId = native.KeyId;
+            state.ReadyAt = native.ReadyAt;
             // Stored only when the upstream chose the value: a derived key is recomputed, a caller's key is never kept.
             // Compared with the derived value, not with request.Key: on a re-scope request.Key is the stored secret,
             // and an upstream that shows a key once can only answer "unchanged" by returning it.

@@ -13,21 +13,39 @@ public enum VercelKeyMode
     /// <summary>Several AI Gateway keys the operator keeps, requests spread over them; a key the gateway refuses (401),
     /// or whose budget is spent (402), is skipped for a while and the request goes to the next.</summary>
     Pool,
+    /// <summary>One AI Gateway key per registration, minted, budgeted and deleted by the platform with a Vercel
+    /// account access token (<see cref="VercelOptions.AccountToken"/>).</summary>
+    PerRegistration,
 }
 
 /// <summary>
-/// How the platform holds keys at Vercel AI Gateway: <see cref="Shared"/> or <see cref="Pool"/>. Whatever the mode,
-/// a Vercel key is the platform's: it is never returned to a consumer (not by a credential mint, discovery, an error,
-/// a log or a header); consumers only ever get <c>aip_</c> keys. A key per registration is not offered: minting AI
-/// Gateway keys takes a Vercel account access token (<c>api.vercel.com/v1/api-keys</c>), which an AI Gateway key is
-/// not. Whether a platform may hand out upstream keys is an open question for spec Draft 3 and is not implemented.
+/// How the platform holds keys at Vercel AI Gateway: <see cref="Shared"/>, <see cref="Pool"/> or
+/// <see cref="PerRegistration"/>. Whatever the mode, a Vercel key is the platform's: it is never returned to a
+/// consumer (not by a credential mint, discovery, an error, a log or a header); consumers only ever get <c>aip_</c>
+/// keys.
 /// </summary>
 public sealed record VercelUpstreamKeys
 {
     private VercelUpstreamKeys(VercelKeyMode mode, IReadOnlyList<IResourceBuilder<ParameterResource>> extra) => (Mode, ExtraKeys) = (mode, extra);
 
-    /// <summary>Which of the two.</summary>
+    /// <summary>Which of the three.</summary>
     public VercelKeyMode Mode { get; }
+
+    /// <summary>PerRegistration: with a price, each key's budget mirrors the registration's <c>tokensPerMonth</c> (a
+    /// spent mirror is the registration's own limit: 429 <c>token_limit_exceeded</c>, spec §9.7). Null: every key gets
+    /// <see cref="BudgetUsd"/>, an operator budget (spent: 503 <c>upstream_budget_exhausted</c>).</summary>
+    public decimal? UsdPerMillionTokens { get; private init; }
+
+    /// <summary>PerRegistration: the budget in USD of each key a month when no price is given. Vercel takes at least 1.</summary>
+    public decimal BudgetUsd { get; private init; } = 10.00m;
+
+    /// <summary>PerRegistration: how long after a mint the platform answers 503 <c>credential_not_ready</c> (spec
+    /// §8.8.1 <c>readyAt</c>). Measured: a new key works at Vercel within about 1.3 s. 0–30, default 3.</summary>
+    public int ReadySeconds { get; private init; } = 3;
+
+    /// <summary>PerRegistration: how the keys the platform mints are named, before the instance: they are recognised
+    /// as its own by it, and a key without it is never touched. Default <c>aipp-</c>.</summary>
+    public string KeyPrefix { get; private init; } = "aipp-";
 
     /// <summary>Pool: the keys besides the upstream's own, which is always the pool's first.</summary>
     public IReadOnlyList<IResourceBuilder<ParameterResource>> ExtraKeys { get; }
@@ -44,6 +62,20 @@ public sealed record VercelUpstreamKeys
         if (extraKeys.Length == 0) throw new ArgumentException("A pool needs at least one key besides the upstream's own.", nameof(extraKeys));
         if (extraKeys.Any(k => k is null)) throw new ArgumentNullException(nameof(extraKeys));
         return new(VercelKeyMode.Pool, extraKeys.ToList());
+    }
+
+    /// <summary>One AI Gateway key per registration (shared by its credentials), deleted when the last of them is
+    /// revoked and while the registration is suspended, minted again on resume with what the period already spent
+    /// carried over. The platform refuses a revoked or suspended credential itself at once; the delete reaches
+    /// Vercel's edge 66–77 s later (measured). Needs <see cref="VercelOptions.AccountToken"/>.</summary>
+    public static VercelUpstreamKeys PerRegistration(decimal? usdPerMillionTokens = null, decimal budgetUsd = 10.00m, int readySeconds = 3, string keyPrefix = "aipp-")
+    {
+        if (usdPerMillionTokens is <= 0) throw new ArgumentOutOfRangeException(nameof(usdPerMillionTokens), "A price must be positive.");
+        if (budgetUsd < 1.00m) throw new ArgumentOutOfRangeException(nameof(budgetUsd), "Vercel takes a key budget of at least 1 USD.");
+        if (readySeconds is < 0 or > 30) throw new ArgumentOutOfRangeException(nameof(readySeconds), "0 to 30 seconds (spec §8.8.1 says at most 30).");
+        if (!Regex.IsMatch(keyPrefix ?? "", "^[a-z0-9][a-z0-9-]{1,23}$"))
+            throw new ArgumentException("2–24 lower-case letters, digits or hyphens, e.g. aipp-.", nameof(keyPrefix));
+        return new(VercelKeyMode.PerRegistration, []) { UsdPerMillionTokens = usdPerMillionTokens, BudgetUsd = budgetUsd, ReadySeconds = readySeconds, KeyPrefix = keyPrefix! };
     }
 }
 
@@ -99,9 +131,29 @@ public sealed class VercelOptions
 {
     internal VercelModelBuilder ModelBuilder { get; } = new();
 
-    /// <summary>Shared (default) or Pool(extra keys).</summary>
-    [AspireExportIgnore(Reason = "Polyglot AppHosts use sharedKeys() and poolKey(...).")]
+    /// <summary>Shared (default), Pool(extra keys) or PerRegistration(...).</summary>
+    [AspireExportIgnore(Reason = "Polyglot AppHosts use sharedKeys(), poolKey(...) and keyPerRegistration(...).")]
     public VercelUpstreamKeys UpstreamKeys { get; set; } = VercelUpstreamKeys.Shared;
+
+    /// <summary>A Vercel account access token (a secret parameter; not an AI Gateway key), scoped to the gateway's team.
+    /// Needed by <see cref="VercelKeyMode.PerRegistration"/>. Given in another mode, the platform still deletes the
+    /// keys an earlier per-registration run of the same <see cref="Instance"/> left behind.</summary>
+    [AspireExportIgnore(Reason = "Polyglot AppHosts use withAccountToken(...).")]
+    public IResourceBuilder<ParameterResource>? AccountToken { get; set; }
+
+    /// <summary>The name this platform puts in the keys it mints (after the key prefix), and the only keys it ever
+    /// deletes. Default: derived from the platform's own secret, so a platform with a new data directory does not
+    /// recognise its old keys; set it when that should not happen.</summary>
+    [AspireExportIgnore(Reason = "Set with withInstance(...).")]
+    public string? Instance { get; set; }
+
+    /// <summary>The Vercel team id the keys belong to. Default: the token's one team.</summary>
+    [AspireExportIgnore(Reason = "Set with withTeam(...).")]
+    public string? TeamId { get; set; }
+
+    /// <summary>The account API's root, when not <c>https://api.vercel.com</c>.</summary>
+    [AspireExportIgnore(Reason = "C# only: for pointing a twin at a fake account API.")]
+    public string? AccountApiUrl { get; set; }
 
     /// <summary>Send the registration id (<c>project/app/stage</c>, never a person) as <c>ai-reporting-user</c>, so
     /// Vercel's spend report can be grouped by registration. Off by default: Vercel bills each reporting write
@@ -164,6 +216,18 @@ public sealed class VercelOptions
 
     /// <summary><see cref="VercelUpstreamKeys.Shared"/>.</summary>
     public VercelOptions SharedKeys() { UpstreamKeys = VercelUpstreamKeys.Shared; return this; }
+    /// <summary><see cref="VercelUpstreamKeys.PerRegistration"/>; <paramref name="usdPerMillionTokens"/> 0 = an operator budget.</summary>
+    public VercelOptions KeyPerRegistration(double usdPerMillionTokens = 0, double budgetUsd = 10.00, int readySeconds = 3, string keyPrefix = "aipp-")
+    {
+        UpstreamKeys = VercelUpstreamKeys.PerRegistration(usdPerMillionTokens > 0 ? (decimal)usdPerMillionTokens : null, (decimal)budgetUsd, readySeconds, keyPrefix);
+        return this;
+    }
+    /// <summary>See <see cref="AccountToken"/>.</summary>
+    public VercelOptions WithAccountToken(IResourceBuilder<ParameterResource> accountToken) { AccountToken = accountToken; return this; }
+    /// <summary>See <see cref="Instance"/>.</summary>
+    public VercelOptions WithInstance(string instance) { Instance = instance; return this; }
+    /// <summary>See <see cref="TeamId"/>.</summary>
+    public VercelOptions WithTeam(string teamId) { TeamId = teamId; return this; }
     /// <summary>Adds a key to the pool (and makes it a pool).</summary>
     public VercelOptions PoolKey(IResourceBuilder<ParameterResource> key) { UpstreamKeys = VercelUpstreamKeys.Pool([.. UpstreamKeys.ExtraKeys, key]); return this; }
     /// <summary>See <see cref="Attribution"/>.</summary>
@@ -205,8 +269,9 @@ public sealed class VercelOptions
 /// the caller's headers go to the gateway (it takes the model from an <c>ai-model-id</c> header). Answers lose the
 /// gateway's routing metadata, its response headers, its billing members of <c>usage</c> (cost, gateway cost, BYOK
 /// flag), its generation ids and anything shaped like a <c>vck_</c> key; token counts are relayed.</para>
-/// <para>The Vercel keys are the platform's and are never returned to a consumer. Handing upstream keys out is an
-/// open question for spec Draft 3 and is not implemented.</para>
+/// <para>The Vercel keys are the platform's and are never returned to a consumer. With
+/// <see cref="VercelUpstreamKeys.PerRegistration"/> the platform mints one per registration through Vercel's account
+/// API, with a budget, and deletes it on revoke; that takes <see cref="VercelOptions.AccountToken"/>.</para>
 /// </summary>
 public static class AIGatewayVercelExtensions
 {
@@ -215,6 +280,9 @@ public static class AIGatewayVercelExtensions
 
     /// <summary>The gateway's root; OpenAI clients use <c>{this}/v1</c>, Anthropic clients this.</summary>
     public const string GatewayUrl = "https://ai-gateway.vercel.sh";
+
+    /// <summary>Vercel's account API, where per-registration keys are minted and deleted.</summary>
+    public const string AccountApiUrl = "https://api.vercel.com";
 
     /// <summary>The regions Vercel's <c>inferenceRegion</c> takes.</summary>
     public static IReadOnlyList<string> Regions { get; } = ["eu", "us", "au", "jp"];
@@ -257,6 +325,17 @@ public static class AIGatewayVercelExtensions
         var region = options.InferenceRegion?.Trim().ToLowerInvariant();
         if (region is not null && !Regions.Contains(region))
             throw new DistributedApplicationException($"Upstream '{name}' pins inference region '{options.InferenceRegion}'. Vercel AI Gateway takes {string.Join(", ", Regions)}.");
+        if (keys.Mode == VercelKeyMode.PerRegistration && options.AccountToken is null)
+            throw new DistributedApplicationException(
+                $"Upstream '{name}' mints a Vercel key per registration and needs a Vercel account access token: v.AccountToken = builder.AddParameter(\"vercel-account-token\", secret: true).");
+        if (options.AccountToken is { Resource.Secret: false })
+            throw new DistributedApplicationException($"The Vercel account token for upstream '{name}' must be a secret parameter: AddParameter(\"{options.AccountToken.Resource.Name}\", secret: true).");
+        if (options.AccountToken is not null && ReferenceEquals(options.AccountToken.Resource, key.Resource))
+            throw new DistributedApplicationException($"Upstream '{name}': the account token and the AI Gateway key are different secrets.");
+        if (options.Instance is { } inst && !Regex.IsMatch(inst.Trim(), "^[A-Za-z0-9][A-Za-z0-9.-]{0,31}$"))
+            throw new DistributedApplicationException($"Upstream '{name}': instance '{inst}' must be 1–32 letters, digits, dots or hyphens.");
+        if (options.AccountApiUrl is not null && !Uri.TryCreate(options.AccountApiUrl, UriKind.Absolute, out _))
+            throw new DistributedApplicationException($"'{options.AccountApiUrl}' is not an absolute URL.");
         if (options.BudgetRetrySeconds is < 1 || options.KeyRejectedSeconds is < 1)
             throw new DistributedApplicationException($"Upstream '{name}': BudgetRetrySeconds and KeyRejectedSeconds are whole seconds, at least 1.");
         var root = (options.BaseUrl ?? GatewayUrl).TrimEnd('/');
@@ -279,7 +358,7 @@ public static class AIGatewayVercelExtensions
         string Flag(bool value) => value ? "true" : "false";
         var settings = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["upstreamKeys"] = keys.Mode == VercelKeyMode.Pool ? "pool" : "shared",
+            ["upstreamKeys"] = keys.Mode switch { VercelKeyMode.Pool => "pool", VercelKeyMode.PerRegistration => "registration", _ => "shared" },
             ["attribution"] = Flag(options.Attribution),
             ["adoptCatalog"] = Flag(options.AdoptCatalog),
             ["unknownModels"] = options.UnknownModels == VercelUnknownModels.Warn ? "warn" : "error",
@@ -291,7 +370,18 @@ public static class AIGatewayVercelExtensions
         if (options.BudgetRetrySeconds is { } budget) settings["budgetRetrySeconds"] = budget.ToString(System.Globalization.CultureInfo.InvariantCulture);
         if (options.KeyRejectedSeconds is { } rejected) settings["keyRejectedSeconds"] = rejected.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
-        gateway.WithNativeKeys(name, Kind, adminKey: null, adminUrl: null, AINativeKeys.Mirrored, settings);
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        if (keys.Mode == VercelKeyMode.PerRegistration)
+        {
+            settings["keyPrefix"] = keys.KeyPrefix;
+            settings["readySeconds"] = keys.ReadySeconds.ToString(inv);
+            if (keys.UsdPerMillionTokens is { } price) settings["usdPerMillionTokens"] = price.ToString("0.######", inv);
+            else settings["budgetUsd"] = keys.BudgetUsd.ToString("0.00", inv);
+        }
+        if (!string.IsNullOrWhiteSpace(options.Instance)) settings["instance"] = options.Instance.Trim();
+        if (!string.IsNullOrWhiteSpace(options.TeamId)) settings["teamId"] = options.TeamId.Trim();
+
+        gateway.WithNativeKeys(name, Kind, options.AccountToken, options.AccountToken is null ? null : (options.AccountApiUrl ?? AccountApiUrl).TrimEnd('/'), AINativeKeys.Mirrored, settings);
         // The pool's further keys: named in the catalogue, bound as their own variables at start (never in the JSON),
         // and handed to the provider as native.poolKeyVariables, the same seam every pooled provider reads.
         if (keys.Mode == VercelKeyMode.Pool) gateway.WithNativePoolKeys(name, [.. keys.ExtraKeys]);

@@ -277,7 +277,10 @@ public sealed record NativeKeyRequest(
 /// <param name="KeyId">The upstream's id for the key, used to suspend, revoke and read usage.</param>
 /// <param name="Secret">The value to present upstream. Equal to <see cref="NativeKeyRequest.Key"/> when the
 /// upstream took the platform's value (nothing is stored then); anything else is kept in the platform's state.</param>
-public sealed record NativeKey(string KeyId, string Secret);
+/// <param name="ReadyAt">When the upstream starts accepting the key, for an upstream that takes a moment to activate a
+/// new one. Null: at once. The platform tells the minting client (<c>readyAt</c>, spec §8.8.1), answers
+/// <c>503 credential_not_ready</c> with <c>Retry-After</c> before then, and a resume waits for it (§8.10).</param>
+public sealed record NativeKey(string KeyId, string Secret, DateTimeOffset? ReadyAt = null);
 
 /// <summary>An existing native key.</summary>
 public sealed record NativeKeyRef(UpstreamConfig Upstream, string CredentialId, string KeyId, string Secret);

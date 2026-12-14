@@ -188,4 +188,57 @@ public sealed class VercelHostingTests
         Assert.Equal(("https://ai-gateway.vercel.sh/v1", "https://ai-gateway.vercel.sh"), (upstream.BaseUrl, upstream.AnthropicBaseUrl));
         Assert.Equal(["openai.chat"], ai.Resource.Catalog.Models.Single(m => m.Upstream == "vercel").Protocols);
     }
+
+    private static void Models(VercelOptions v) => v.Models(m => m.Add("chat-fast", "openai/gpt-5-mini"));
+
+    [Fact]
+    public async Task Per_registration_keys_carry_the_account_token_as_the_admin_key_and_their_budget_as_settings()
+    {
+        var (ai, key, _, builder) = Sample();
+        builder.Configuration["Parameters:vercel-account-token"] = "account-VALUE";
+        var token = builder.AddParameter("vercel-account-token", secret: true);
+        ai.WithVercelAIGateway(key, v =>
+        {
+            v.UpstreamKeys = VercelUpstreamKeys.PerRegistration(budgetUsd: 2.5m, readySeconds: 5);
+            v.AccountToken = token;
+            v.Instance = "tangkraft-test";
+            Models(v);
+        });
+        var catalog = ai.Resource.Catalog.Upstreams.Single(u => u.Id == "vercel").Native!;
+        Assert.Equal(("vercel-account-token", "https://api.vercel.com"), (catalog.AdminKeyParameter, catalog.AdminUrl));
+
+        var (config, env) = await ConfigAsync(ai);
+        Assert.DoesNotContain("account-VALUE", config.ToJsonString());
+        Assert.Contains(env.Values, v => ReferenceEquals(v, token.Resource));
+        var upstream = Upstream(config);
+        Assert.Equal("registration", Setting(upstream, "upstreamKeys"));
+        Assert.Equal("2.50", Setting(upstream, "budgetUsd"));
+        Assert.Equal("5", Setting(upstream, "readySeconds"));
+        Assert.Equal("aipp-", Setting(upstream, "keyPrefix"));
+        Assert.Equal("tangkraft-test", Setting(upstream, "instance"));
+        Assert.Null(upstream["native"]!["settings"]!["usdPerMillionTokens"]);
+
+        // With a price the budget mirrors tokensPerMonth instead.
+        var (ai2, key2, _, b2) = Sample();
+        ai2.WithVercelAIGateway(key2, v => { v.UpstreamKeys = VercelUpstreamKeys.PerRegistration(usdPerMillionTokens: 0.75m); v.AccountToken = b2.AddParameter("t", secret: true); Models(v); });
+        var mirrored = Upstream((await ConfigAsync(ai2)).Config);
+        Assert.Equal("0.75", Setting(mirrored, "usdPerMillionTokens"));
+        Assert.Null(mirrored["native"]!["settings"]!["budgetUsd"]);
+    }
+
+    [Fact]
+    public void Per_registration_keys_without_an_account_token_or_with_bad_values_stop_the_apphost()
+    {
+        var (ai, key, _, builder) = Sample();
+        Assert.Contains("needs a Vercel account access token", Assert.ThrowsAny<Exception>(() =>
+            ai.WithVercelAIGateway(key, v => { v.UpstreamKeys = VercelUpstreamKeys.PerRegistration(); Models(v); })).Message);
+        Assert.Contains("must be a secret parameter", Assert.ThrowsAny<Exception>(() =>
+            ai.WithVercelAIGateway(key, v => { v.UpstreamKeys = VercelUpstreamKeys.PerRegistration(); v.AccountToken = builder.AddParameter("not-secret"); Models(v); }, "vercel-b")).Message);
+        Assert.Contains("different secrets", Assert.ThrowsAny<Exception>(() =>
+            ai.WithVercelAIGateway(key, v => { v.UpstreamKeys = VercelUpstreamKeys.PerRegistration(); v.AccountToken = key; Models(v); }, "vercel-c")).Message);
+        Assert.Throws<ArgumentOutOfRangeException>(() => VercelUpstreamKeys.PerRegistration(budgetUsd: 0.5m));
+        Assert.Throws<ArgumentOutOfRangeException>(() => VercelUpstreamKeys.PerRegistration(readySeconds: 31));
+        Assert.Throws<ArgumentOutOfRangeException>(() => VercelUpstreamKeys.PerRegistration(usdPerMillionTokens: 0));
+        Assert.Throws<ArgumentException>(() => VercelUpstreamKeys.PerRegistration(keyPrefix: "AIPP_"));
+    }
 }

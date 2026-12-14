@@ -20,6 +20,9 @@ public sealed class VercelAIGatewayResource : Resource, IResourceWithWaitSupport
 
     public const string HttpEndpointName = "http";
 
+    /// <summary>Vercel's account API: where AI Gateway keys are minted, budgeted and deleted (<c>/v1/api-keys</c>).</summary>
+    public const string RealAccountApiUrl = "https://api.vercel.com";
+
     internal VercelAIGatewayResource(string name) : base(name) { }
 
     /// <summary>The AI Gateway key (<c>vck_…</c>): <c>Authorization: Bearer</c>, or <c>x-api-key</c> on Messages.</summary>
@@ -30,6 +33,17 @@ public sealed class VercelAIGatewayResource : Resource, IResourceWithWaitSupport
     public IReadOnlyDictionary<string, ParameterResource> Keys => ExtraKeys;
 
     internal Dictionary<string, ParameterResource> ExtraKeys { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>A Vercel account access token (<see cref="VercelAIGatewayHostingExtensions.WithAccountToken"/>): what
+    /// mints, budgets and deletes AI Gateway keys. Not an AI Gateway key. Null until asked for.</summary>
+    public ParameterResource? AccountToken { get; internal set; }
+
+    /// <summary>True when <c>WithAccountToken</c> created <c>{name}-account-token</c>, false when the AppHost passed its own.</summary>
+    internal bool OwnsAccountToken { get; set; }
+
+    /// <summary>The account API's root as a plain string: the real one, or the emulator's (the same host as the
+    /// gateway) when its port is pinned. Null for an emulator on a dynamic port.</summary>
+    public string? AccountApiUrlLiteral => Emulator is null ? RealAccountApiUrl : RootUrlLiteral;
 
     /// <summary>The emulator, under <c>RunAsEmulator</c> in run mode; otherwise null.</summary>
     public VercelAIGatewayEmulator? Emulator { get; internal set; }
@@ -101,6 +115,8 @@ public sealed class VercelAIGatewayEmulatorBuilder
     internal int ChunkSize { get; private set; } = 16;
     internal int ChunkDelayMs { get; private set; }
     internal Dictionary<string, decimal> Budgets { get; } = new(StringComparer.Ordinal);
+    internal int KeyActivationDelayMs { get; private set; }
+    internal int KeyRevocationDelayMs { get; private set; }
     internal int? Port { get; private set; }
     internal string? DataDirectory { get; private set; }
     internal bool Persist { get; private set; } = true;
@@ -191,6 +207,25 @@ public sealed class VercelAIGatewayEmulatorBuilder
         ArgumentException.ThrowIfNullOrWhiteSpace(keyName);
         ArgumentOutOfRangeException.ThrowIfNegative(usd);
         Budgets[keyName] = Math.Round((decimal)usd, 6);
+        return this;
+    }
+
+    /// <summary>How long a key minted through the account API (<c>POST /v1/api-keys</c>) answers 401 before it works.
+    /// Default 0; measured live 2026-12-14: usable at the first try, 0.9–1.3 s after the mint answered.</summary>
+    public VercelAIGatewayEmulatorBuilder WithKeyActivationDelay(int milliseconds)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(milliseconds);
+        KeyActivationDelayMs = milliseconds;
+        return this;
+    }
+
+    /// <summary>How long a key deleted through the account API keeps answering. Default 0; measured live 2026-12-14:
+    /// 66–77 s (the key leaves the list at once). Use the live value to test that a platform refuses a revoked
+    /// credential itself rather than relying on the delete.</summary>
+    public VercelAIGatewayEmulatorBuilder WithKeyRevocationDelay(int milliseconds)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(milliseconds);
+        KeyRevocationDelayMs = milliseconds;
         return this;
     }
 

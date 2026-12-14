@@ -4,9 +4,16 @@ namespace Aspire.Hosting.VercelAIGateway;
 /// Everything the AppHost tells the emulator, serialised into <c>VERCEL_AI_GATEWAY_EMULATOR_JSON</c>. Records rather
 /// than options, so the hosting package and the emulator process agree on one shape.
 /// </summary>
+/// <param name="Keys">AI Gateway keys that exist when the emulator starts.</param>
+/// <param name="Behaviour">How the emulator behaves.</param>
+/// <param name="AccountToken">The Vercel account access token the emulator's account API (<c>/v2/teams</c>,
+/// <c>/v1/api-keys</c>) accepts. Null: that API answers 403 to everyone.</param>
+/// <param name="TeamId">The one team the account token sees.</param>
 public sealed record VercelAIGatewaySeed(
     IReadOnlyList<VercelAIGatewayKeySeed>? Keys = null,
-    VercelAIGatewayBehaviour? Behaviour = null);
+    VercelAIGatewayBehaviour? Behaviour = null,
+    string? AccountToken = null,
+    string TeamId = "team_emulated0tangkraft0000");
 
 /// <summary>An AI Gateway key that exists when the emulator starts: what a developer creates in the Vercel dashboard.</summary>
 /// <param name="Name">The key's name, unique in the emulator. A later start with the same name keeps its spend.</param>
@@ -58,6 +65,10 @@ public sealed record VercelAIGatewayModelSeed(
 /// call. Measured "a few seconds"; default 0.</param>
 /// <param name="ChunkSize">Characters per streamed delta.</param>
 /// <param name="ChunkDelayMs">Pause between streamed deltas.</param>
+/// <param name="KeyActivationDelayMs">How long a key minted through <c>POST /v1/api-keys</c> answers 401 before it works.
+/// Measured live 2026-12-14: usable at the first call, 0.9–1.3 s after the mint answered. Default 0.</param>
+/// <param name="KeyRevocationDelayMs">How long a key deleted through <c>DELETE /v1/api-keys/{id}</c> keeps working.
+/// Measured live 2026-12-14: 66–77 s (one 401 then 200 again before it settled). Default 0.</param>
 public sealed record VercelAIGatewayBehaviour(
     decimal BalanceUsd = 5.00m,
     bool FreeTier = true,
@@ -69,4 +80,6 @@ public sealed record VercelAIGatewayBehaviour(
     decimal AttributionWriteCostUsd = 0.000075m,
     int GenerationLookupDelayMs = 0,
     int ChunkSize = 16,
-    int ChunkDelayMs = 0);
+    int ChunkDelayMs = 0,
+    int KeyActivationDelayMs = 0,
+    int KeyRevocationDelayMs = 0);

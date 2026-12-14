@@ -30,6 +30,8 @@ public static class VercelAIGatewayHostingExtensions
     internal const int ContainerPort = 8080;
     internal const string ContainerData = "/data";
     internal const string CredentialsFile = "credentials.json";
+    /// <summary>The entry in credentials.json that holds the emulator's account token (not a key name: keys cannot start with '@').</summary>
+    internal const string AccountTokenEntry = "@account-token";
 
     private static readonly JsonSerializerOptions FileJson = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
@@ -86,6 +88,7 @@ public static class VercelAIGatewayHostingExtensions
         ArgumentNullException.ThrowIfNull(gateway);
         ArgumentException.ThrowIfNullOrWhiteSpace(keyName);
         var resource = gateway.Resource;
+        if (keyName.StartsWith('@')) throw new ArgumentException("A key name cannot start with '@'.", nameof(keyName));
         if (keyName == DefaultKeyName || resource.ExtraKeys.ContainsKey(keyName))
             throw new InvalidOperationException($"Vercel AI Gateway '{resource.Name}' already has a key named '{keyName}'.");
         var app = gateway.ApplicationBuilder;
@@ -100,6 +103,37 @@ public static class VercelAIGatewayHostingExtensions
         else parameter = app.AddParameter(parameterName, secret: true);
         resource.ExtraKeys[keyName] = parameter.Resource;
         return parameter;
+    }
+
+    /// <summary>
+    /// A Vercel account access token, as the secret parameter <c>{name}-account-token</c> or one the AppHost passes:
+    /// what a platform needs to mint an AI Gateway key per registration (and to clean up the keys it minted). Create
+    /// it at vercel.com/account/settings/tokens, scoped to the team that owns the gateway. Under <c>RunAsEmulator</c> the
+    /// emulator makes one up and accepts only that on its account API (<c>/v2/teams</c>, <c>/v1/api-keys</c>).
+    /// </summary>
+    [AspireExport("withVercelAccountToken")]
+    public static IResourceBuilder<VercelAIGatewayResource> WithAccountToken(this IResourceBuilder<VercelAIGatewayResource> gateway,
+        IResourceBuilder<ParameterResource>? accountToken = null)
+    {
+        ArgumentNullException.ThrowIfNull(gateway);
+        var resource = gateway.Resource;
+        var app = gateway.ApplicationBuilder;
+        if (accountToken is { Resource.Secret: false })
+            throw new DistributedApplicationException($"The Vercel account token '{accountToken.Resource.Name}' must be a secret parameter.");
+        if (resource.AccountToken is { } old && resource.OwnsAccountToken) app.Resources.Remove(old);
+        if (resource.Emulator is { } emulator)
+        {
+            // The AppHost's own parameter stays as it is; the emulator's token gets a name of its own.
+            resource.AccountToken = app.AddParameter(accountToken is null ? $"{resource.Name}-account-token" : $"{resource.Name}-emulator-account-token",
+                EmulatedAccountToken(emulator), secret: true).WithParentRelationship(resource).Resource;
+            resource.OwnsAccountToken = accountToken is null;
+        }
+        else
+        {
+            resource.AccountToken = accountToken?.Resource ?? app.AddParameter($"{resource.Name}-account-token", secret: true).WithParentRelationship(resource).Resource;
+            resource.OwnsAccountToken = accountToken is null;
+        }
+        return gateway;
     }
 
     /// <summary>
@@ -176,6 +210,14 @@ public static class VercelAIGatewayHostingExtensions
                 .WithParentRelationship(resource).Resource;
         }
 
+        if (resource.AccountToken is { } token)
+        {
+            var own = resource.OwnsAccountToken;
+            if (own) app.Resources.Remove(token);
+            resource.AccountToken = app.AddParameter(own ? $"{resource.Name}-account-token" : $"{resource.Name}-emulator-account-token",
+                EmulatedAccountToken(emulator), secret: true).WithParentRelationship(resource).Resource;
+        }
+
         resource.Emulator = emulator;
         gateway.WithAnnotation(new EmulatorResourceAnnotation(), ResourceAnnotationMutationBehavior.Replace);
         return gateway;
@@ -244,7 +286,10 @@ public static class VercelAIGatewayHostingExtensions
                 AttributionWriteCostUsd: settings.AttributionWriteCost,
                 GenerationLookupDelayMs: settings.GenerationLookupDelayMs,
                 ChunkSize: settings.ChunkSize,
-                ChunkDelayMs: settings.ChunkDelayMs));
+                ChunkDelayMs: settings.ChunkDelayMs,
+                KeyActivationDelayMs: settings.KeyActivationDelayMs,
+                KeyRevocationDelayMs: settings.KeyRevocationDelayMs),
+            AccountToken: resource.AccountToken is null ? null : EmulatedAccountToken(emulator));
         env[VercelAIGatewayEmulatorExtensions.SeedKey] = JsonSerializer.Serialize(seed);
         if (settings.Persist) env[VercelAIGatewayEmulatorExtensions.DataDirKey] = emulator.IsContainer ? ContainerData : emulator.DataDir;
         return Task.CompletedTask;
@@ -259,6 +304,15 @@ public static class VercelAIGatewayHostingExtensions
             return new(JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(file), FileJson) ?? [], StringComparer.Ordinal);
         }
         catch (JsonException) { return new(StringComparer.Ordinal); }
+    }
+
+    /// <summary>The emulator's account token, kept in credentials.json beside the keys so it survives a restart.</summary>
+    private static string EmulatedAccountToken(VercelAIGatewayEmulator emulator)
+    {
+        if (emulator.Credentials.TryGetValue(AccountTokenEntry, out var token) && token.StartsWith("emu_acct_", StringComparison.Ordinal)) return token;
+        emulator.Credentials[AccountTokenEntry] = token = "emu_acct_" + Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(20));
+        SaveCredentials(emulator);
+        return token;
     }
 
     private static string KeyFor(VercelAIGatewayEmulator emulator, string keyName) =>

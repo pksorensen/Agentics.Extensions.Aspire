@@ -413,9 +413,9 @@ internal static class ControlPlane
         try { await mirror.PushAsync(credential, context.RequestAborted); }
         catch (HttpRequestException) { /* the mirror loop retries */ }
         // The credential's native key at every upstream that keeps keys of its own; `key` is known only here.
-        await context.RequestServices.GetRequiredService<Native.NativeKeys>().MintedAsync(credential, key, context.RequestAborted);
+        var readyAt = await context.RequestServices.GetRequiredService<Native.NativeKeys>().MintedAsync(credential, key, context.RequestAborted);
         context.Response.Headers.Location = $"/api/v1/projects/{p}/apps/{a}/stages/{s}/credentials/{credential.Id}";
-        return Json(new JsonObject
+        var minted = new JsonObject
         {
             ["id"] = credential.Id,
             ["key"] = key,
@@ -424,7 +424,12 @@ internal static class ControlPlane
             ["state"] = credential.State,
             ["createdAt"] = Time.Iso(credential.CreatedAt),
             ["expiresAt"] = Time.Iso(credential.ExpiresAt),
-        }, 201);
+        };
+        // An upstream that takes a moment to accept the new key (spec §8.8.1): usable from then on, 503
+        // credential_not_ready with Retry-After before.
+        // Whole seconds, rounded up: a client that waits until readyAt must not arrive before it.
+        if (readyAt is { } ready) minted["readyAt"] = Time.Iso(ready.AddTicks(TimeSpan.TicksPerSecond - 1));
+        return Json(minted, 201);
     }
 
     private static IResult ListCredentials(HttpContext context, string p, string a, string s)

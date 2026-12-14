@@ -160,9 +160,11 @@ ai.WithVercelAIGateway(vercelKey, v =>
 | --- | --- |
 | `Shared` (default) | Every request uses `vercelKey`. |
 | `Pool(extraKeys…)` | Spreads requests over `vercelKey` and the extra keys (operator-made, e.g. one per budget); a key the gateway refuses (401) or whose budget is spent (402) is skipped for a while and the request goes to the next. Rotating is the operator's: new key at Vercel, change the parameter, restart. |
+| `PerRegistration(usdPerMillionTokens?, budgetUsd = 10, readySeconds = 3, keyPrefix = "aipp-")` | One AI Gateway key per registration, minted through Vercel's account API (`v.AccountToken`, a Vercel account access token, not an AI Gateway key) and shared by the registration's credentials. Named `{keyPrefix}{instance}-{upstream}-{project}.{app}.{stage}-{time}`; the platform deletes only keys with its own `{keyPrefix}{instance}-{upstream}-` prefix (`v.Instance`, default derived from the platform's secret). Budget (`aiGatewayQuota.limitAmount`, at least 1 USD): with a price, the registration's `tokensPerMonth` at that price (spent: 429 `token_limit_exceeded`, the registration's own limit, spec §9.7); without, `budgetUsd` a month (spent: 503 `upstream_budget_exhausted` with `Retry-After`, the operator's). A mint answers `readyAt` (`readySeconds` on; before it 503 `credential_not_ready`). Revoking the last credential, or suspending the registration, deletes the key; the platform refuses the credential itself at once, because a deleted key keeps working at Vercel for 66–77 s (measured). Resume mints a new key whose budget continues the month's spend. Every `reconcileSeconds` (300) keys of this instance that no credential refers to are deleted. |
 
-There is no key per registration: creating AI Gateway keys takes a Vercel account access token
-(`api.vercel.com/v1/api-keys`), not an AI Gateway key, so the platform never mints Vercel keys.
+Measured on 2026-12-14 against a real team: a new key works within 1.3 s; a spent budget is 402
+`quota_for_entity_exceeded`, checked at admission only, so a key overshoots by up to one request (a $1 key ended at
+$1.065); raising the budget reopens the key within about a second.
 
 The data plane is always full, because the gateway takes routing instructions from the request body and its
 headers: a caller's `providerOptions.gateway` (fallback models, provider order, request-scoped keys, region,

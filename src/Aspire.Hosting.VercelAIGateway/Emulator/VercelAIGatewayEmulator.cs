@@ -34,6 +34,7 @@ public static class VercelAIGatewayEmulatorExtensions
     {
         endpoints.MapGet("/healthz", (VercelAIGatewayState state) => Results.Ok(new { status = "ok", keys = state.Keys.Count, models = state.Catalogue.Count }));
         VercelAIGatewayInference.Map(endpoints);
+        VercelAIGatewayAccountApi.Map(endpoints);
         MapControlPlane(endpoints.MapGroup("/_emulator"));
         endpoints.MapFallback((HttpContext http) =>
         {
@@ -62,7 +63,7 @@ public static class VercelAIGatewayEmulatorExtensions
         // Keys are listed by name and prefix only: the full key is in the AppHost's parameters.
         api.MapGet("/keys", (VercelAIGatewayState state) => state.Keys.Select(k => new
         {
-            k.Name, k.Prefix, budget = k.BudgetUsd, spent = k.SpentUsd, k.Revoked, k.Requests,
+            k.Name, k.Prefix, budget = k.BudgetUsd, spent = k.SpentUsd, k.Revoked, k.Requests, k.Id, k.Minted, k.Deleted,
         }));
         api.MapPost("/keys/{name}", (string name, KeyChange body, VercelAIGatewayState state) =>
             state.SetKey(name, body.Budget, body.ClearBudget ?? false, body.Revoked, body.ResetSpend ?? false)
