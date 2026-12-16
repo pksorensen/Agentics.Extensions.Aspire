@@ -18,6 +18,7 @@ public static class EmulatorApi
         var api = app.MapGroup("/_emulator");
         api.MapGet("/me", Me);
         api.MapGet("/workspaces", Tree);
+        api.MapGet("/shared", Shared);
         api.MapPost("/workspaces/{workspaceId}/models", Upload).DisableAntiforgery();
         api.MapGet("/models/{datasetId}", Schema);
         api.MapDelete("/models/{datasetId}", Delete);
@@ -56,6 +57,14 @@ public static class EmulatorApi
             var ws = FabricApi.WorkspaceJson(w);
             ws["role"] = caller.RoleIn(w);
             ws["members"] = new JsonArray([.. w.Members.Select(m => (JsonNode)new JsonObject { ["principal"] = m.Principal, ["displayName"] = m.DisplayName, ["kind"] = m.Kind, ["role"] = Roles.Normalize(m.Role) })]);
+            ws["origin"] = w.Origin;
+            ws["apps"] = new JsonArray([.. w.Items.Select(i =>
+            {
+                var item = FabricApi.ItemJson(i);
+                item["createdBy"] = i.CreatedBy;
+                item["createdDate"] = i.CreatedDate;
+                return (JsonNode)item;
+            })]);
             ws["items"] = new JsonArray([.. w.Datasets.Select(d =>
             {
                 var item = FabricApi.ItemJson(w, d);
@@ -71,6 +80,17 @@ public static class EmulatorApi
             list.Add(ws);
         }
         return Results.Json(list);
+    }
+
+    /// <summary>Models shared with the caller (a permission on the model) in workspaces where they have no role.</summary>
+    private static async Task<IResult> Shared(HttpContext http, Store store)
+    {
+        var (caller, error) = await Gate.CallerAsync(http, ErrorStyle.Fabric);
+        if (caller is null) return error!;
+        if (caller.Anonymous) return Results.Json(new JsonArray());
+        return Results.Json(new JsonArray([.. store.Workspaces.Where(w => !caller.CanRead(w)).SelectMany(w => w.Datasets
+            .Where(d => caller.PermissionOn(d) is not null)
+            .Select(d => (JsonNode)new JsonObject { ["id"] = d.Id, ["displayName"] = d.Name, ["workspaceId"] = w.Id, ["workspaceName"] = w.Name, ["permission"] = caller.PermissionOn(d) }))]));
     }
 
     /// <summary>Multipart: <c>file</c> (.pbit, zipped .pbip, model.bim), optional <c>name</c> and <c>rows</c> to generate.</summary>
@@ -165,6 +185,11 @@ public static class EmulatorApi
         if (access is null) return error!;
         var schema = SchemaJson(access.Dataset!);
         schema["role"] = access.Caller.RoleIn(access.Workspace);
+        schema["permission"] = access.Caller.PermissionOn(access.Dataset!);
+        schema["workspaceId"] = access.Workspace.Id;
+        schema["workspaceName"] = access.Workspace.Name;
+        schema["users"] = new JsonArray([.. access.Dataset!.Users.Select(u => (JsonNode)PowerBiApi.DatasetUserJson(u))]);
+        schema["members"] = new JsonArray([.. access.Workspace.Members.Select(m => (JsonNode)new JsonObject { ["principal"] = m.Principal, ["displayName"] = m.DisplayName, ["kind"] = m.Kind, ["role"] = Roles.Normalize(m.Role) })]);
         schema["resettable"] = access.Dataset!.Origin == "seed";
         return Results.Json(schema);
     }

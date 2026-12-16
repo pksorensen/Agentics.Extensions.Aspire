@@ -34,6 +34,9 @@ public static class PowerBiApi
             api.MapDelete(prefix + "/datasets/{datasetId}/tables/{tableName}/rows", DeleteRows);
             api.MapPost(prefix + "/datasets/{datasetId}/refreshes", Refresh);
             api.MapGet(prefix + "/datasets/{datasetId}/refreshes", ListRefreshes);
+            api.MapGet(prefix + "/datasets/{datasetId}/users", ListDatasetUsers);
+            api.MapPost(prefix + "/datasets/{datasetId}/users", (HttpContext h, Store s, string? groupId, string datasetId) => PutDatasetUser(h, s, groupId, datasetId, add: true));
+            api.MapPut(prefix + "/datasets/{datasetId}/users", (HttpContext h, Store s, string? groupId, string datasetId) => PutDatasetUser(h, s, groupId, datasetId, add: false));
         }
     }
 
@@ -89,7 +92,7 @@ public static class PowerBiApi
     {
         var (caller, error) = await Gate.CallerAsync(http, ErrorStyle.PowerBi);
         if (caller is null) return error!;
-        var all = store.Workspaces.Where(caller.CanRead).SelectMany(w => w.Datasets.Select(d => (JsonNode)DatasetJson(http, w, d)));
+        var all = store.Workspaces.SelectMany(w => w.Datasets.Where(d => caller.CanQuery(w, d)).Select(d => (JsonNode)DatasetJson(http, w, d)));
         return Results.Json(List(http, "datasets", [.. all]));
     }
 
@@ -104,6 +107,53 @@ public static class PowerBiApi
     {
         var (access, error) = await Gate.ResolveAsync(http, ErrorStyle.PowerBi, groupId, datasetId);
         return access is null ? error! : Results.Json(DatasetJson(http, access.Workspace, access.Dataset!));
+    }
+
+    public static readonly string[] AccessRights = ["None", "Read", "ReadExplore", "ReadReshare", "ReadReshareExplore", "ReadWrite", "ReadWriteExplore", "ReadWriteReshare", "ReadWriteReshareExplore"];
+
+    public static JsonObject DatasetUserJson(DatasetUser u) => new()
+    {
+        ["identifier"] = u.Identifier,
+        ["principalType"] = u.PrincipalType,
+        ["datasetUserAccessRight"] = u.AccessRight,
+        ["displayName"] = u.DisplayName ?? u.Identifier,
+        ["emailAddress"] = u.PrincipalType == "User" && u.Identifier.Contains('@') ? u.Identifier : null,
+    };
+
+    /// <summary>Get Dataset Users: who has a permission on the model itself. Needs a role in its workspace.</summary>
+    private static async Task<IResult> ListDatasetUsers(HttpContext http, string? groupId, string datasetId)
+    {
+        var (access, error) = await Gate.ResolveAsync(http, ErrorStyle.PowerBi, groupId, datasetId);
+        if (access is null) return error!;
+        if (!access.Caller.CanRead(access.Workspace)) return Errors.Forbidden(ErrorStyle.PowerBi, $"{access.Caller.Display} has no role in workspace '{access.Workspace.Name}'.");
+        return Results.Json(List(http, "datasetUsers", [.. access.Dataset!.Users.Select(u => (JsonNode)DatasetUserJson(u))]));
+    }
+
+    /// <summary>
+    /// Post (grant) or Put (update; <c>None</c> removes) Dataset User: <c>{"identifier","principalType","datasetUserAccessRight"}</c>.
+    /// Needs Member or Admin in the model's workspace. <c>displayName</c> is the emulator's own, for the portal.
+    /// </summary>
+    private static async Task<IResult> PutDatasetUser(HttpContext http, Store store, string? groupId, string datasetId, bool add)
+    {
+        var (access, error) = await Gate.ResolveAsync(http, ErrorStyle.PowerBi, groupId, datasetId, write: true);
+        if (access is null) return error!;
+        if (Roles.Rank(access.Caller.RoleIn(access.Workspace)) < 3)
+            return Errors.Forbidden(ErrorStyle.PowerBi, $"Only a Member or Admin of '{access.Workspace.Name}' can share {access.Dataset!.Name}.");
+        var body = await JsonNode.ParseAsync(http.Request.Body) as JsonObject ?? throw new InvalidDataException("The body must be a JSON object.");
+        var identifier = (string?)body["identifier"];
+        var type = (string?)body["principalType"] ?? "User";
+        var right = AccessRights.FirstOrDefault(r => r.Equals((string?)body["datasetUserAccessRight"], StringComparison.OrdinalIgnoreCase));
+        if (string.IsNullOrWhiteSpace(identifier)) return Errors.PowerBi(400, "InvalidRequest", "identifier is required.");
+        if (type is not ("User" or "Group" or "App")) return Errors.PowerBi(400, "InvalidRequest", "principalType is User, Group or App.");
+        if (right is null) return Errors.PowerBi(400, "InvalidRequest", $"datasetUserAccessRight is one of {string.Join(", ", AccessRights)}.");
+        var dataset = access.Dataset!;
+        store.Change(() =>
+        {
+            var at = dataset.Users.FindIndex(u => u.Identifier.Equals(identifier, StringComparison.OrdinalIgnoreCase));
+            if (at >= 0) dataset.Users.RemoveAt(at);
+            if (right != "None") dataset.Users.Add(new DatasetUser(identifier, type, right, (string?)body["displayName"]));
+        });
+        return Results.Ok();
     }
 
     private static async Task<IResult> DeleteDataset(HttpContext http, Store store, string? groupId, string datasetId)

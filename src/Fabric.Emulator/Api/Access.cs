@@ -112,8 +112,10 @@ public static class Gate
         }
         else throw new ArgumentException("A workspace or a dataset is needed.");
 
-        if (!caller.CanRead(workspace))
-            return (null, Errors.Forbidden(style, $"{caller.Display} has no role in workspace '{workspace.Name}'."));
+        // A permission on the model (shared with them, as Build or Read) lets a caller read and query it, not its workspace.
+        var shared = dataset is not null && !write && caller.PermissionOn(dataset) is not null;
+        if (!caller.CanRead(workspace) && !shared)
+            return (null, Errors.Forbidden(style, $"{caller.Display} has no role in workspace '{workspace.Name}'{(dataset is null ? "" : $" and no permission on '{dataset.Name}'")}."));
         if (write && !caller.CanWrite(workspace))
             return (null, Errors.Forbidden(style, $"{caller.Display} is a Viewer in workspace '{workspace.Name}'; this needs Contributor or more."));
         return (new Access(caller, workspace, dataset), null);

@@ -31,6 +31,10 @@ public sealed class Workspace
     public string Description { get; set; } = "";
     public List<MemberSeed> Members { get; init; } = [];
     public List<Dataset> Datasets { get; } = [];
+    /// <summary>Items that are not semantic models (an <c>AppBackend</c>, …), created through the Fabric API.</summary>
+    public List<FabricItem> Items { get; } = [];
+    /// <summary><c>seed</c> (from the AppHost) or <c>api</c> (created through <c>POST /v1/workspaces</c>).</summary>
+    public string Origin { get; init; } = "seed";
 }
 
 /// <summary>A semantic model with its rows. Rows are replaced, never edited in place, so a running query keeps a stable view.</summary>
@@ -50,6 +54,8 @@ public sealed class Dataset : IModelData
     public HashSet<string> CsvTables { get; } = new(StringComparer.OrdinalIgnoreCase);
     public DateTime? LastRefresh { get; set; }
     public long Version { get; private set; }
+    /// <summary>Who has a permission on this model itself (Power BI's dataset users), besides the workspace's roles.</summary>
+    public List<DatasetUser> Users { get; } = [];
 
     public IReadOnlyList<object?[]> RowsOf(TableDefinition table) => _rows.TryGetValue(table.Name, out var r) ? r : [];
 
@@ -109,7 +115,7 @@ public sealed class Dataset : IModelData
 /// A model seeded by the AppHost is reloaded from disk while its fingerprint (definition, CSVs, row count,
 /// seed) is unchanged, so pushed rows survive a restart; a changed seed is imported fresh.
 /// </summary>
-public sealed class Store
+public sealed partial class Store
 {
     private const string GeneratorVersion = "1";
     private readonly object _gate = new();
@@ -122,6 +128,7 @@ public sealed class Store
         _config = config;
         _log = log;
         Load();
+        RestoreDatasetUsers();
     }
 
     public string? DataDir => _config.DataDir;
@@ -159,6 +166,7 @@ public sealed class Store
         }
         if (_workspaces.Count == 0)
             _workspaces.Add(new Workspace { Id = "00000000-0000-4000-8000-00000000f001", Name = "My workspace" });
+        LoadState();
 
         // Models uploaded in an earlier run.
         if (DataDir is null || !Directory.Exists(Path.Combine(DataDir, "datasets"))) return;

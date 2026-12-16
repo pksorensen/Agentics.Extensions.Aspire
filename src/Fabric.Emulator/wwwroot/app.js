@@ -98,8 +98,10 @@ async function render() {
     }
     await loadWorkspaces();
     renderRail(r);
-    if (r.view === "home") return renderHome();
-    const ws = state.workspaces.find((w) => w.id.toLowerCase() === r.workspaceId.toLowerCase());
+    if (r.view === "home") { state.shared = await api("/_emulator/shared"); return renderHome(); }
+    let ws = state.workspaces.find((w) => w.id.toLowerCase() === r.workspaceId.toLowerCase());
+    // A model shared with you, in a workspace where you have no role: open the model, not the workspace.
+    if (!ws && r.view === "model") ws = { id: r.workspaceId, displayName: "", items: [], apps: [], shared: true };
     if (!ws) return renderMissing("You have no role in this workspace, or it does not exist.");
     if (r.view === "workspace") return renderWorkspace(ws);
     return await renderModel(ws, r.datasetId, r.tab);
@@ -167,13 +169,24 @@ function renderHome() {
             ${wsIcon(w)}
             <h3>${esc(w.displayName)}</h3>
             <p class="muted">${esc(w.description || "No description")}</p>
-            <p class="muted" style="margin-top:.6rem">${w.items.length} semantic model${w.items.length === 1 ? "" : "s"} · you are ${esc(w.role)}</p>
+            <p class="muted" style="margin-top:.6rem">${w.items.length} semantic model${w.items.length === 1 ? "" : "s"}${w.apps.length ? ` · ${w.apps.length} app${w.apps.length === 1 ? "" : "s"}` : ""} · you are ${esc(w.role)}</p>
           </a>`).join("")}
       </div>
+      ${state.shared?.length ? html`
+        <div class="section"><h2>Shared with you</h2>
+          <p class="muted">Models you have a permission on, in workspaces where you have no role. You can query them; the owner keeps the model.</p>
+          <div class="card"><table class="grid items"><thead><tr><th>Name</th><th>Workspace</th><th>Permission</th></tr></thead><tbody>
+            ${state.shared.map((s) => html`<tr><td><span class="type-icon">▦</span><a href="/groups/${s.workspaceId}/datasets/${s.id}" data-link>${esc(s.displayName)}</a></td><td>${esc(s.workspaceName)}</td><td>${esc(right(s.permission))}</td></tr>`).join("")}
+          </tbody></table></div>
+        </div>` : ""}
     </div>`;
 }
 
 // ---------------------------------------------------------------- workspace
+
+const RIGHTS = { Read: "Read", ReadExplore: "Build", ReadReshare: "Read, reshare", ReadReshareExplore: "Build, reshare", ReadWrite: "Write", ReadWriteExplore: "Write, build", ReadWriteReshare: "Write, reshare", ReadWriteReshareExplore: "All" };
+function right(r) { return RIGHTS[r] ?? r ?? ""; }
+const TYPES = { AppBackend: "Fabric app" };
 
 function canWrite(role) { return ["Admin", "Member", "Contributor"].includes(role); }
 
@@ -203,7 +216,16 @@ function renderWorkspace(ws) {
                 <td class="n">${n0.format(i.rows)}</td>
                 <td>${ago(i.lastRefresh)}</td>
               </tr>`).join("")}
-            ${ws.items.length ? "" : `<tr><td colspan="6" class="muted">No semantic models yet. Upload a .pbit, a zipped .pbip project or a model.bim.</td></tr>`}
+            ${ws.apps.map((a) => html`
+              <tr>
+                <td><span class="type-icon app">◆</span>${a.properties?.url ? `<a href="${esc(a.properties.url)}" target="_blank" rel="noopener">${esc(a.displayName)}</a>` : esc(a.displayName)}</td>
+                <td>${esc(TYPES[a.type] ?? a.type)}${a.properties?.stage ? ` <span class="chip">${esc(a.properties.stage)}</span>` : ""}</td>
+                <td>${esc(a.createdBy)}</td>
+                <td class="n"></td>
+                <td class="n"></td>
+                <td>${a.properties?.deployedAt ? `deployed ${ago(a.properties.deployedAt)}` : ago(a.createdDate)}</td>
+              </tr>`).join("")}
+            ${ws.items.length || ws.apps.length ? "" : `<tr><td colspan="6" class="muted">No semantic models yet. Upload a .pbit, a zipped .pbip project or a model.bim.</td></tr>`}
           </tbody>
         </table>
       </div>
@@ -269,17 +291,17 @@ async function renderModel(ws, datasetId, tab) {
   const schema = await api(`/_emulator/models/${datasetId}`);
   state.schemas.set(datasetId, schema);
   const item = ws.items.find((i) => i.id === datasetId);
-  crumbs([{ text: "Home", href: "/home" }, { text: ws.displayName, href: `/groups/${ws.id}` }, { text: schema.name }]);
+  crumbs(ws.shared ? [{ text: "Home", href: "/home" }, { text: "Shared with you" }, { text: schema.name }] : [{ text: "Home", href: "/home" }, { text: ws.displayName, href: `/groups/${ws.id}` }, { text: schema.name }]);
   const write = canWrite(schema.role);
   const base = `/groups/${ws.id}/datasets/${datasetId}`;
-  const tabs = [["model", "Model"], ["data", "Data"], ["dax", "DAX query"], ["measures", "Measures"], ["connect", "Connect"]];
+  const tabs = [["model", "Model"], ["data", "Data"], ["dax", "DAX query"], ["measures", "Measures"], ["connect", "Connect"], ["permissions", "Manage permissions"]];
   const rows = schema.tables.reduce((s, t) => s + t.rows, 0);
   main.innerHTML = html`
     <div class="page">
       <div class="page-head">
         <span class="type-icon" style="width:36px;height:36px;font-size:18px">▦</span>
         <div><h1>${esc(schema.name)}</h1>
-          <p class="muted">Semantic model · ${schema.tables.length} tables · ${n0.format(rows)} rows · refreshed ${ago(item?.lastRefresh)} · you are ${esc(schema.role)}</p></div>
+          <p class="muted">Semantic model · ${schema.tables.length} tables · ${n0.format(rows)} rows · refreshed ${ago(item?.lastRefresh)} · ${schema.role ? `you are ${esc(schema.role)}` : `shared with you (${esc(right(schema.permission))}) from ${esc(schema.workspaceName)}`}</p></div>
         <span class="spacer"></span>
         <div class="actions">
           <button class="btn" id="fill" ${write ? "" : "disabled title=\"Viewers cannot change data\""}>Fill data</button>
@@ -303,7 +325,28 @@ async function renderModel(ws, datasetId, tab) {
   if (tab === "dax") return renderDax(target, ws, schema);
   if (tab === "measures") return renderMeasures(target, schema);
   if (tab === "connect") return renderConnect(target, ws, schema);
+  if (tab === "permissions") return renderPermissions(target, schema);
   return renderDiagram(target, schema);
+}
+
+// ---- permissions: the workspace's roles, and who has a permission on this model directly
+
+function renderPermissions(target, schema) {
+  const people = (schema.users || []);
+  target.innerHTML = html`
+    <div class="card">
+      <h2>Direct access</h2>
+      <p class="muted">People and groups with a permission on this model itself. Build lets them make reports and apps on it; the model stays in ${esc(schema.workspaceName)}.</p>
+      <table class="grid items"><thead><tr><th>Name</th><th>Type</th><th>Permission</th></tr></thead><tbody>
+        ${people.map((u) => html`<tr><td>${esc(u.displayName)}${u.emailAddress && u.emailAddress !== u.displayName ? ` <span class="muted">${esc(u.emailAddress)}</span>` : ""}</td><td>${esc(u.principalType)}</td><td><span class="chip">${esc(right(u.datasetUserAccessRight))}</span></td></tr>`).join("")}
+        ${people.length ? "" : `<tr><td colspan="3" class="muted">Nobody outside the workspace has access to this model.</td></tr>`}
+      </tbody></table>
+    </div>
+    <div class="card" style="margin-top:1rem">
+      <h2>Workspace access</h2>
+      <p class="muted">Everyone with a role in ${esc(schema.workspaceName)} has access through it.</p>
+      <div class="chips">${(schema.members || []).map((m) => html`<span class="chip"><b>${esc(m.displayName || m.principal)}</b><span class="k">${esc(m.role)}</span></span>`).join("") || `<span class="muted">No members: without a tenant everyone is Admin.</span>`}</div>
+    </div>`;
 }
 
 // ---- diagram

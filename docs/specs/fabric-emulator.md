@@ -111,6 +111,21 @@ Fabric (`/v1/...`):
 - `POST .../semanticModels/{id}/getDefinition` — TMDL parts, written by the emulator even for a
   model loaded from `.pbit` or `model.bim`
 
+What the API writes besides models (kept in `state.json` in the data directory, so it survives a restart):
+
+- `POST /v1/workspaces` (`displayName`, `description`; the caller becomes Admin, a name is unique → 409
+  `WorkspaceNameAlreadyExists`), `DELETE /v1/workspaces/{id}` (Admin)
+- `POST/PATCH/DELETE /v1/workspaces/{id}/roleAssignments[/{id}]` (Member or Admin). `principal.id` may be an
+  object id or a sign-in name. A `Group` is listed but has no members here, so it grants nobody access.
+- `POST/PATCH/DELETE /v1/workspaces/{id}/items[/{id}]` for any type but `SemanticModel`, answered at once (201,
+  not a long-running operation). A Fabric app is type `AppBackend`. `properties` is the emulator's own: an app
+  may carry `url`, `stage` and `deployedAt` there, and the portal links the app to its `url`.
+- Power BI dataset users: `GET/POST/PUT .../datasets/{id}/users` (`identifier`, `principalType`,
+  `datasetUserAccessRight`; `None` removes). A permission on the model (`Read`, `ReadExplore` = Build, …) lets
+  someone read and query that model without a role in its workspace — the way a governed model is shared with
+  a project instead of copied into it. It shows under **Manage permissions** on the model and under **Shared
+  with you** on Home.
+
 Emulator control (`/_emulator/...`, same auth rules): upload a model, fill data (generate / CSV),
 reset a model to its seed.
 

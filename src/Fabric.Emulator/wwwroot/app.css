@@ -55,6 +55,7 @@ table.grid td.blank { color: #b0b7c3; font-style: italic }
 table.grid tr:hover td { background: #fafbfc }
 .items td:first-child a { font-weight: 600 }
 .type-icon { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 5px; background: var(--fact); color: #8a5a00; margin-right: .5rem; vertical-align: middle }
+.type-icon.app { background: #e6f4f1; color: #0b7a66 }
 .chips { display: flex; flex-wrap: wrap; gap: .4rem }
 .chip { display: inline-flex; gap: .35rem; align-items: center; border: 1px solid var(--line); background: var(--panel); border-radius: 99px; padding: .18rem .65rem; font-size: 12.5px }
 .chip b { font-weight: 600 } .chip .k { color: var(--muted) }

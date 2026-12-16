@@ -131,6 +131,46 @@ public sealed class AuthTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Sharing_a_model_lets_someone_query_it_and_project_workspaces_and_apps_are_made_through_the_api()
+    {
+        var admin = Client(await UserTokenAsync("anne.holm@tangkraft.test"));
+        var carl = Client(await UserTokenAsync("carl.dahl@tangkraft.test"));
+        var created = await admin.PostAsJsonAsync($"/v1.0/myorg/groups/{WorkspaceId}/datasets", new
+        {
+            name = "Margins",
+            tables = new[] { new { name = "Sales", columns = new[] { new { name = "Amount", dataType = "Double" } } } },
+        });
+        var datasetId = (string)JsonNode.Parse(await created.Content.ReadAsStringAsync())!["id"]!;
+        var query = new { queries = new[] { new { query = "EVALUATE ROW(\"n\", COUNTROWS(Sales))" } } };
+        var queryUrl = $"/v1.0/myorg/datasets/{datasetId}/executeQueries";
+        Assert.Equal(HttpStatusCode.Forbidden, (await carl.PostAsJsonAsync(queryUrl, query)).StatusCode);
+
+        // Build on the model, not a role in its workspace: Carl may query the model, and still not the workspace.
+        var users = $"/v1.0/myorg/groups/{WorkspaceId}/datasets/{datasetId}/users";
+        Assert.Equal(HttpStatusCode.Forbidden, (await carl.PostAsJsonAsync(users, new { identifier = "carl.dahl@tangkraft.test", principalType = "User", datasetUserAccessRight = "ReadExplore" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await admin.PostAsJsonAsync(users, new { identifier = "carl.dahl@tangkraft.test", principalType = "User", datasetUserAccessRight = "ReadExplore" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await carl.PostAsJsonAsync(queryUrl, query)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await carl.GetAsync($"/v1/workspaces/{WorkspaceId}/items")).StatusCode);
+        var listed = await admin.GetFromJsonAsync<JsonObject>(users);
+        Assert.Equal("ReadExplore", (string?)listed!["value"]![0]!["datasetUserAccessRight"]);
+        Assert.Contains(datasetId, (await carl.GetStringAsync("/v1.0/myorg/datasets")));
+
+        // Carl makes a project's workspace, is its Admin, gives Bo a role and publishes an app item in it.
+        var ws = await carl.PostAsJsonAsync("/v1/workspaces", new { displayName = "Margins app-dev" });
+        Assert.Equal(HttpStatusCode.Created, ws.StatusCode);
+        var wsId = (string)JsonNode.Parse(await ws.Content.ReadAsStringAsync())!["id"]!;
+        Assert.Equal(HttpStatusCode.Conflict, (await carl.PostAsJsonAsync("/v1/workspaces", new { displayName = "Margins app-dev" })).StatusCode);
+        var role = await carl.PostAsJsonAsync($"/v1/workspaces/{wsId}/roleAssignments", new { principal = new { id = "bo.berg@tangkraft.test", type = "User" }, role = "Contributor" });
+        Assert.Equal(HttpStatusCode.Created, role.StatusCode);
+        var bo = Client(await UserTokenAsync("bo.berg@tangkraft.test"));
+        var app = await bo.PostAsJsonAsync($"/v1/workspaces/{wsId}/items", new { displayName = "Margins", type = "AppBackend", properties = new { url = "http://localhost/apps/margins/dev" } });
+        Assert.Equal(HttpStatusCode.Created, app.StatusCode);
+        var items = await carl.GetFromJsonAsync<JsonObject>($"/v1/workspaces/{wsId}/items?type=AppBackend");
+        Assert.Equal("http://localhost/apps/margins/dev", (string?)items!["value"]![0]!["properties"]!["url"]);
+        Assert.Equal(HttpStatusCode.Forbidden, (await admin.GetAsync($"/v1/workspaces/{wsId}")).StatusCode);   // Anne has no role there
+    }
+
+    [Fact]
     public async Task An_app_that_is_not_a_member_gets_403()
     {
         var client = Client(await ClientCredentialsAsync(OtherAppId, PowerBi + "/.default"));

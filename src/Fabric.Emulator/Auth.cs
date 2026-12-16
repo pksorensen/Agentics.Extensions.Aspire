@@ -34,6 +34,18 @@ public sealed record Caller(string? ObjectId, string? Upn, string? AppId, string
     }
 
     public bool CanRead(Workspace w) => Roles.Rank(RoleIn(w)) >= 1;
+
+    public bool CanQuery(Workspace w, Dataset d) => CanRead(w) || PermissionOn(d) is not null;
+
+    /// <summary>A permission on the model itself (Read, Build …), for a caller with no role in its workspace.</summary>
+    public string? PermissionOn(Dataset d)
+    {
+        if (Anonymous) return "ReadReshareExplore";
+        return d.Users.FirstOrDefault(u => u.PrincipalType != "Group"
+            && ((Upn is not null && string.Equals(u.Identifier, Upn, StringComparison.OrdinalIgnoreCase))
+                || (ObjectId is not null && string.Equals(u.Identifier, ObjectId, StringComparison.OrdinalIgnoreCase))
+                || (IsApp && AppId is not null && string.Equals(u.Identifier, AppId, StringComparison.OrdinalIgnoreCase))))?.AccessRight;
+    }
     public bool CanWrite(Workspace w) => Roles.Rank(RoleIn(w)) >= 2;
 }
 

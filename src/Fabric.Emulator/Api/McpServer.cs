@@ -161,8 +161,8 @@ public static class McpServer
                 if (types is { Count: > 0 } && !types.Contains("SemanticModel", StringComparer.OrdinalIgnoreCase))
                     return (new JsonObject { ["artifacts"] = new JsonArray() }, false);
                 var max = Math.Clamp((int?)args["maxResults"] ?? 20, 1, 50);
-                var found = store.Workspaces.Where(caller.CanRead)
-                    .SelectMany(w => w.Datasets.Select(d => (w, d)))
+                var found = store.Workspaces
+                    .SelectMany(w => w.Datasets.Where(d => caller.CanQuery(w, d)).Select(d => (w, d)))
                     .Where(x => words.All(word => x.d.Name.Contains(word, StringComparison.OrdinalIgnoreCase) || x.w.Name.Contains(word, StringComparison.OrdinalIgnoreCase)
                         || x.d.Model.Tables.Any(t => t.Name.Contains(word, StringComparison.OrdinalIgnoreCase))))
                     .Take(max)
@@ -183,7 +183,7 @@ public static class McpServer
                 var text = (string?)args["fabricItemId"] ?? "";
                 var guids = System.Text.RegularExpressions.Regex.Matches(text, "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}").Select(m => m.Value);
                 foreach (var g in guids.Reverse())
-                    if (store.Dataset(g) is { } hit && caller.CanRead(hit.Workspace))
+                    if (store.Dataset(g) is { } hit && caller.CanQuery(hit.Workspace, hit.Dataset))
                         return (new JsonObject { ["fabricItemId"] = hit.Dataset.Id, ["itemType"] = "SemanticModel", ["workspaceId"] = hit.Workspace.Id, ["displayName"] = hit.Dataset.Name }, false);
                 return Fail("No semantic model you can read matches that id.");
             }
@@ -230,7 +230,7 @@ public static class McpServer
     }
 
     private static Dataset? Find(JsonObject args, Caller caller, Store store) =>
-        store.Dataset((string?)args["artifactId"] ?? "") is { } hit && caller.CanRead(hit.Workspace) ? hit.Dataset : null;
+        store.Dataset((string?)args["artifactId"] ?? "") is { } hit && caller.CanQuery(hit.Workspace, hit.Dataset) ? hit.Dataset : null;
 
     private static JsonObject Result(JsonNode id, JsonNode result) => new() { ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = result };
 
