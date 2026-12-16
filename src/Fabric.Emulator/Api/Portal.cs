@@ -40,7 +40,7 @@ public static class Portal
     {
         returnTo = SafeReturn(returnTo);
         if (config.SignIn is not { } signIn)
-            return Results.Content(Page("Open emulator", "No tenant is attached, so the portal is open and everyone is an admin. Attach one with <code>WithTenant</code> to sign in as the tenant's people.", $"<a class=\"btn\" href=\"{WebUtility.HtmlEncode(returnTo)}\">Continue</a>"), "text/html; charset=utf-8");
+            return Results.Content(Page(config, "Open emulator", "No tenant is attached, so the portal is open and everyone is an admin. Attach one with <code>WithTenant</code> to sign in as the tenant's people.", $"<a class=\"btn\" href=\"{WebUtility.HtmlEncode(returnTo)}\">Continue</a>"), "text/html; charset=utf-8");
 
         var state = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
         var nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
@@ -56,7 +56,7 @@ public static class Portal
     {
         if (config.SignIn is not { } signIn) return Results.Redirect("/");
         if (error is not null)
-            return Results.Content(Page("Sign-in failed", $"The tenant refused the sign-in: {WebUtility.HtmlEncode(error_description ?? error)}", "<a class=\"btn\" href=\"/signin\">Try again</a>"), "text/html; charset=utf-8", statusCode: 400);
+            return Results.Content(Page(config, "Sign-in failed", $"The tenant refused the sign-in: {WebUtility.HtmlEncode(error_description ?? error)}", "<a class=\"btn\" href=\"/signin\">Try again</a>"), "text/html; charset=utf-8", statusCode: 400);
         if (state is null || !sessions.Pending.TryRemove(state, out var pending) || pending.Expires < DateTimeOffset.UtcNow || code is null)
             return Results.Redirect("/signin");
 
@@ -75,7 +75,7 @@ public static class Portal
         if (!response.IsSuccessStatusCode || (string?)body?["id_token"] is not { } idToken)
         {
             logs.CreateLogger("Fabric.Emulator.SignIn").LogWarning("Token exchange failed: {Status} {Body}", (int)response.StatusCode, body?.ToJsonString());
-            return Results.Content(Page("Sign-in failed", "The tenant did not issue a token. See the emulator's log.", "<a class=\"btn\" href=\"/signin\">Try again</a>"), "text/html; charset=utf-8", statusCode: 502);
+            return Results.Content(Page(config, "Sign-in failed", "The tenant did not issue a token. See the emulator's log.", "<a class=\"btn\" href=\"/signin\">Try again</a>"), "text/html; charset=utf-8", statusCode: 502);
         }
         var claims = JsonNode.Parse(TokenValidator.B64Decode(idToken.Split('.')[1]))!.AsObject();
         if ((string?)claims["nonce"] is { } nonce && nonce != pending.Nonce) return Results.Redirect("/signin");
@@ -85,7 +85,7 @@ public static class Portal
         return Results.Redirect(pending.ReturnTo);
     }
 
-    private static string Page(string title, string message, string action) => $$"""
+    private static string Page(EmulatorConfig config, string title, string message, string action) => $$"""
         <!doctype html><html lang="en"><head><meta charset="utf-8"><title>{{title}} · Fabric emulator</title>
         <style>
           body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;background:#f5f5f5;color:#242424;display:grid;place-items:center;min-height:100vh}
@@ -94,6 +94,6 @@ public static class Portal
           .btn{display:inline-block;padding:8px 16px;border-radius:4px;background:#117865;color:#fff;text-decoration:none;font-size:14px}
           .tag{display:inline-block;font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:#117865;background:#e0f2ef;border-radius:3px;padding:2px 6px;margin-bottom:12px}
         </style></head>
-        <body><div class="card"><span class="tag">Fabric emulator</span><h1>{{title}}</h1><p>{{message}}</p>{{action}}</div></body></html>
+        <body><div class="card"><span class="tag">{{WebUtility.HtmlEncode(config.Banner ?? "Fabric emulator")}}</span><h1>{{title}}</h1><p>{{message}}</p>{{action}}</div></body></html>
         """;
 }

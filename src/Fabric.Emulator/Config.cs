@@ -14,6 +14,13 @@ public sealed class EmulatorConfig
     public string Name { get; init; } = "fabric";
     public string TenantId { get; init; } = DefaultTenantId;
     public string? PublicUrl { get; init; }
+    /// <summary>
+    /// Where the hosted Fabric apps are served (<c>FABRIC_EMULATOR_APPS_URL</c>), an origin of their own as in the real service.
+    /// Without it they share the portal's origin, so an app's script could act with the portal session of whoever opens it.
+    /// </summary>
+    public string? AppsUrl { get; init; }
+    /// <summary>Display names for app principals (client id → name), as the tenant's app registrations would show them.</summary>
+    public Dictionary<string, string> AppNames { get; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>A label the portal shows in its top bar instead of "Local emulator" (<c>FABRIC_EMULATOR_BANNER</c>).</summary>
     public string? Banner { get; init; }
     public string? DataDir { get; init; }
@@ -28,6 +35,10 @@ public sealed class EmulatorConfig
     public List<WorkspaceSeed> Workspaces { get; } = [];
 
     public bool RequiresAuth => Authority is not null;
+
+    /// <summary>Whether a request came in on the apps origin (<see cref="AppsUrl"/>), by host name.</summary>
+    public bool IsAppsHost(HttpContext http) =>
+        AppsUrl is not null && Uri.TryCreate(AppsUrl, UriKind.Absolute, out var u) && u.Host.Equals(http.Request.Host.Host, StringComparison.OrdinalIgnoreCase);
 
     public static EmulatorConfig Load(IConfiguration configuration)
     {
@@ -46,12 +57,17 @@ public sealed class EmulatorConfig
             Name = (string?)seed["name"] ?? "fabric",
             TenantId = configuration["FABRIC_EMULATOR_TENANT_ID"] is { Length: > 0 } tid ? tid : (string?)seed["tenantId"] ?? DefaultTenantId,
             PublicUrl = configuration["FABRIC_EMULATOR_PUBLIC_URL"] is { Length: > 0 } pu ? pu.TrimEnd('/') : null,
+            AppsUrl = configuration["FABRIC_EMULATOR_APPS_URL"] is { Length: > 0 } au ? au.TrimEnd('/') : null,
             Banner = configuration["FABRIC_EMULATOR_BANNER"] is { Length: > 0 } banner ? banner : null,
             DataDir = configuration["FABRIC_EMULATOR_DATA_DIR"] is { Length: > 0 } dd ? dd : null,
             Authority = authority,
             BackchannelAuthority = configuration["FABRIC_EMULATOR_TENANT_BACKCHANNEL"] is { Length: > 0 } bc ? bc.TrimEnd('/') : authority,
             SignIn = signIn,
         };
+
+        foreach (var node in seed["apps"]?.AsArray() ?? [])
+            if ((string?)node?["clientId"] is { Length: > 0 } clientIdOfApp && (string?)node["displayName"] is { Length: > 0 } appName)
+                config.AppNames[clientIdOfApp] = appName;
 
         foreach (var node in seed["workspaces"]?.AsArray() ?? [])
         {

@@ -108,7 +108,7 @@ public sealed class TokenValidator(EmulatorConfig config, IHttpClientFactory cli
             (string?)claims["oid"] ?? (string?)claims["sub"],
             isApp ? null : upn,
             appId,
-            (string?)claims["name"] ?? upn ?? appId ?? "unknown",
+            (string?)claims["name"] ?? (string?)claims["app_displayname"] ?? (appId is not null && config.AppNames.TryGetValue(appId, out var appName) ? appName : null) ?? upn ?? appId ?? "unknown",
             IsApp: isApp), null);
     }
 
@@ -151,15 +151,26 @@ public sealed class TokenValidator(EmulatorConfig config, IHttpClientFactory cli
     }
 }
 
-/// <summary>Portal sessions: cookie → person, in memory. A restart signs everyone out.</summary>
+/// <summary>
+/// Portal sessions: cookie → person, in memory. A restart signs everyone out. With an apps origin
+/// (<see cref="EmulatorConfig.AppsUrl"/>) the apps get sessions of their own there, handed over from the portal's
+/// with a one-time code, so no cookie that an app's script can send is ever accepted by the APIs.
+/// </summary>
 public sealed class Sessions
 {
     public const string Cookie = "fabric_emulator_session";
+    public const string AppCookie = "fabric_emulator_app_session";
     private readonly ConcurrentDictionary<string, Caller> _sessions = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Caller> _appSessions = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, (Caller Caller, DateTimeOffset Expires)> _handoffs = new(StringComparer.Ordinal);
     public readonly ConcurrentDictionary<string, (string Nonce, string ReturnTo, DateTimeOffset Expires)> Pending = new(StringComparer.Ordinal);
 
     public Caller? Current(HttpContext http) =>
         http.Request.Cookies.TryGetValue(Cookie, out var id) && _sessions.TryGetValue(id, out var c) ? c : null;
+
+    /// <summary>The app session on the apps origin, or null.</summary>
+    public Caller? CurrentApp(HttpContext http) =>
+        http.Request.Cookies.TryGetValue(AppCookie, out var id) && _appSessions.TryGetValue(id, out var c) ? c : null;
 
     public void SignIn(HttpContext http, Caller caller)
     {
@@ -172,6 +183,37 @@ public sealed class Sessions
     {
         if (http.Request.Cookies.TryGetValue(Cookie, out var id)) _sessions.TryRemove(id, out _);
         http.Response.Cookies.Delete(Cookie, new CookieOptions { Path = "/" });
+    }
+
+    /// <summary>A code that turns into an app session once, within a minute.</summary>
+    public string Handoff(Caller caller)
+    {
+        foreach (var (k, v) in _handoffs) if (v.Expires < DateTimeOffset.UtcNow) _handoffs.TryRemove(k, out _);
+        var code = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+        _handoffs[code] = (caller, DateTimeOffset.UtcNow.AddMinutes(1));
+        return code;
+    }
+
+    /// <summary>Redeems a handoff code (once) into an app session cookie, bound to /apps on the apps origin.</summary>
+    public bool Redeem(HttpContext http, string? code)
+    {
+        if (code is null || !_handoffs.TryRemove(code, out var h) || h.Expires < DateTimeOffset.UtcNow) return false;
+        var id = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+        _appSessions[id] = h.Caller;
+        http.Response.Cookies.Append(AppCookie, id, new CookieOptions { HttpOnly = true, SameSite = SameSiteMode.Lax, Path = "/apps" });
+        return true;
+    }
+
+    /// <summary>
+    /// Whether a portal cookie may stand for its owner on this request: from the portal's own pages (same-origin), typed or
+    /// bookmarked (none), a non-browser client (no header), or a plain page navigation. Never from another origin's
+    /// script or form — a sibling host such as the apps origin is "same-site", and that is not enough.
+    /// </summary>
+    public static bool CookieAllowed(HttpContext http)
+    {
+        var site = http.Request.Headers["Sec-Fetch-Site"].ToString();
+        if (site is "" or "same-origin" or "none") return true;
+        return http.Request.Headers["Sec-Fetch-Mode"].ToString() == "navigate" && (HttpMethods.IsGet(http.Request.Method) || HttpMethods.IsHead(http.Request.Method));
     }
 }
 
@@ -186,7 +228,12 @@ public sealed class Callers(EmulatorConfig config, TokenValidator tokens, Sessio
             if (!config.RequiresAuth) return (Caller.Open, null);
             return await tokens.ValidateAsync(header["Bearer ".Length..].Trim());
         }
-        if (sessions.Current(http) is { } session) return (session, null);
+        if (config.IsAppsHost(http))
+        {
+            // The apps origin knows only app sessions, and only for the apps (everything else there is a 404).
+            if (http.Request.Path.StartsWithSegments("/apps") && sessions.CurrentApp(http) is { } app) return (app, null);
+        }
+        else if (Sessions.CookieAllowed(http) && sessions.Current(http) is { } session) return (session, null);
         if (!config.RequiresAuth) return (Caller.Open, null);
         return (null, "Authorization header with a bearer token is required.");
     }

@@ -303,6 +303,27 @@ A path without an extension that is not a file gets `index.html` (single-page ap
 and needs a role (Viewer or more) in the **app's** workspace: without a session the browser is sent to
 `/signin?returnTo=…` when sign-in is configured, 401 otherwise; without a role 403. Without a tenant it is open.
 
+**Apps origin.** Set `FABRIC_EMULATOR_APPS_URL` (e.g. `https://contoso-fabricapps.example`) to serve the apps on
+an origin of their own, as Fabric does. Without it an app's script runs on the portal's origin and can call the
+whole API with the portal session of whoever opens it — an app deployed by a Contributor could grant itself Build
+on a model the moment an Admin opens it. With it:
+
+- the apps host answers `/apps/**` and `/healthz` only; the portal, `/v1`, `/v1.0`, `/_emulator` and `/mcp` are 404 there;
+- the portal host's `/apps/{id}/…` signs the visitor in if needed and hands over with a one-time code (one minute)
+  to `{apps}/apps/_session?code=…&returnTo=…`, which sets an app session cookie (`Path=/apps`, host-only) and
+  opens the app. An app session is honoured on the apps host only, so it serves files and connectors and nothing
+  else; the portal's cookie is never sent there;
+- on any host, a portal cookie stands for its owner only on a same-origin request, a typed or bookmarked one
+  (`Sec-Fetch-Site: none`), a client that sends no `Sec-Fetch-Site`, or a GET navigation. A script or form on a
+  sibling origin (`same-site`, which the apps host is) gets 401.
+
+All apps share the one apps origin, so an app can call another app's connector as the same person; the connector
+still runs as that person and needs their Build, so it reaches no data they could not query themselves.
+
+`FABRIC_EMULATOR_JSON` may name app principals, `"apps": [{"clientId", "displayName"}]`, so an app's own token
+shows as a name (as creator, deployer and member) rather than its client id. A token's `app_displayname` claim
+does the same.
+
 **Connector.** `POST /apps/{id}/connectors/{name}/executeQuery` with `{"query": "EVALUATE …"}` (optional
 `resultSetRowCountLimit`). The connector is read from the item's `properties.connectors`, which takes the
 entries of `rayfin.yml`'s `connectors:` as JSON:
@@ -326,7 +347,7 @@ The answer is the shape `@microsoft/rayfin-connector-fabric-semanticmodel` 2.1.0
   the model column, or from the first value for a computed column.
 - `{"status":"error","error":{"category","code","message","recoveryHint?"},"requestId"}` with Microsoft's
   categories: `api` (not signed in 401, no role in the app's workspace 403, unknown connector 404, no Build
-  403 with code `PowerBINotAuthorizedException` and a message naming Build), `query` (a DAX error, 400),
+  403 with code `PowerBINotAuthorizedException`, a message naming Build and a hint to ask the model's owner), `query` (a DAX error, 400),
   `overflow` (more rows than the limit). The codes are the emulator's choice.
 
 **SDK.** `GET /apps/_sdk/rayfin-emulated.js` is a small ES module labelled emulated:

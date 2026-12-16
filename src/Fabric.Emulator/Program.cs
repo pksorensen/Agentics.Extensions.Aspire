@@ -34,6 +34,18 @@ app.Use(async (http, next) =>
     }
 });
 
+// The apps origin serves the apps and nothing else: no portal, no API, no MCP.
+app.Use(async (http, next) =>
+{
+    var config = http.RequestServices.GetRequiredService<EmulatorConfig>();
+    if (config.IsAppsHost(http) && !http.Request.Path.StartsWithSegments("/apps") && !http.Request.Path.StartsWithSegments("/healthz"))
+    {
+        http.Response.StatusCode = 404;
+        return;
+    }
+    await next();
+});
+
 app.MapGet("/healthz", (Store store) => Results.Ok(new
 {
     status = "ok",
@@ -51,6 +63,9 @@ Apps.Map(app);
 
 // Load (and seed) at start rather than on the first request.
 app.Services.GetRequiredService<Store>();
+var startConfig = app.Services.GetRequiredService<EmulatorConfig>();
+if (startConfig.RequiresAuth && startConfig.AppsUrl is null)
+    app.Logger.LogWarning("Fabric apps are served on the portal's own origin. Set FABRIC_EMULATOR_APPS_URL to give them one of their own; otherwise an app's script runs with the portal session of whoever opens it.");
 
 app.Run();
 

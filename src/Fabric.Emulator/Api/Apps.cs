@@ -28,6 +28,7 @@ public static class Apps
         app.MapGet("/apps/_sdk/rayfin-emulated.js", (IWebHostEnvironment env) =>
             Results.File(env.WebRootFileProvider.GetFileInfo("sdk/rayfin-emulated.js").CreateReadStream(), "text/javascript; charset=utf-8"));
         app.MapPost("/apps/{itemId}/connectors/{name}/executeQuery", ExecuteQuery);
+        app.MapGet("/apps/_session", Redeem);
         // Routing ignores a trailing slash, so /apps/{id} and /apps/{id}/ both land here; only the first is redirected,
         // because the app's relative asset paths need the slash.
         app.MapGet("/apps/{itemId}", (HttpContext h, Store s, AppContent c, EmulatorConfig cfg, Callers cs, string itemId) =>
@@ -128,21 +129,53 @@ public static class Apps
     private static (Workspace Workspace, FabricItem Item)? App(Store store, string itemId) =>
         store.Item(itemId) is { } hit && hit.Item.Type.Equals(Type, StringComparison.OrdinalIgnoreCase) ? hit : null;
 
+    /// <summary>
+    /// On the apps origin: swaps a one-time code from the portal for an app session, then opens the app. The portal's own
+    /// cookie never reaches this origin, and the app session it sets is honoured only for <c>/apps</c> here.
+    /// </summary>
+    private static IResult Redeem(HttpContext http, EmulatorConfig config, Sessions sessions, string? code, string? returnTo)
+    {
+        if (!config.IsAppsHost(http)) return Results.NotFound();
+        var to = !string.IsNullOrEmpty(returnTo) && returnTo.StartsWith("/apps/") && !returnTo.StartsWith("/apps/_") ? returnTo : null;
+        if (to is null) return Page(config, 400, "Nothing to open", "This link does not name an app.");
+        if (!sessions.Redeem(http, code))
+            return config.PublicUrl is { } portal ? Results.Redirect(portal + to)   // expired or used: the portal hands over again
+                : Page(config, 401, "Sign in to open this app", "This link has expired. Open the app from the portal again.");
+        http.Response.Headers.CacheControl = "no-store";
+        return Results.Redirect(to);
+    }
+
     private static async Task<IResult> Serve(HttpContext http, Store store, AppContent content, EmulatorConfig config, Callers callers, string itemId, string? path)
     {
-        if (App(store, itemId) is not { } app) return Page(404, "App not found", $"There is no Fabric app with id {itemId}.");
+        // With an apps origin, the portal only hands the visitor over to it: apps never run next to the portal's session.
+        if (config.AppsUrl is { } appsUrl && !config.IsAppsHost(http))
+        {
+            var target = http.Request.Path + http.Request.QueryString;
+            if (!config.RequiresAuth) return Results.Redirect(appsUrl + target);
+            var (portalCaller, _) = await callers.ResolveAsync(http);
+            if (portalCaller is null)
+                return config.SignIn is not null ? Results.Redirect("/signin?returnTo=" + Uri.EscapeDataString(target))
+                    : Page(config, 401, "Sign in to open this app", "This app is only served to people signed in to the tenant.");
+            var sessions = http.RequestServices.GetRequiredService<Sessions>();
+            http.Response.Headers.CacheControl = "no-store";
+            return Results.Redirect($"{appsUrl}/apps/_session?code={sessions.Handoff(portalCaller)}&returnTo={Uri.EscapeDataString(target)}");
+        }
+
+        if (App(store, itemId) is not { } app) return Page(config, 404, "App not found", $"There is no Fabric app with id {itemId}.");
         var (caller, _) = await callers.ResolveAsync(http);
         if (caller is null)
         {
+            // On the apps origin, the portal signs the visitor in and hands them back.
+            if (config.IsAppsHost(http) && config.PublicUrl is { } portal) return Results.Redirect(portal + http.Request.Path + http.Request.QueryString);
             if (config.SignIn is not null)
                 return Results.Redirect("/signin?returnTo=" + Uri.EscapeDataString(http.Request.Path + http.Request.QueryString));
-            return Page(401, "Sign in to open this app", "This app is only served to people signed in to the tenant.");
+            return Page(config, 401, "Sign in to open this app", "This app is only served to people signed in to the tenant.");
         }
         if (!caller.CanRead(app.Workspace))
-            return Page(403, "You don't have access to this app",
+            return Page(config, 403, "You don't have access to this app",
                 $"{caller.Display} has no role in workspace '{app.Workspace.Name}', where {app.Item.DisplayName} is published. Ask one of its admins for access.");
         if (!content.Has(app.Item.Id))
-            return Page(404, $"{app.Item.DisplayName} has not been deployed yet", "Upload its built files (rayfin up) to see it here.");
+            return Page(config, 404, $"{app.Item.DisplayName} has not been deployed yet", "Upload its built files (rayfin up) to see it here.");
 
         path = string.IsNullOrEmpty(path) || path.EndsWith('/') ? (path ?? "") + "index.html" : path;
         var bytes = content.Read(app.Item.Id, path);
@@ -155,10 +188,11 @@ public static class Apps
             if (bytes is null) return Results.NotFound();
         }
         http.Response.Headers.CacheControl = "no-cache";
+        http.Response.Headers.XContentTypeOptions = "nosniff";
         return Results.Bytes(bytes, ContentTypes.TryGetContentType(path, out var type) ? type : "application/octet-stream");
     }
 
-    private static IResult Page(int status, string title, string message) => Results.Content($$"""
+    private static IResult Page(EmulatorConfig config, int status, string title, string message) => Results.Content($$"""
         <!doctype html><html lang="en"><head><meta charset="utf-8"><title>{{WebUtility.HtmlEncode(title)}} · Fabric emulator</title>
         <style>
           body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;background:#f5f5f5;color:#242424;display:grid;place-items:center;min-height:100vh}
@@ -167,7 +201,7 @@ public static class Apps
           .btn{display:inline-block;padding:8px 16px;border-radius:4px;background:#117865;color:#fff;text-decoration:none;font-size:14px}
           .tag{display:inline-block;font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:#117865;background:#e0f2ef;border-radius:3px;padding:2px 6px;margin-bottom:12px}
         </style></head>
-        <body><div class="card"><span class="tag">Fabric emulator · app</span><h1>{{WebUtility.HtmlEncode(title)}}</h1><p>{{WebUtility.HtmlEncode(message)}}</p><a class="btn" href="/home">Open the portal</a></div></body></html>
+        <body><div class="card"><span class="tag">{{WebUtility.HtmlEncode(config.Banner ?? "Fabric emulator")}} · app</span><h1>{{WebUtility.HtmlEncode(title)}}</h1><p>{{WebUtility.HtmlEncode(message)}}</p><a class="btn" href="{{WebUtility.HtmlEncode((config.PublicUrl ?? "") + "/home")}}">Open the portal</a></div></body></html>
         """, "text/html; charset=utf-8", statusCode: status);
 
     // ---------------------------------------------------------------- connector
@@ -213,7 +247,7 @@ public static class Apps
         if (!CanBuild(caller, modelWorkspace, model))
             return Fail(403, "api", "PowerBINotAuthorizedException",
                 $"{caller.Display} does not have Build permission on the semantic model '{model.Name}' (workspace '{modelWorkspace.Name}'). A semantic-model connector runs as the signed-in user, who needs Read and Build on the model.",
-                "Sign in again, and confirm you have Read and Build permissions on the semantic model.");
+                "Ask the semantic model's owner for Read and Build permission on it, then reload. Signing in again does not change it.");
 
         JsonObject? body;
         try { body = await JsonNode.ParseAsync(http.Request.Body) as JsonObject; }

@@ -300,6 +300,91 @@ public sealed class AuthTests : IAsyncLifetime
 
     // ------------------------------------------------------------------
 
+    [Fact]
+    public async Task On_an_apps_origin_an_app_gets_a_session_of_its_own_that_the_apis_never_accept()
+    {
+        const string Apps = "http://apps.localhost";
+        await using var fabric = _fabric.WithWebHostBuilder(b =>
+        {
+            b.UseSetting("FABRIC_EMULATOR_PUBLIC_URL", "http://localhost");
+            b.UseSetting("FABRIC_EMULATOR_APPS_URL", Apps);
+        });
+        HttpClient Bearer(string token) { var c = fabric.CreateClient(); c.DefaultRequestHeaders.Authorization = new("Bearer", token); return c; }
+        var anne = Bearer(await UserTokenAsync("anne.holm@tangkraft.test"));
+        var carl = Bearer(await UserTokenAsync("carl.dahl@tangkraft.test"));
+
+        var created = await anne.PostAsJsonAsync($"/v1.0/myorg/groups/{WorkspaceId}/datasets", new
+        {
+            name = "Sell-through",
+            tables = new[] { new { name = "Sales", columns = new[] { new { name = "Store", dataType = "String" }, new { name = "Amount", dataType = "Double" } } } },
+        });
+        var modelId = (string)JsonNode.Parse(await created.Content.ReadAsStringAsync())!["id"]!;
+        var ws = await carl.PostAsJsonAsync("/v1/workspaces", new { displayName = "Isolated app-dev" });
+        var wsId = (string)JsonNode.Parse(await ws.Content.ReadAsStringAsync())!["id"]!;
+        var connector = new { name = "salesModel", type = "fabric-semanticmodel", config = new { workspaceId = WorkspaceId, itemId = modelId }, auth = new { type = "delegated" } };
+        var item = await carl.PostAsJsonAsync($"/v1/workspaces/{wsId}/items", new { displayName = "Isolated", type = "AppBackend", properties = new { connectors = new[] { connector } } });
+        var appId = (string)JsonNode.Parse(await item.Content.ReadAsStringAsync())!["id"]!;
+        Assert.Equal(HttpStatusCode.OK, (await carl.PutAsJsonAsync($"/v1/workspaces/{wsId}/items/{appId}/content", new { files = new Dictionary<string, string> { ["index.html"] = "<title>Isolated</title>" } })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await anne.PostAsJsonAsync($"/v1.0/myorg/groups/{WorkspaceId}/datasets/{modelId}/users",
+            new { identifier = "carl.dahl@tangkraft.test", principalType = "User", datasetUserAccessRight = "ReadExplore" })).StatusCode);
+
+        // Portal sessions for Carl and for Anne (Admin on the model's workspace), as the sign-in would make them.
+        string PortalCookie(string email)
+        {
+            var http = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+            fabric.Services.GetRequiredService<Sessions>().SignIn(http, new Caller(MicrosoftTenantState.ObjectIdFor(email), email, null, email));
+            return http.Response.Headers.SetCookie.ToString().Split(';')[0];
+        }
+        var carlPortal = PortalCookie("carl.dahl@tangkraft.test");
+        var annePortal = PortalCookie("anne.holm@tangkraft.test");
+        var raw = fabric.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false, HandleCookies = false });
+        Task<HttpResponseMessage> Send(HttpMethod method, string url, string? cookie, string? host = null, string? site = null, string mode = "cors", object? json = null)
+        {
+            var r = new HttpRequestMessage(method, url);
+            if (cookie is not null) r.Headers.Add("Cookie", cookie);
+            if (host is not null) r.Headers.Host = host;
+            if (site is not null) { r.Headers.Add("Sec-Fetch-Site", site); r.Headers.Add("Sec-Fetch-Mode", mode); }
+            if (json is not null) r.Content = JsonContent.Create(json);
+            return raw.SendAsync(r);
+        }
+
+        // The portal hands over to the apps origin with a one-time code; the app is never served next to the portal session.
+        var handoff = await Send(HttpMethod.Get, $"/apps/{appId}/", carlPortal, site: "same-origin", mode: "navigate");
+        Assert.Equal(HttpStatusCode.Redirect, handoff.StatusCode);
+        var to = handoff.Headers.Location!.ToString();
+        Assert.StartsWith($"{Apps}/apps/_session?code=", to);
+        var redeem = new Uri(to).PathAndQuery;
+        var redeemed = await Send(HttpMethod.Get, redeem, null, host: "apps.localhost");
+        Assert.Equal(HttpStatusCode.Redirect, redeemed.StatusCode);
+        Assert.Equal($"/apps/{appId}/", redeemed.Headers.Location!.ToString());
+        var appCookie = redeemed.Headers.GetValues("Set-Cookie").Single(c => c.StartsWith(Sessions.AppCookie)).Split(';')[0];
+        var again = await Send(HttpMethod.Get, redeem, null, host: "apps.localhost");
+        Assert.False(again.Headers.Contains("Set-Cookie"));   // a code works once
+        Assert.Equal($"http://localhost/apps/{appId}/", again.Headers.Location!.ToString());
+
+        // On the apps origin: the app and its connector, as Carl.
+        var page = await Send(HttpMethod.Get, $"/apps/{appId}/", appCookie, host: "apps.localhost");
+        Assert.Contains("<title>Isolated</title>", await page.Content.ReadAsStringAsync());
+        var query = new { query = "EVALUATE Sales" };
+        var ok = await Send(HttpMethod.Post, $"/apps/{appId}/connectors/salesModel/executeQuery", appCookie, host: "apps.localhost", site: "same-origin", json: query);
+        Assert.Equal("success", (string?)JsonNode.Parse(await ok.Content.ReadAsStringAsync())!["status"]);
+        Assert.Equal(HttpStatusCode.Redirect, (await Send(HttpMethod.Get, $"/apps/{appId}/", null, host: "apps.localhost")).StatusCode);   // no session: back to the portal
+
+        // Nothing but the apps there: no portal, no API, no MCP — not even with the app session.
+        var grant = new { identifier = "bo.berg@tangkraft.test", principalType = "User", datasetUserAccessRight = "ReadExplore" };
+        var users = $"/v1.0/myorg/groups/{WorkspaceId}/datasets/{modelId}/users";
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(HttpMethod.Post, users, appCookie, host: "apps.localhost", site: "same-origin", json: grant)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(HttpMethod.Get, "/home", appCookie, host: "apps.localhost")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(HttpMethod.Post, "/mcp", appCookie, host: "apps.localhost", json: new { })).StatusCode);
+        // The app session is no key to the portal's API either.
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(HttpMethod.Post, users, appCookie, site: "same-site", json: grant)).StatusCode);
+
+        // An app's script calling the portal's API from its sibling origin with the admin's cookie is refused; the portal itself is not.
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(HttpMethod.Post, users, annePortal, site: "same-site", json: grant)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(HttpMethod.Post, users, annePortal, site: "cross-site", mode: "navigate", json: grant)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(HttpMethod.Post, users, annePortal, site: "same-origin", json: grant)).StatusCode);
+    }
+
     private HttpClient Client(string token)
     {
         var client = _fabric.CreateClient();
