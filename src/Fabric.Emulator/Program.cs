@@ -3,7 +3,7 @@ using Fabric.Emulator.Api;
 using Fabric.Emulator.Data;
 
 // The Fabric / Power BI emulator: the Power BI REST API (/v1.0/myorg), the Fabric REST API (/v1),
-// an MCP server (/mcp) and a portal, over semantic models held in memory and persisted in the data
+// an MCP server (/mcp), a portal and the Fabric apps it hosts (/apps), over semantic models held in memory and persisted in the data
 // directory. Configuration comes from FABRIC_EMULATOR_JSON (written by Aspire.Hosting.Fabric) or a
 // file named by FABRIC_EMULATOR_CONFIG.
 
@@ -13,6 +13,7 @@ builder.Services.Configure<Microsoft.AspNetCore.Http.Features.FormOptions>(o => 
 
 builder.Services.AddSingleton(sp => EmulatorConfig.Load(sp.GetRequiredService<IConfiguration>()));
 builder.Services.AddSingleton<Store>();
+builder.Services.AddSingleton<AppContent>();
 builder.Services.AddSingleton<Sessions>();
 builder.Services.AddSingleton<TokenValidator>();
 builder.Services.AddSingleton<Callers>();
@@ -46,6 +47,7 @@ PowerBiApi.Map(app);
 FabricApi.Map(app);
 EmulatorApi.Map(app);
 McpServer.Map(app);
+Apps.Map(app);
 
 // Load (and seed) at start rather than on the first request.
 app.Services.GetRequiredService<Store>();

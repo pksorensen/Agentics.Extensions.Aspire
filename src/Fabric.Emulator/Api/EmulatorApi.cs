@@ -44,6 +44,7 @@ public static class EmulatorApi
             ["emulator"] = config.Name,
             ["tenant"] = config.RequiresAuth,
             ["signInWithTenant"] = config.SignIn is not null,
+            ["banner"] = config.Banner,
         });
     }
 

@@ -44,6 +44,8 @@ main { flex: 1; overflow: auto; outline: none }
 .btn:hover { border-color: #c5cbd6; text-decoration: none } .btn:disabled { opacity: .5; cursor: default }
 .btn.primary { background: var(--top); border-color: var(--top); color: #fff } .btn.primary:hover { background: #2c3b4e }
 .btn.danger { color: var(--bad) }
+.btn.small { padding: .1rem .5rem; font-size: 12px; margin-left: .5rem }
+.local-badge.banner { border-color: #f5c26b; color: #ffe3a6 }
 .actions { display: flex; gap: .5rem; flex-wrap: wrap }
 
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px }

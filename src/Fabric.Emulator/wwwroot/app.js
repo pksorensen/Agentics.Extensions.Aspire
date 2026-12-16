@@ -119,6 +119,8 @@ function crumbs(parts) {
 
 function renderMe() {
   const me = state.me;
+  // A host may label the emulator (FABRIC_EMULATOR_BANNER), e.g. "Fictional demo — not affiliated with Microsoft".
+  if (me.banner) { const b = $(".local-badge"); if (b) { b.textContent = me.banner; b.classList.add("banner"); } }
   const el = $("#me");
   const who = me.anonymous ? "Open emulator" : me.name;
   el.innerHTML = html`
@@ -187,6 +189,12 @@ function renderHome() {
 const RIGHTS = { Read: "Read", ReadExplore: "Build", ReadReshare: "Read, reshare", ReadReshareExplore: "Build, reshare", ReadWrite: "Write", ReadWriteExplore: "Write, build", ReadWriteReshare: "Write, reshare", ReadWriteReshareExplore: "All" };
 function right(r) { return RIGHTS[r] ?? r ?? ""; }
 const TYPES = { AppBackend: "Fabric app" };
+// An app's own url wins; otherwise a Fabric app is served by the emulator at /apps/{id}/.
+function appUrl(a) { return a.properties?.url || (a.type === "AppBackend" ? `/apps/${encodeURIComponent(a.id)}/` : "#"); }
+function connectorsOf(a) {
+  const list = Array.isArray(a.properties?.connectors) ? a.properties.connectors : [];
+  return list.map((c) => `<span class="chip" title="${esc(c.type ?? "")}">${esc(c.name ?? "")}</span>`).join(" ");
+}
 
 function canWrite(role) { return ["Admin", "Member", "Contributor"].includes(role); }
 
@@ -218,12 +226,14 @@ function renderWorkspace(ws) {
               </tr>`).join("")}
             ${ws.apps.map((a) => html`
               <tr>
-                <td><span class="type-icon app">◆</span>${a.properties?.url ? `<a href="${esc(a.properties.url)}" target="_blank" rel="noopener">${esc(a.displayName)}</a>` : esc(a.displayName)}</td>
+                <td><span class="type-icon app">◆</span><a href="${esc(appUrl(a))}" target="_blank" rel="noopener">${esc(a.displayName)}</a>
+                  ${a.type === "AppBackend" ? `<a class="btn small" href="${esc(appUrl(a))}" target="_blank" rel="noopener">Open app</a>` : ""}</td>
                 <td>${esc(TYPES[a.type] ?? a.type)}${a.properties?.stage ? ` <span class="chip">${esc(a.properties.stage)}</span>` : ""}</td>
                 <td>${esc(a.createdBy)}</td>
-                <td class="n"></td>
-                <td class="n"></td>
-                <td>${a.properties?.deployedAt ? `deployed ${ago(a.properties.deployedAt)}` : ago(a.createdDate)}</td>
+                <td class="n" colspan="2">${connectorsOf(a)}</td>
+                <td>${a.properties?.deployedAt
+                  ? `deployed ${ago(a.properties.deployedAt)}${a.properties.deployedBy ? ` by ${esc(a.properties.deployedBy)}` : ""}${a.properties.commit ? ` <code>${esc(String(a.properties.commit).slice(0, 7))}</code>` : ""}`
+                  : a.type === "AppBackend" ? `<span class="muted">not deployed</span>` : ago(a.createdDate)}</td>
               </tr>`).join("")}
             ${ws.items.length || ws.apps.length ? "" : `<tr><td colspan="6" class="muted">No semantic models yet. Upload a .pbit, a zipped .pbip project or a model.bim.</td></tr>`}
           </tbody>

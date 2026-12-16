@@ -14,6 +14,8 @@ public sealed class EmulatorConfig
     public string Name { get; init; } = "fabric";
     public string TenantId { get; init; } = DefaultTenantId;
     public string? PublicUrl { get; init; }
+    /// <summary>A label the portal shows in its top bar instead of "Local emulator" (<c>FABRIC_EMULATOR_BANNER</c>).</summary>
+    public string? Banner { get; init; }
     public string? DataDir { get; init; }
     /// <summary>The tenant emulator's authority, <c>{url}/{tenantId}</c>. With it, every API call needs a token.</summary>
     public string? Authority { get; init; }
@@ -44,6 +46,7 @@ public sealed class EmulatorConfig
             Name = (string?)seed["name"] ?? "fabric",
             TenantId = configuration["FABRIC_EMULATOR_TENANT_ID"] is { Length: > 0 } tid ? tid : (string?)seed["tenantId"] ?? DefaultTenantId,
             PublicUrl = configuration["FABRIC_EMULATOR_PUBLIC_URL"] is { Length: > 0 } pu ? pu.TrimEnd('/') : null,
+            Banner = configuration["FABRIC_EMULATOR_BANNER"] is { Length: > 0 } banner ? banner : null,
             DataDir = configuration["FABRIC_EMULATOR_DATA_DIR"] is { Length: > 0 } dd ? dd : null,
             Authority = authority,
             BackchannelAuthority = configuration["FABRIC_EMULATOR_TENANT_BACKCHANNEL"] is { Length: > 0 } bc ? bc.TrimEnd('/') : authority,

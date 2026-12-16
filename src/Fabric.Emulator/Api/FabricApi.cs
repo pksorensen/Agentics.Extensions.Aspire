@@ -247,6 +247,8 @@ public static class FabricApi
         var (access, error) = await Gate.ResolveAsync(http, ErrorStyle.Fabric, workspaceId, null, write: true);
         if (access is null) return error!;
         if (access.Caller.RoleIn(access.Workspace) != Roles.Admin) return Errors.Forbidden(ErrorStyle.Fabric, "Only an Admin can delete a workspace.");
+        var content = http.RequestServices.GetRequiredService<AppContent>();
+        foreach (var item in access.Workspace.Items.ToList()) content.Delete(item.Id);
         store.DeleteWorkspace(access.Workspace);
         return Results.Ok();
     }
@@ -363,6 +365,7 @@ public static class FabricApi
         if (error is not null) return error;
         if (found is not { } f) return Errors.NotFound(ErrorStyle.Fabric, $"Item '{itemId}'");
         store.Change(() => f.Access.Workspace.Items.Remove(f.Item));
+        http.RequestServices.GetRequiredService<AppContent>().Delete(f.Item.Id);
         return Results.Ok();
     }
 }

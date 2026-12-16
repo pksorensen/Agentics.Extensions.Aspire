@@ -119,7 +119,10 @@ What the API writes besides models (kept in `state.json` in the data directory, 
   object id or a sign-in name. A `Group` is listed but has no members here, so it grants nobody access.
 - `POST/PATCH/DELETE /v1/workspaces/{id}/items[/{id}]` for any type but `SemanticModel`, answered at once (201,
   not a long-running operation). A Fabric app is type `AppBackend`. `properties` is the emulator's own: an app
-  may carry `url`, `stage` and `deployedAt` there, and the portal links the app to its `url`.
+  may carry `url`, `stage`, `connectors` and the deployment fields there, and the portal links the app to its
+  `url`, or to `/apps/{id}/` when it has none. See [Hosted Fabric apps](#hosted-fabric-apps).
+- `PUT /v1/workspaces/{id}/items/{id}/content` (the emulator's own): deploys an `AppBackend`'s built files.
+  See [Hosted Fabric apps](#hosted-fabric-apps).
 - Power BI dataset users: `GET/POST/PUT .../datasets/{id}/users` (`identifier`, `principalType`,
   `datasetUserAccessRight`; `None` removes). A permission on the model (`Read`, `ReadExplore` = Build, …) lets
   someone read and query that model without a role in its workspace — the way a governed model is shared with
@@ -273,6 +276,68 @@ scopes, so it would not trigger with these tokens anyway. Three ways forward, **
 template) that reads this emulator's model under `rayfin-local serve`, or an ordinary app (like
 the KPI sample) that calls the Power BI REST API? The first needs 1 or 2; the second works now.
 
+## Hosted Fabric apps
+
+The emulator hosts a Fabric app's built files and answers its semantic-model connector, so a data app made
+from the Rayfin template's shape can run against the emulator's models with real numbers. It is the emulator's
+own hosting, not Rayfin's backend: no entities, GraphQL, functions or storage, and the real Rayfin CLI does not
+deploy here (see [Fabric apps](#fabric-apps)). A host deploys the build itself, the step `npx rayfin up` does
+against Fabric.
+
+**Deploy.** `PUT /v1/workspaces/{ws}/items/{id}/content` (or `POST /_emulator/apps/{id}/content`), Contributor
+or more in the app's workspace, item type `AppBackend`. The body is one of:
+
+- a zip (`application/zip` or any non-JSON type; multipart field `file` also works). A single top folder that
+  holds `index.html` (a zipped `dist/`) is taken off;
+- JSON `{"files": {"index.html": "<text>", …}}` and/or `{"parts": [{"path", "payload", "payloadType": "InlineBase64"}]}`.
+
+`index.html` must be at the root. Paths with `..`, `\`, `:` or a leading `/` are refused (400). A deployment
+replaces the whole app at once (written beside it, then swapped). `stage` and `commit` (query string, form
+field or JSON field) are recorded; the item's `properties` get `deployedAt`, `deployedBy`, `stage`, `commit` and
+`deployments` (the last 10). Files live in `apps/{itemId}/` in the data directory and survive a restart, in memory
+without one. Deleting the item or its workspace deletes them.
+
+**Serve.** `GET /apps/{id}/{path}`: static files with a content type by extension, `Cache-Control: no-cache`.
+A path without an extension that is not a file gets `index.html` (single-page app routes); a missing asset is
+404. `/apps/{id}` redirects to `/apps/{id}/`. The caller is the portal session (same cookie) or a bearer token,
+and needs a role (Viewer or more) in the **app's** workspace: without a session the browser is sent to
+`/signin?returnTo=…` when sign-in is configured, 401 otherwise; without a role 403. Without a tenant it is open.
+
+**Connector.** `POST /apps/{id}/connectors/{name}/executeQuery` with `{"query": "EVALUATE …"}` (optional
+`resultSetRowCountLimit`). The connector is read from the item's `properties.connectors`, which takes the
+entries of `rayfin.yml`'s `connectors:` as JSON:
+
+```json
+{ "name": "salesModel", "type": "fabric-semanticmodel",
+  "config": { "workspaceId": "<model's workspace>", "itemId": "<model id>" },
+  "auth": { "type": "delegated" }, "version": "1", "operations": [ { "name": "executeQuery" } ] }
+```
+
+It runs **as the caller** (delegated, the only mode Microsoft supports for semantic models): the caller needs a
+role in the app's workspace to use the app, and **Read and Build** on the model to query it. Build is a model
+permission that includes `Explore` (`ReadExplore`, …), or Contributor or more in the model's workspace; a Viewer
+has Read only and is refused. The model may be in another workspace than the app; no copy is made.
+
+The answer is the shape `@microsoft/rayfin-connector-fabric-semanticmodel` 2.1.0 normalises to
+(`SemanticModelQueryResult` in its `queryResult.d.ts`):
+
+- `{"status":"success","table":{"columns":[{"name":"Sales[Store]","dataType":"String"},{"name":"[Total]","dataType":"Double"}],"rows":[["Aarhus",120]]},"requestId"}`
+  — column names as executeQueries keys them, rows as arrays aligned with `columns`. `dataType` comes from
+  the model column, or from the first value for a computed column.
+- `{"status":"error","error":{"category","code","message","recoveryHint?"},"requestId"}` with Microsoft's
+  categories: `api` (not signed in 401, no role in the app's workspace 403, unknown connector 404, no Build
+  403 with code `PowerBINotAuthorizedException` and a message naming Build), `query` (a DAX error, 400),
+  `overflow` (more rows than the limit). The codes are the emulator's choice.
+
+**SDK.** `GET /apps/_sdk/rayfin-emulated.js` is a small ES module labelled emulated:
+`createClient().connectors.<name>.executeQuery({query})` posts to the route above on the same origin and returns
+the result object; it never throws (a network failure is category `network`). The app id is taken from
+`/apps/{id}/` in the page's path, or `createClient({appId, baseUrl, getToken})`.
+
+**Portal.** An `AppBackend` row has **Open app**, its stage, its connectors, and "deployed … by … `<commit>`".
+`FABRIC_EMULATOR_BANNER` replaces the "Local emulator" badge in the top bar (for a host that must label the
+emulator, e.g. a fictional demo).
+
 ## Research notes
 
 Primary sources, fetched 2026-12-08.
@@ -298,6 +363,8 @@ Primary sources, fetched 2026-12-08.
   [Fabric Core MCP tools](https://learn.microsoft.com/rest/api/fabric/articles/mcp-servers/core-remote/tools-core-mcp-server).
   Tool parameters for Fabric IQ come from microsoft/skills-for-fabric (`skills/fabriciq/SKILL.md`).
 - Fabric Apps: [overview](https://learn.microsoft.com/fabric/apps/overview),
+  the connector result shape from `@microsoft/rayfin-connector-fabric-semanticmodel` 2.1.0 on npm
+  (`dist/queryResult.d.ts`, `dist/types.d.ts`),
   [connectors](https://learn.microsoft.com/fabric/apps/connectors),
   [source control](https://learn.microsoft.com/fabric/apps/source-control),
   [microsoft/rayfin-local](https://github.com/microsoft/rayfin-local).
@@ -305,7 +372,8 @@ Primary sources, fetched 2026-12-08.
 
 ## Open points
 
-- Fabric apps: the question above.
+- Fabric apps: the question above. The emulator now hosts apps itself ([Hosted Fabric apps](#hosted-fabric-apps)),
+  which answers it for an app that uses the emulated SDK; the real Rayfin CLI and rayfin-local still do not run here.
 - `executeDaxQueries` (Arrow) is not served.
 - Row-level security, `impersonatedUserName`, time intelligence.
 - Reports (`.Report` folders of a `.pbip`) are ignored; only the semantic model is read.

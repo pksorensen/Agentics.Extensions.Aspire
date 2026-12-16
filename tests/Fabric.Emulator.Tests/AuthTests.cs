@@ -171,6 +171,87 @@ public sealed class AuthTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_fabric_app_is_served_to_its_workspace_and_its_connector_queries_the_model_as_the_caller()
+    {
+        var anne = Client(await UserTokenAsync("anne.holm@tangkraft.test"));
+        var bo = Client(await UserTokenAsync("bo.berg@tangkraft.test"));
+        var carl = Client(await UserTokenAsync("carl.dahl@tangkraft.test"));
+
+        // The owner's model, in the owner's workspace.
+        var created = await anne.PostAsJsonAsync($"/v1.0/myorg/groups/{WorkspaceId}/datasets", new
+        {
+            name = "Sell-through",
+            tables = new[] { new { name = "Sales", columns = new[] { new { name = "Store", dataType = "String" }, new { name = "Amount", dataType = "Double" } } } },
+        });
+        var modelId = (string)JsonNode.Parse(await created.Content.ReadAsStringAsync())!["id"]!;
+        Assert.Equal(HttpStatusCode.OK, (await anne.PostAsJsonAsync($"/v1.0/myorg/groups/{WorkspaceId}/datasets/{modelId}/tables/Sales/rows",
+            new { rows = new object[] { new { Store = "Aarhus", Amount = 120.0 }, new { Store = "Odense", Amount = 80.5 } } })).StatusCode);
+
+        // Carl's project: its own workspace, an AppBackend item with a delegated semantic-model connector, deployed files.
+        var ws = await carl.PostAsJsonAsync("/v1/workspaces", new { displayName = "Sell-through app-dev" });
+        var wsId = (string)JsonNode.Parse(await ws.Content.ReadAsStringAsync())!["id"]!;
+        var connector = new { name = "salesModel", type = "fabric-semanticmodel", config = new { workspaceId = WorkspaceId, itemId = modelId }, auth = new { type = "delegated" }, version = "1", operations = new[] { new { name = "executeQuery" } } };
+        var item = await carl.PostAsJsonAsync($"/v1/workspaces/{wsId}/items", new { displayName = "Sell-through", type = "AppBackend", properties = new { stage = "dev", connectors = new[] { connector } } });
+        var appId = (string)JsonNode.Parse(await item.Content.ReadAsStringAsync())!["id"]!;
+        var files = new { files = new Dictionary<string, string> { ["index.html"] = "<!doctype html><title>Sell-through</title><script type=module src=\"./assets/app.js\"></script>", ["assets/app.js"] = "console.log(1)" }, commit = "abc1234def" };
+        var deployed = await carl.PutAsJsonAsync($"/v1/workspaces/{wsId}/items/{appId}/content", files);
+        Assert.Equal(HttpStatusCode.OK, deployed.StatusCode);
+        var props = (await carl.GetFromJsonAsync<JsonObject>($"/v1/workspaces/{wsId}/items/{appId}"))!["properties"]!;
+        Assert.NotNull((string?)props["deployedAt"]);
+        Assert.Equal("abc1234def", (string?)props["commit"]);
+        Assert.Equal("dev", (string?)props["stage"]);
+
+        // Served to Carl (Admin there), with a single-page fallback; not to Bo, who has no role in the app's workspace.
+        var page = await carl.GetAsync($"/apps/{appId}/");
+        Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+        Assert.Contains("<title>Sell-through</title>", await page.Content.ReadAsStringAsync());
+        Assert.Equal("text/javascript", (await carl.GetAsync($"/apps/{appId}/assets/app.js")).Content.Headers.ContentType?.MediaType);
+        Assert.Contains("Sell-through", await carl.GetStringAsync($"/apps/{appId}/stores/aarhus"));
+        Assert.Equal(HttpStatusCode.NotFound, (await carl.GetAsync($"/apps/{appId}/assets/missing.js")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await bo.GetAsync($"/apps/{appId}/")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _fabric.CreateClient().GetAsync($"/apps/{appId}/")).StatusCode);
+
+        // Delegated: Carl has no permission on the owner's model, so the connector refuses him and names Build.
+        var url = $"/apps/{appId}/connectors/salesModel/executeQuery";
+        var query = new { query = "EVALUATE SUMMARIZECOLUMNS(Sales[Store], \"Total\", SUM(Sales[Amount]))" };
+        var denied = await carl.PostAsJsonAsync(url, query);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        var deniedBody = JsonNode.Parse(await denied.Content.ReadAsStringAsync())!;
+        Assert.Equal("error", (string?)deniedBody["status"]);
+        Assert.Equal("api", (string?)deniedBody["error"]!["category"]);
+        Assert.Contains("Build", (string?)deniedBody["error"]!["message"]);
+
+        // Bo is a Viewer in the owner's workspace: he may read the model, but a Viewer has no Build either.
+        Assert.Equal(HttpStatusCode.Created, (await carl.PostAsJsonAsync($"/v1/workspaces/{wsId}/roleAssignments", new { principal = new { id = "bo.berg@tangkraft.test", type = "User" }, role = "Viewer" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await bo.GetAsync($"/apps/{appId}/")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await bo.PostAsJsonAsync(url, query)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await bo.PutAsJsonAsync($"/v1/workspaces/{wsId}/items/{appId}/content", files)).StatusCode);
+
+        // The owner grants Build (ReadExplore) on the model: now Carl gets rows, as columns and aligned arrays.
+        Assert.Equal(HttpStatusCode.OK, (await anne.PostAsJsonAsync($"/v1.0/myorg/groups/{WorkspaceId}/datasets/{modelId}/users",
+            new { identifier = "carl.dahl@tangkraft.test", principalType = "User", datasetUserAccessRight = "ReadExplore" })).StatusCode);
+        var ok = await carl.PostAsJsonAsync(url, query);
+        var okBody = JsonNode.Parse(await ok.Content.ReadAsStringAsync())!;
+        Assert.True(ok.IsSuccessStatusCode, okBody.ToJsonString());
+        Assert.Equal("success", (string?)okBody["status"]);
+        var columns = okBody["table"]!["columns"]!.AsArray();
+        Assert.Equal("Sales[Store]", (string?)columns[0]!["name"]);
+        Assert.Equal("String", (string?)columns[0]!["dataType"]);
+        Assert.Equal("[Total]", (string?)columns[1]!["name"]);
+        var rows = okBody["table"]!["rows"]!.AsArray();
+        Assert.Equal(2, rows.Count);
+        Assert.Contains(rows, r => (string?)r![0] == "Aarhus" && (double)r[1]! == 120.0);
+
+        // A DAX error is a query error; an unknown connector and an unsigned call are api errors.
+        var bad = JsonNode.Parse(await (await carl.PostAsJsonAsync(url, new { query = "EVALUATE Nope" })).Content.ReadAsStringAsync())!;
+        Assert.Equal("query", (string?)bad["error"]!["category"]);
+        Assert.Equal(HttpStatusCode.NotFound, (await carl.PostAsJsonAsync($"/apps/{appId}/connectors/other/executeQuery", query)).StatusCode);
+        var anonymous = await _fabric.CreateClient().PostAsJsonAsync(url, query);
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        Assert.Equal("error", (string?)JsonNode.Parse(await anonymous.Content.ReadAsStringAsync())!["status"]);
+    }
+
+    [Fact]
     public async Task An_app_that_is_not_a_member_gets_403()
     {
         var client = Client(await ClientCredentialsAsync(OtherAppId, PowerBi + "/.default"));
