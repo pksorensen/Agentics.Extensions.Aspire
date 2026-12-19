@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.7.1](https://github.com/pksorensen/Agentics.Extensions.Aspire/compare/v0.7.0...v0.7.1) (2026-12-19)
+
+
+### Features
+
+* **fabric:** host Fabric apps and answer their semantic-model connector as the caller ([8fb36d2](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/8fb36d2e6a999c2ab4eda8ad0cce6f0b9e231d26))
+* **fabric:** workspaces, role assignments, app items and model permissions through the API ([ed8e7ac](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/ed8e7ac8701c9d4cf81710ae06b676ece4263790))
+* **scaleway:** a key per registration (IAM application, one shared group and policy) ([bd87272](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/bd87272e43b1151f88b8919659e07d3ac17d0cd9))
+* **scaleway:** Scaleway Generative APIs hosting, emulator and platform provider ([6f1e92a](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/6f1e92a62428aad7677187d07fcf167d15f5d861))
+
+
+### Bug Fixes
+
+* **fabric:** serve hosted apps on an origin of their own, so an app's script never holds the portal session ([d75df5d](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/d75df5df942c211d83abe8ddc6eb0d6a12f4fde1))
+* **scaleway:** honest geography, no pool retry on 423/429, served-model check ([b01be56](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/b01be56fefa91c6cb2e68e78f09ae0dff5cd6fb0))
+
 ## [0.7.0](https://github.com/pksorensen/Agentics.Extensions.Aspire/compare/v0.6.0...v0.7.0) (2026-12-14)
 
 
