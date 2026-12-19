@@ -1,4 +1,5 @@
 using System.Net;
+using AIPlatform.Emulator.Native;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
@@ -31,6 +32,8 @@ public sealed class PlatformChainTests : IAsyncLifetime
     private const string SharedKey = "00000000-0000-4000-8000-00000000c0a1";
     private const string PoolKey = "00000000-0000-4000-8000-00000000c0b2";
     private const string Project = "11111111-2222-4333-8444-555555555555";
+    private const string AdminKey = "00000000-0000-4000-8000-0000000a0d01";
+    private const string Organization = "99999999-8888-4777-8666-555555555555";
     private const string PlatformUrl = "http://localhost:7300";
     private const string Mikkel = "mikkel.lund@tangkraft.test";
     private const string Anders = "anders.berg@tangkraft.test";
@@ -39,6 +42,8 @@ public sealed class PlatformChainTests : IAsyncLifetime
     private readonly List<IDisposable> _platforms = [];
     private readonly List<(string What, string Text)> _seen = [];
     private readonly List<string> _logs = [];
+    /// <summary>Every secret key the emulator's IAM API handed the platform in a test: none may reach a caller or a log.</summary>
+    private readonly HashSet<string> _mintedSecrets = [];
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -50,7 +55,8 @@ public sealed class PlatformChainTests : IAsyncLifetime
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
         var seed = new ScalewaySeed([new("tangkraft-shared", "SCWTANGKRAFT0000000A", SharedKey), new("tangkraft-pool-b", "SCWTANGKRAFT0000000B", PoolKey)],
-            Project, behaviour ?? new ScalewayBehaviour());
+            Project, behaviour ?? new ScalewayBehaviour(),
+            AdminKeys: [new("tangkraft-iam", "SCWTANGKRAFT0000ADM1", AdminKey)], OrganizationId: Organization);
         builder.Configuration[ScalewayEmulatorExtensions.SeedKey] = JsonSerializer.Serialize(seed);
         builder.Configuration[ScalewayEmulatorExtensions.DataDirKey] = "";
         builder.Services.AddScalewayEmulator(builder.Configuration);
@@ -185,7 +191,7 @@ public sealed class PlatformChainTests : IAsyncLifetime
         Assert.NotEmpty(_seen);
         foreach (var (what, text) in _seen)
         {
-            foreach (var secret in new[] { SharedKey, PoolKey, Project, "SCWTANGKRAFT" })
+            foreach (var secret in new[] { SharedKey, PoolKey, AdminKey, Project, Organization, "SCWTANGKRAFT" }.Concat(_mintedSecrets))
                 Assert.False(text.Contains(secret, StringComparison.OrdinalIgnoreCase), $"{what} carries a Scaleway secret, access key or the Project id.");
             Assert.False(text.Contains("x-ratelimit-", StringComparison.OrdinalIgnoreCase), $"{what} carries the operator's rate-limit headers.");
             Assert.False(text.Contains("envoy", StringComparison.OrdinalIgnoreCase), $"{what} names the service's proxy.");
@@ -194,7 +200,7 @@ public sealed class PlatformChainTests : IAsyncLifetime
         List<string> logs;
         lock (_logs) logs = [.. _logs];
         Assert.Contains(logs, l => l.Contains("System.Net.Http.HttpClient.upstream", StringComparison.Ordinal));
-        foreach (var secret in new[] { SharedKey, PoolKey })
+        foreach (var secret in new[] { SharedKey, PoolKey, AdminKey }.Concat(_mintedSecrets))
             Assert.DoesNotContain(logs, l => l.Contains(secret, StringComparison.OrdinalIgnoreCase));
     }
 
@@ -367,7 +373,8 @@ public sealed class PlatformChainTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData("\"upstreamKeys\": \"registration\"", "", "\"FR\"", "IAMApplicationManager")]
+    [InlineData("\"upstreamKeys\": \"registration\"", "", "\"FR\"", "needs an IAM admin key")]
+    [InlineData("\"upstreamKeys\": \"shared\", \"readySeconds\": \"1\"", "", "\"FR\"", "readySeconds")]
     [InlineData("\"upstreamKeys\": \"shared\"", "", "\"DE\"", "hosted in Paris")]
     [InlineData("\"upstreamKeys\": \"pool\"", "", "\"FR\"", "names none")]
     [InlineData("\"upstreamKeys\": \"shared\", \"region\": \"fr-par\"", "", "\"FR\"", "unknown Scaleway setting")]
@@ -389,6 +396,267 @@ public sealed class PlatformChainTests : IAsyncLifetime
     {
         using var client = Factory(Seed("\"upstreamKeys\": \"shared\"", geography: geography)).CreateClient();
         Assert.NotNull(client);
+    }
+
+    // ---- a key per registration, minted through the emulator's IAM API ----
+
+    /// <summary>Registration mode against the emulator: its IAM API on its own host (routed to the same TestServer),
+    /// the admin key in SCW_ADMIN, the Project in the base URL, and instance <c>chain</c>.</summary>
+    private HttpClient RegistrationPlatform(string settings = "\"readySeconds\": \"0\"") => Platform(
+        Seed($"\"upstreamKeys\": \"registration\", \"instance\": \"chain\", {settings}", baseUrl: $"http://scaleway-emulator.test/{Project}/v1",
+            pool: "\"adminKeyVariable\": \"SCW_ADMIN\", \"adminUrl\": \"http://scaleway-api.test\","),
+        new() { ["SCW_ADMIN"] = AdminKey });
+
+    private IServiceProvider LastPlatform => ((WebApplicationFactory<Program>)_platforms[^1]).Services;
+
+    private const string OwnPrefix = "aipp-chain-scaleway-";
+
+    /// <summary>This platform's applications at the emulator (not its group), and their live keys' secrets remembered.</summary>
+    private List<ScalewayState.IamApplication> Ours()
+    {
+        foreach (var k in Service.MintedKeys) _mintedSecrets.Add(k.Key.SecretKey);
+        return Service.Applications.Where(a => a.Name.StartsWith(OwnPrefix, StringComparison.Ordinal) && a.Name != OwnPrefix + "group").ToList();
+    }
+
+    private static async Task<(string Token, string Key, string Id, HttpStatusCode Status, JsonNode Mint)> RegisterOneAsync(HttpClient c, string app = "assistent")
+    {
+        var token = await TokenAsync(c, Mikkel);
+        Assert.True((await SendAsync(c, HttpMethod.Post, "/api/v1/projects", token, new { id = "kundeservice", displayName = "kundeservice", tier = "experiment" })).Status
+            is HttpStatusCode.Created or HttpStatusCode.Conflict);
+        Assert.True((await SendAsync(c, HttpMethod.Put, $"/api/v1/projects/kundeservice/apps/{app}", token, new { displayName = app })).Status
+            is HttpStatusCode.Created or HttpStatusCode.OK);
+        var grant = await SendAsync(c, HttpMethod.Put, $"/api/v1/projects/kundeservice/apps/{app}/stages/dev", token,
+            new { roles = new object[] { new { name = "chat-eu" } }, dataBoundary = new[] { "EU" } });
+        Assert.Equal(HttpStatusCode.OK, grant.Status);
+        var mint = await SendAsync(c, HttpMethod.Post, $"/api/v1/projects/kundeservice/apps/{app}/stages/dev/credentials", token, new { label = "chain" });
+        return (token, (string?)mint.Body?["key"] ?? "", (string?)mint.Body?["id"] ?? "", mint.Status, mint.Body!);
+    }
+
+    private static async Task WaitReadyAsync(JsonNode mint)
+    {
+        if ((string?)mint["readyAt"] is not { } text) return;
+        var wait = DateTimeOffset.Parse(text, System.Globalization.CultureInfo.InvariantCulture) - DateTimeOffset.UtcNow;
+        if (wait > TimeSpan.Zero) await Task.Delay(wait + TimeSpan.FromMilliseconds(50), Ct);
+    }
+
+    [Fact]
+    public async Task Registration_mode_mints_an_application_and_key_per_registration_ready_at_readyAt_and_never_shows_it()
+    {
+        await StartScalewayAsync();
+        var c = RegistrationPlatform("\"readySeconds\": \"2\"");
+        var (token, key, _, status, mint) = await RegisterOneAsync(c);
+        Assert.Equal(HttpStatusCode.Created, status);
+
+        // §8.8.1: readyAt at most 30 s on; before it 503 credential_not_ready with Retry-After.
+        var readyAt = DateTimeOffset.Parse(mint["readyAt"]!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture);
+        Assert.InRange(readyAt - DateTimeOffset.UtcNow, TimeSpan.FromSeconds(0.5), TimeSpan.FromSeconds(30));
+        var early = await Chat(c, key);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, early.Status);
+        Assert.Equal("credential_not_ready", early.Body!["error"]!["code"]!.GetValue<string>());
+        Assert.NotNull(early.Response.Headers.RetryAfter);
+
+        await WaitReadyAsync(mint);
+        Assert.Equal(HttpStatusCode.OK, (await Chat(c, key)).Status);
+        var ours = Assert.Single(Ours());
+        Assert.StartsWith(OwnPrefix + "kundeservice.assistent.dev-", ours.Name);
+        Assert.True(ours.Name.Length <= 64);
+        // The measured design: one group with one policy (Generative APIs on the Project), the application its member.
+        var group = Assert.Single(Service.Groups, g => g.Name == OwnPrefix + "group");
+        Assert.Equal([ours.Id], group.ApplicationIds);
+        var policy = Assert.Single(Service.Policies, p => p.GroupId == group.Id);
+        var rule = Assert.Single(policy.Rules);
+        Assert.Equal(["GenerativeApisModelAccess"], rule.PermissionSets);
+        Assert.Equal([Project], rule.ProjectIds!);
+        var upstreamKey = Assert.Single(Service.MintedKeys);
+        Assert.Equal(ours.Id, upstreamKey.ApplicationId);
+        Assert.Equal(upstreamKey.Key.Name, Service.Requests.Last(r => r.Status == 200).KeyName);   // the registration's key served it, not the shared one
+
+        // A second credential of the same registration shares the key: nothing new is minted, and it is ready now.
+        var second = await SendAsync(c, HttpMethod.Post, "/api/v1/projects/kundeservice/apps/assistent/stages/dev/credentials", token, new { label = "chain-2" });
+        Assert.Equal(HttpStatusCode.Created, second.Status);
+        Assert.True((string?)second.Body!["readyAt"] is null || DateTimeOffset.Parse(second.Body["readyAt"]!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture) <= DateTimeOffset.UtcNow);
+        Assert.Equal(HttpStatusCode.OK, (await Chat(c, second.Body["key"]!.GetValue<string>())).Status);
+        Assert.Single(Ours());
+
+        // Another registration: an application of its own, in the same group; still one policy.
+        var (_, other, _, _, otherMint) = await RegisterOneAsync(c, "faktura");
+        await WaitReadyAsync(otherMint);
+        Assert.Equal(HttpStatusCode.OK, (await Chat(c, other)).Status);
+        Assert.Equal(2, Ours().Count);
+        Assert.Equal(2, Assert.Single(Service.Groups, g => g.Name == OwnPrefix + "group").ApplicationIds.Count);
+        Assert.Single(Service.Policies, p => p.GroupId == group.Id);
+        AssertNothingLeaked();
+    }
+
+    [Fact]
+    public async Task A_revoked_credential_is_refused_by_the_platform_at_once_though_its_deleted_key_still_works_at_Scaleway()
+    {
+        // As measured: a deleted key keeps answering for about a minute.
+        await StartScalewayAsync(new ScalewayBehaviour(RevocationLagSeconds: 60));
+        var c = RegistrationPlatform();
+        var (token, key, id, _, _) = await RegisterOneAsync(c);
+        Assert.Equal(HttpStatusCode.OK, (await Chat(c, key)).Status);
+        Ours();
+        var upstreamSecret = Assert.Single(Service.MintedKeys).Key.SecretKey;
+
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(c, HttpMethod.Delete, $"/api/v1/projects/kundeservice/apps/assistent/stages/dev/credentials/{id}", token)).Status);
+        var after = await Chat(c, key);
+        Assert.Equal(HttpStatusCode.Unauthorized, after.Status);
+        Assert.Equal("invalid_credential", after.Body!["error"]!["code"]!.GetValue<string>());
+        Assert.Empty(Ours());                  // the application is deleted, its key with it …
+        Assert.Empty(Service.MintedKeys);
+
+        using var direct = _scaleway!.GetTestClient();
+        var stillWorks = await direct.SendAsync(Emulator.Post("/v1/chat/completions", Emulator.Chat(), upstreamSecret), Ct);
+        Assert.Equal(HttpStatusCode.OK, stillWorks.StatusCode);   // … yet it still answers, which is why the platform never relies on it
+        AssertNothingLeaked();
+    }
+
+    [Fact]
+    public async Task Revoking_one_of_two_credentials_keeps_the_shared_application_and_removing_the_registration_deletes_it()
+    {
+        await StartScalewayAsync();
+        var c = RegistrationPlatform();
+        var (token, key, id, _, _) = await RegisterOneAsync(c);
+        var second = await SendAsync(c, HttpMethod.Post, "/api/v1/projects/kundeservice/apps/assistent/stages/dev/credentials", token, new { label = "chain-2" });
+        var otherKey = second.Body!["key"]!.GetValue<string>();
+        Assert.Equal(HttpStatusCode.OK, (await Chat(c, otherKey)).Status);
+        var shared = Assert.Single(Ours());
+
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(c, HttpMethod.Delete, $"/api/v1/projects/kundeservice/apps/assistent/stages/dev/credentials/{id}", token)).Status);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Chat(c, key)).Status);
+        Assert.Equal(HttpStatusCode.OK, (await Chat(c, otherKey)).Status);
+        Assert.Equal(shared.Id, Assert.Single(Ours()).Id);   // still in use: not deleted
+
+        // Spec §8.21: the registration's upstream objects are released with it.
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(c, HttpMethod.Delete, "/api/v1/projects/kundeservice/apps/assistent/stages/dev", token)).Status);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Chat(c, otherKey)).Status);
+        Assert.Empty(Ours());
+        AssertNothingLeaked();
+    }
+
+    [Fact]
+    public async Task Suspend_deletes_the_application_and_resume_mints_a_new_one()
+    {
+        await StartScalewayAsync(new ScalewayBehaviour(RevocationLagSeconds: 0));
+        var c = RegistrationPlatform();
+        var (_, key, _, _, _) = await RegisterOneAsync(c);
+        Assert.Equal(HttpStatusCode.OK, (await Chat(c, key)).Status);
+        var first = Assert.Single(Ours());
+
+        var admin = await TokenAsync(c, Anders, "ai.develop ai.admin");
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(c, HttpMethod.Post, "/api/v1/projects/kundeservice/apps/assistent/stages/dev/suspend", admin, new { reason = "test" })).Status);
+        var during = await Chat(c, key);
+        Assert.Equal((HttpStatusCode.Forbidden, "registration_suspended"), (during.Status, during.Body!["error"]!["code"]!.GetValue<string>()));
+        Assert.Empty(Ours());
+
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(c, HttpMethod.Post, "/api/v1/projects/kundeservice/apps/assistent/stages/dev/resume", admin, new { })).Status);
+        Assert.Equal(HttpStatusCode.OK, (await Chat(c, key)).Status);
+        Assert.NotEqual(first.Id, Assert.Single(Ours()).Id);
+        AssertNothingLeaked();
+    }
+
+    [Fact]
+    public async Task A_key_deleted_at_Scaleway_behind_the_platforms_back_is_minted_again_on_the_403()
+    {
+        await StartScalewayAsync(new ScalewayBehaviour(RevocationLagSeconds: 0));
+        var c = RegistrationPlatform();
+        var (_, key, _, _, _) = await RegisterOneAsync(c);
+        Assert.Equal(HttpStatusCode.OK, (await Chat(c, key)).Status);
+        var gone = Assert.Single(Ours());
+        Service.DeleteApplication(gone.Id);   // an operator cleaning up by hand, or the key's expiry
+
+        Assert.Equal(HttpStatusCode.OK, (await Chat(c, key)).Status);   // refused once, repaired, retried
+        var again = Assert.Single(Ours());
+        Assert.NotEqual(gone.Id, again.Id);
+        Assert.Single(Service.MintedKeys);
+        AssertNothingLeaked();
+    }
+
+    [Fact]
+    public async Task A_mint_that_fails_half_way_leaves_no_application_and_is_503_upstream_capacity_exhausted()
+    {
+        // Two seeded keys and the admin key are three: a quota of three refuses the minted key after its application exists.
+        await StartScalewayAsync(new ScalewayBehaviour(ApiKeyQuota: 3));
+        var c = RegistrationPlatform();
+        var (_, _, _, status, body) = await RegisterOneAsync(c);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, status);
+        Assert.Equal("upstream_capacity_exhausted", (string?)body["code"]);   // the control plane's error shape
+        Assert.Empty(Ours());                 // the application made before the key was refused is deleted again
+        Assert.Empty(Service.MintedKeys);
+        Assert.DoesNotContain("quota", body.ToJsonString(), StringComparison.OrdinalIgnoreCase);
+        AssertNothingLeaked();
+    }
+
+    [Fact]
+    public async Task Reconcile_deletes_only_this_instances_unreferenced_applications_and_never_a_foreign_one()
+    {
+        await StartScalewayAsync();
+        var c = RegistrationPlatform("\"readySeconds\": \"0\", \"reconcileSeconds\": \"0\"");
+        var (_, key, _, _, _) = await RegisterOneAsync(c);
+        Assert.Equal(HttpStatusCode.OK, (await Chat(c, key)).Status);
+        var live = Assert.Single(Ours());
+
+        var old = DateTimeOffset.UtcNow.AddHours(-1);
+        ScalewayState.IamApplication Make(string name, bool aged)
+        {
+            var a = Service.CreateApplication(name, null, null);
+            if (aged) a.CreatedAt = old;
+            return a;
+        }
+        var orphan = Make(OwnPrefix + "kundeservice.gammel.dev-20261201000000", aged: true);
+        var young = Make(OwnPrefix + "kundeservice.ny.dev-20261214000000", aged: false);   // inside the two-minute grace
+        var otherInstance = Make("aipp-other-scaleway-kundeservice.x.dev-20261201000000", aged: true);
+        var otherUpstream = Make("aipp-chain-scaleway2-kundeservice.x.dev-20261201000000", aged: true);
+        var otherPrefix = Make("tangkraft-chain-scaleway-kundeservice.x.dev-20261201000000", aged: true);
+        var handMade = Make("ai platform", aged: true);
+
+        await LastPlatform.GetRequiredService<NativeKeys>().SyncAsync(Ct);
+
+        var ids = Service.Applications.Select(a => a.Id).ToHashSet();
+        Assert.DoesNotContain(orphan.Id, ids);
+        Assert.Contains(live.Id, ids);
+        Assert.Contains(young.Id, ids);
+        foreach (var foreign in new[] { otherInstance, otherUpstream, otherPrefix, handMade }) Assert.Contains(foreign.Id, ids);
+        Assert.Single(Service.Groups, g => g.Name == OwnPrefix + "group");   // still in use
+        Assert.Equal(HttpStatusCode.OK, (await Chat(c, key)).Status);
+    }
+
+    [Fact]
+    public async Task Back_in_shared_mode_the_platform_deletes_what_its_registration_mode_left_and_then_its_group()
+    {
+        await StartScalewayAsync();
+        var c = RegistrationPlatform();
+        var (_, key, _, _, _) = await RegisterOneAsync(c);
+        Assert.Equal(HttpStatusCode.OK, (await Chat(c, key)).Status);
+        Assert.Single(Ours());
+        var foreign = Service.CreateApplication("ai platform", null, null);
+
+        // The same instance, now shared, with the admin key still given: everything it made goes.
+        var shared = Platform(
+            Seed("\"upstreamKeys\": \"shared\", \"instance\": \"chain\", \"reconcileSeconds\": \"0\"", baseUrl: $"http://scaleway-emulator.test/{Project}/v1",
+                pool: "\"adminKeyVariable\": \"SCW_ADMIN\", \"adminUrl\": \"http://scaleway-api.test\","),
+            new() { ["SCW_ADMIN"] = AdminKey });
+        Assert.NotNull(shared);
+        await LastPlatform.GetRequiredService<NativeKeys>().SyncAsync(Ct);
+        Assert.Empty(Ours());
+        Assert.DoesNotContain(Service.Groups, g => g.Name.StartsWith(OwnPrefix, StringComparison.Ordinal));
+        Assert.DoesNotContain(Service.Policies, p => p.Name.StartsWith(OwnPrefix, StringComparison.Ordinal));
+        Assert.Contains(Service.Applications, a => a.Id == foreign.Id);
+    }
+
+    [Fact]
+    public void Registration_mode_needs_the_Project_in_the_base_url()
+    {
+        var factory = Factory(
+            Seed("\"upstreamKeys\": \"registration\"", pool: "\"adminKeyVariable\": \"SCW_ADMIN\", \"adminUrl\": \"http://scaleway-api.test\","),
+            new() { ["SCW_ADMIN"] = AdminKey });
+        Assert.Contains("needs the Project", Assert.ThrowsAny<Exception>(() => factory.CreateClient()).ToString());
+        var same = Factory(
+            Seed("\"upstreamKeys\": \"registration\"", baseUrl: $"http://scaleway-emulator.test/{Project}/v1",
+                pool: "\"adminKeyVariable\": \"SCW_ADMIN\", \"adminUrl\": \"http://scaleway-api.test\","),
+            new() { ["SCW_ADMIN"] = SharedKey });
+        Assert.Contains("different keys", Assert.ThrowsAny<Exception>(() => same.CreateClient()).ToString());
     }
 
     // ---- recording ----

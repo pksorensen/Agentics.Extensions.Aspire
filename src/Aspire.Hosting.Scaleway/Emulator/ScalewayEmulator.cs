@@ -10,8 +10,9 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Aspire.Hosting.Scaleway.Emulator;
 
 /// <summary>Registers and maps the Scaleway emulator: the Generative APIs surface (<c>/v1</c> and
-/// <c>/{project_id}/v1</c>) and the emulator's own control plane at <c>/_emulator</c>, in one ASP.NET Core host. No IAM
-/// API: the platform's shared and pool key modes do not call it, so there is nothing of it to reproduce.</summary>
+/// <c>/{project_id}/v1</c>), the part of the IAM API that minting a key per registration uses
+/// (<c>/iam/v1alpha1/…</c> and <c>/account/v3/projects/{id}</c>, which <c>api.scaleway.com</c> serves; here the same
+/// host), and the emulator's own control plane at <c>/_emulator</c>, in one ASP.NET Core host.</summary>
 public static class ScalewayEmulatorExtensions
 {
     /// <summary>The seed the hosting package writes: keys, Project and behaviour, as JSON.</summary>
@@ -35,6 +36,7 @@ public static class ScalewayEmulatorExtensions
     {
         endpoints.MapGet("/healthz", (ScalewayState state) => Results.Ok(new { status = "ok", keys = state.Keys.Count, models = state.Models.Count }));
         ScalewayInference.Map(endpoints);
+        ScalewayIam.Map(endpoints);
         MapControlPlane(endpoints.MapGroup("/_emulator"));
         // Authentication comes before routing (measured: 401/403 on every path tried); a known key on an unknown route
         // gets the documented 404 "Route Not Found".
@@ -45,7 +47,8 @@ public static class ScalewayEmulatorExtensions
             if (auth.Length == 0) return ScalewayInference.MissingAuthorization();
             if (!auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) || state.Authenticate(auth[7..].Trim()) is null)
                 return ScalewayInference.Forbidden();
-            return ScalewayInference.Error(404, "not_found", $"route {http.Request.Method} {http.Request.Path} not found");
+            // Measured: POST /v1/messages answered 404 {"error":{"code":404,"message":"route '/v1/messages' not found","type":"route_not_found"}}.
+            return ScalewayInference.Error(404, "route_not_found", $"route '{http.Request.Path}' not found");
         });
         return endpoints;
     }
@@ -58,17 +61,29 @@ public static class ScalewayEmulatorExtensions
     {
         api.MapGet("/account", (ScalewayState state) => new
         {
-            projectId = state.ProjectId, state.Behaviour.Locked, state.Behaviour.RequestsPerMinute, state.Behaviour.TokensPerMinute,
+            projectId = state.ProjectId, organizationId = state.OrganizationId, state.Behaviour.Locked, state.Behaviour.RequestsPerMinute, state.Behaviour.TokensPerMinute,
             userBudgets = state.Behaviour.UserBudgets, reroutes = state.Behaviour.Reroutes,
+            state.Behaviour.PropagationSeconds, state.Behaviour.RevocationLagSeconds,
         });
         api.MapPost("/account", (AccountChange body, ScalewayState state) =>
         {
-            state.SetAccount(body.Locked, body.RequestsPerMinute, body.TokensPerMinute, body.UserBudgets, body.Reroutes);
+            state.SetAccount(body.Locked, body.RequestsPerMinute, body.TokensPerMinute, body.UserBudgets, body.Reroutes,
+                body.PropagationSeconds, body.RevocationLagSeconds, body.ApplicationQuota, body.ApiKeyQuota);
             return Results.Ok(new
             {
                 state.Behaviour.Locked, state.Behaviour.RequestsPerMinute, state.Behaviour.TokensPerMinute,
                 userBudgets = state.Behaviour.UserBudgets, reroutes = state.Behaviour.Reroutes,
+                state.Behaviour.PropagationSeconds, state.Behaviour.RevocationLagSeconds,
             });
+        });
+
+        // What the IAM API holds, without a secret: the applications, groups, policies and live minted keys.
+        api.MapGet("/iam", (ScalewayState state) => new
+        {
+            applications = state.Applications.Select(a => new { a.Id, a.Name, a.CreatedAt, keys = state.KeyCount(a.Id) }),
+            groups = state.Groups.Select(g => new { g.Id, g.Name, g.ApplicationIds }),
+            policies = state.Policies.Select(p => new { p.Id, p.Name, p.ApplicationId, p.GroupId, permissionSets = p.Rules.SelectMany(r => r.PermissionSets) }),
+            keys = state.MintedKeys.Select(k => new { k.Key.AccessKey, k.ApplicationId, k.Description, k.CreatedAt, k.ExpiresAt, k.Key.Requests }),
         });
 
         // Keys are listed by name and access key only: the secret key is in the AppHost's parameters.
@@ -93,7 +108,11 @@ public static class ScalewayEmulatorExtensions
         [property: JsonPropertyName("requestsPerMinute")] int? RequestsPerMinute,
         [property: JsonPropertyName("tokensPerMinute")] int? TokensPerMinute,
         [property: JsonPropertyName("userBudgets")] Dictionary<string, long?>? UserBudgets = null,
-        [property: JsonPropertyName("reroutes")] Dictionary<string, string?>? Reroutes = null);
+        [property: JsonPropertyName("reroutes")] Dictionary<string, string?>? Reroutes = null,
+        [property: JsonPropertyName("propagationSeconds")] double? PropagationSeconds = null,
+        [property: JsonPropertyName("revocationLagSeconds")] double? RevocationLagSeconds = null,
+        [property: JsonPropertyName("applicationQuota")] int? ApplicationQuota = null,
+        [property: JsonPropertyName("apiKeyQuota")] int? ApiKeyQuota = null);
 
     internal sealed record KeyChange(
         [property: JsonPropertyName("revoked")] bool? Revoked,

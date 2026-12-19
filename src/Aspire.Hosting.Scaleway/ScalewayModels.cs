@@ -8,10 +8,17 @@ namespace Aspire.Hosting.Scaleway;
 /// <param name="ProjectId">The Project the keys belong to. Requests to <c>/{project_id}/v1/…</c> must name it; a
 /// request to another Project answers 403, as measured with a made-up Project id. Null: any Project id is refused.</param>
 /// <param name="Behaviour">Limits, models and streaming.</param>
+/// <param name="AdminKeys">IAM API keys that hold <c>IAMManager</c> on the Organization: they authenticate on the IAM
+/// API (<c>X-Auth-Token</c>) and nowhere on the Generative APIs surface. What a platform that mints a key per
+/// registration holds.</param>
+/// <param name="OrganizationId">The Organization the Project belongs to. Null: the Project id (an Organization's
+/// default Project has the Organization's id, measured).</param>
 public sealed record ScalewaySeed(
     IReadOnlyList<ScalewayKeySeed>? Keys = null,
     string? ProjectId = null,
-    ScalewayBehaviour? Behaviour = null);
+    ScalewayBehaviour? Behaviour = null,
+    IReadOnlyList<ScalewayKeySeed>? AdminKeys = null,
+    string? OrganizationId = null);
 
 /// <summary>An IAM API key with access to Generative APIs: what an operator creates for an IAM application in the
 /// Scaleway console.</summary>
@@ -54,6 +61,19 @@ public sealed record ScalewayModelSeed(
 /// <param name="Reroutes">Model ids Scaleway answers from another model (id → the model that answers), as it
 /// documents it may do for a retired id; the answer's <c>model</c> names the one that answered, which is not
 /// documented.</param>
+/// <param name="PropagationSeconds">How long after its creation a key minted through the IAM API is refused (403)
+/// before it works. Measured 2026-12-14: none observable (the first call, 0.2–0.6 s after the mint, answered 200 in 4
+/// of 4 runs, and 15 of 15 over the next 14 s). Default 0.</param>
+/// <param name="RevocationLagSeconds">How long a deleted key (or a key of a deleted application) keeps working on the
+/// Generative APIs surface. Measured 2026-12-14: chat flapped between 200 and 403 until the last 200 at 57.8 and
+/// 59.5 s, then 403 for good; the emulator answers 200 until the lag is over. Default 60; tests set it short.</param>
+/// <param name="ApplicationQuota">IAM applications the Organization may hold (documented default 100). Over it:
+/// <c>quotas_exceeded</c> (the type is the SDK's; the status, 403, is assumed).</param>
+/// <param name="ApiKeyQuota">IAM API keys the Organization may hold, seeded keys included (documented default 100).</param>
+/// <param name="PolicyQuota">IAM policies (documented default 50).</param>
+/// <param name="GroupQuota">IAM groups (documented default 50).</param>
+/// <param name="MaxKeyLifetimeSeconds">The Organization's <c>max_api_key_expiration_duration</c> (measured: one
+/// year). A key created without <c>expires_at</c> expires then; a later <c>expires_at</c> is 400.</param>
 public sealed record ScalewayBehaviour(
     int RequestsPerMinute = 0,
     int TokensPerMinute = 0,
@@ -63,4 +83,11 @@ public sealed record ScalewayBehaviour(
     int ChunkSize = 16,
     int ChunkDelayMs = 0,
     IReadOnlyDictionary<string, long>? UserBudgets = null,
-    IReadOnlyDictionary<string, string>? Reroutes = null);
+    IReadOnlyDictionary<string, string>? Reroutes = null,
+    double PropagationSeconds = 0,
+    double RevocationLagSeconds = 60,
+    int ApplicationQuota = 100,
+    int ApiKeyQuota = 100,
+    int PolicyQuota = 50,
+    int GroupQuota = 50,
+    long MaxKeyLifetimeSeconds = 31536000);

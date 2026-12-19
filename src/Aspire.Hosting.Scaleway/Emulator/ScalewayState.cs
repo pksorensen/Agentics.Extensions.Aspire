@@ -46,7 +46,7 @@ public sealed record ScalewayRequest(
 /// faults and every request it received. Usage per key persists to <c>{SCALEWAY_DATA_DIR}/state.json</c> when a data
 /// directory is given.
 /// </summary>
-internal sealed class ScalewayState
+internal sealed partial class ScalewayState
 {
     private static readonly JsonSerializerOptions FileJson = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private static readonly Regex AccessKeyShape = new("^SCW[A-Z0-9]{17}$", RegexOptions.CultureInvariant);
@@ -66,6 +66,12 @@ internal sealed class ScalewayState
         Behaviour = seed.Behaviour ?? new ScalewayBehaviour();
         Models = ScalewayCatalog.Build(Behaviour);
         ProjectId = seed.ProjectId;
+        OrganizationId = seed.OrganizationId ?? seed.ProjectId;
+        foreach (var admin in seed.AdminKeys ?? [])
+        {
+            if (string.IsNullOrWhiteSpace(admin.SecretKey)) throw new InvalidOperationException("A seeded admin key needs a secret key.");
+            _admins.Add(admin);
+        }
         if (!string.IsNullOrWhiteSpace(dataDir))
         {
             Directory.CreateDirectory(dataDir);
@@ -102,14 +108,16 @@ internal sealed class ScalewayState
         lock (_gate)
         {
             var key = _keys.FirstOrDefault(k => CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(k.SecretKey), Encoding.UTF8.GetBytes(presented)));
-            return key is { Revoked: false } ? key : null;
+            if (key is { Revoked: false }) return key;
+            return key is null ? AuthenticateMinted(presented) : null;
         }
     }
 
     // ---- the emulator's control plane ----
 
     public void SetAccount(bool? locked, int? requestsPerMinute, int? tokensPerMinute,
-        IReadOnlyDictionary<string, long?>? userBudgets = null, IReadOnlyDictionary<string, string?>? reroutes = null)
+        IReadOnlyDictionary<string, long?>? userBudgets = null, IReadOnlyDictionary<string, string?>? reroutes = null,
+        double? propagationSeconds = null, double? revocationLagSeconds = null, int? applicationQuota = null, int? apiKeyQuota = null)
     {
         lock (_gate)
         {
@@ -126,6 +134,10 @@ internal sealed class ScalewayState
                 TokensPerMinute = tokensPerMinute ?? Behaviour.TokensPerMinute,
                 UserBudgets = budgets,
                 Reroutes = routes,
+                PropagationSeconds = propagationSeconds ?? Behaviour.PropagationSeconds,
+                RevocationLagSeconds = revocationLagSeconds ?? Behaviour.RevocationLagSeconds,
+                ApplicationQuota = applicationQuota ?? Behaviour.ApplicationQuota,
+                ApiKeyQuota = apiKeyQuota ?? Behaviour.ApiKeyQuota,
             };
             if (requestsPerMinute is not null) _requestWindow.Clear();
             if (tokensPerMinute is not null) _tokenWindow.Clear();

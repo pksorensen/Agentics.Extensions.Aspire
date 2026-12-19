@@ -31,12 +31,17 @@ public sealed class Emulator : IAsyncDisposable
         Client = client;
     }
 
+    public const string AdminKey = "00000000-0000-4000-8000-0000000a0001";
+    public const string Organization = "99999999-8888-4777-8666-555555555555";
+
     public static async Task<Emulator> StartAsync(ScalewayBehaviour? behaviour = null, string? dataDir = null, IEnumerable<ScalewayKeySeed>? keys = null)
     {
         var seed = new ScalewaySeed(
             keys?.ToList() ?? [new ScalewayKeySeed("tangkraft-dev", AccessKey, Key), new ScalewayKeySeed("tangkraft-ci", "SCWTANGKRAFT00000002", SecondKey)],
             Project,
-            behaviour ?? new ScalewayBehaviour());
+            behaviour ?? new ScalewayBehaviour(),
+            AdminKeys: [new ScalewayKeySeed("tangkraft-iam", "SCWTANGKRAFT0000ADM1", AdminKey)],
+            OrganizationId: Organization);
         var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 13, 12, 0, 0, TimeSpan.Zero));
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -70,6 +75,16 @@ public sealed class Emulator : IAsyncDisposable
         };
         if (bearer is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
         foreach (var (k, v) in headers ?? new Dictionary<string, string>()) request.Headers.TryAddWithoutValidation(k, v);
+        return request;
+    }
+
+    /// <summary>An IAM call: the admin key in <c>X-Auth-Token</c>, as Scaleway's control plane takes it.</summary>
+    public static HttpRequestMessage Iam(HttpMethod method, string path, object? body = null, string? token = AdminKey)
+    {
+        var request = new HttpRequestMessage(method, path);
+        if (body is not null)
+            request.Content = new StringContent(body is JsonNode n ? n.ToJsonString() : JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
+        if (token is not null) request.Headers.TryAddWithoutValidation("X-Auth-Token", token);
         return request;
     }
 

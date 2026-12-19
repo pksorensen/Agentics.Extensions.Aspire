@@ -237,9 +237,15 @@ unless `protocols` adds `openai.responses`; `anthropic.messages` is refused in t
 | --- | --- |
 | `Shared` (default) | Every request uses the one secret key. |
 | `Pool(extraKeys…)` | Spreads requests over the keys; a key Scaleway refuses (403) is skipped for `s.KeyRejectedSeconds` and the request goes to the next. A 423 or 429 is not retried on another key and skips none: no payment method, a limit of 0, the Organization's quota and the Project's rate limit apply to every key in the Project alike. |
+| `PerRegistration(readySeconds = 1, keyPrefix = "aipp-", keyLifetimeHours?)` | One IAM application and API key per registration, minted with `s.AdminKey` (an IAM API key's secret key that may manage IAM; measured with `IAMManager`) and shared by the registration's credentials. Needs the Project (`s.ProjectId`, or the resource's `WithProjectId`). Named `{keyPrefix}{instance}-{upstream}-{project}.{app}.{stage}-{time}`, at most 64 characters (a long registration is shortened and hashed); the platform touches only names with its own `{keyPrefix}{instance}-{upstream}-` prefix (`s.Instance`, default derived from the platform's secret). The applications join one group, `…-group`, whose one policy grants `GenerativeApisModelAccess` on the Project: per registration an application, a membership and a key, never a policy (an Organization holds 50 policies). The order is application, membership, key, because a key presented before its permission exists was measured to be refused for up to 13 s after. A mint answers `readyAt` `readySeconds` on (measured: a new key works on its first call, 0.2–0.6 s after). A key expires after `keyLifetimeHours`, or at the Organization's maximum (one year); one that is gone or about to expire is minted again. Revoking the last credential, or suspending the registration, deletes the application (its key and membership go with it); the platform refuses the credential itself at once, because a deleted key keeps answering at Scaleway for about 60 s (measured). Every `reconcileSeconds` (300) applications of this instance that no credential refers to are deleted once older than 2 minutes; outside this mode they are all deleted, and then the group and its policy. |
 
-There is no key per registration: minting one takes an IAM application, a group membership and an API key, with
-`IAMApplicationManager` and `IAMGroupManager` on the Organization.
+**No cap per key at Scaleway.** Scaleway has no spending limit per API key (billing alerts only alert), so in
+`PerRegistration` the platform's own limits are the only cap on a registration, and Scaleway never answers
+`upstream_budget_exhausted`. The consumption limits of the Project (a rate limit and a daily or monthly token
+budget per model, uniform for every key) are a backstop; a budget of 0 is documented as 423, which is the
+platform's `503`. An Organization holds 100 applications and 100 API keys by default (the platform's own keys
+included): a mint Scaleway refuses for its quota is `503 upstream_capacity_exhausted`, and the application made
+before the refusal is deleted again.
 
 Errors as the platform reads them: a 403 (a bad key and a key without the permission answer the same, measured;
 a Project the key cannot use is documented to answer it too) is the platform's `502`, never the caller's
@@ -247,7 +253,8 @@ a Project the key cannot use is documented to answer it too) is the platform's `
 a `502` "does not serve this model", and any other 422 is relayed as the caller's; a 423 "Model Locked" is the
 account's, so `503` with `Retry-After` (5 minutes by default); a 429 keeps its `Retry-After`. Both error shapes
 Scaleway documents are read. Scaleway documents that it may send a retired model id to an alternative model; an
-answer whose `model` is not the id asked for is refused with `502` (streamed: logged). Scaleway documents no routing, region or retention member, so the request rules
+answer whose `model` is not the id asked for is refused with `502` (streamed: every event is checked, and a
+mismatch on the first one is a whole `502`, spec §9.4). Scaleway documents no routing, region or retention member, so the request rules
 are the protocol's baseline below. Answers lose `server`, `x-request-id` and the `x-ratelimit-*` headers (they
 describe the operator's Project). A secret key is a bare UUID, so the platform removes the exact key values and the
 Project id from relayed errors rather than anything UUID-shaped. The full data plane only: the passthrough plane would relay

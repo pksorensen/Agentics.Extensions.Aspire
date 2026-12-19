@@ -34,6 +34,15 @@ More keys with the same access, for a platform's key pool:
 var second = scaleway.AddKey("2");   // secret parameter scaleway-secret-key-2; seeded when emulated
 ```
 
+An IAM admin key, for a platform that mints a key per registration:
+
+```csharp
+var admin = scaleway.AddAdminKey();   // secret parameter scaleway-admin-secret-key; seeded into the emulator's IAM API
+```
+
+On the real service it is the secret key of an IAM API key that may manage IAM in the Organization (measured with
+`IAMManager`; narrower permission sets were not tried). It is never sent to Generative APIs.
+
 ### Behind the AI platform
 
 `Agentics.Extensions.Aspire.AI` takes the resource itself, real or emulated, and reads the URL, the Project and
@@ -43,7 +52,7 @@ the keys from it when the platform starts:
 var scaleway = builder.AddScaleway("scaleway").RunAsEmulator();
 ai.WithScaleway(scaleway, s =>
 {
-    s.UpstreamKeys = ScalewayUpstreamKeys.Pool(scaleway.AddKey("2"));   // or .Shared (default)
+    s.UpstreamKeys = ScalewayUpstreamKeys.Pool(scaleway.AddKey("2"));   // or .Shared (default), or .PerRegistration()
     s.Models(m => m
         .Add("chat-eu", "mistral-small-3.2-24b-instruct-2506", protocols: ["openai.chat", "openai.responses"])
         .Embeddings("embed-eu", "bge-multilingual-gemma2"));
@@ -53,7 +62,10 @@ ai.WithScaleway(scaleway, s =>
 ## What the emulator does, and how sure that is
 
 The live key available when this was built authenticated but held no Generative APIs permission, so only the
-answers up to authentication were seen. Everything is marked by where it comes from.
+answers up to authentication were seen. A second round the same day, with a permitted key, confirmed among the
+documented answers below the 422 types `model_not_found` and `route_not_supported`, a 404 `route_not_found` for
+`/v1/messages`, the `x-ratelimit-*` headers on a 200 and the model echoed as asked, and measured the IAM API.
+Everything is marked by where it comes from.
 
 **Measured against api.scaleway.ai (2026-12-14), reproduced byte for byte:**
 
@@ -90,10 +102,24 @@ once a budget above 0 is used up (the emulator answers the 423 of a budget of 0)
 `route_not_supported` or by the words of the documented titles ("Model Not Found", "Missing Model") in its message;
 the real messages are not documented, so that last match is unconfirmed.
 
-**Not reproduced:** the IAM API. The platform's two key modes (shared, pool) use keys the operator made and never
-call IAM, so the emulator has none. A key per registration would need an IAM application, a group membership
-and an API key per registration, with `IAMApplicationManager` and `IAMGroupManager` on the Organization; it is
-not implemented.
+**The IAM API, measured against api.scaleway.com (2026-12-14) with an `IAMManager` key:** what the platform's
+per-registration mode calls, on the same port as Generative APIs (`X-Auth-Token: <admin secret key>`).
+
+| Call | Measured behaviour the emulator reproduces |
+| --- | --- |
+| `GET /account/v3/projects/{id}` | the Project with its `organization_id` |
+| `GET/POST/DELETE /iam/v1alpha1/applications`, `/groups` (+ `add-member`), `/policies`, `/api-keys` | names of 1–64 runes (400 `invalid_arguments`, the measured body); a duplicate application name is 409; `name=` and `tag=` filters are exact; `page_size` at most 100; a missing object is 404 `not_found` |
+| `POST /iam/v1alpha1/api-keys` | `secret_key` only in this answer; without `expires_at` the key expires at the Organization's maximum (one year), and a later `expires_at` is 400 "too far in the future" |
+| A new key | works on its first call (measured 0.2–0.6 s after the mint, 19 of 19 probes over 14 s): `WithKeyPropagation(seconds)` delays it for tests |
+| `DELETE` of an application | its keys and its group membership go, its own policy stays |
+| A deleted key | keeps answering for about a minute (measured: last 200 at 57.8 and 59.5 s, flapping before that): `WithRevocationLag(seconds)`, 60 by default |
+| No `X-Auth-Token`, an unknown key / a key without IAM permission | 401 `denied_authentication` / 403 `permissions_denied` |
+
+Assumed, not measured: the status of `quotas_exceeded` (403; the type and its `details` are from Scaleway's SDK),
+the body of the 409, and the quota numbers themselves (Scaleway's documented defaults: 100 applications, 100 API
+keys, 50 policies, 50 groups; the control plane can lower them). Not reproduced: a key presented before its
+permission existed was measured to be refused for up to about 13 s after the permission was added (a cached
+denial); the emulator grants it at once, and the platform never presents a key early.
 
 The answers are a canned reply (`Emulated reply from {model}.`) and deterministic unit vectors, with token counts
 of a quarter of the characters.
@@ -104,7 +130,8 @@ Unauthenticated, for tests:
 
 | Call | Does |
 | --- | --- |
-| `GET/POST /_emulator/account` | the Project id; lock the models, set the rate limits, `userBudgets` (model → tokens, `null` removes) and `reroutes` (model → model, `null` removes) |
+| `GET/POST /_emulator/account` | the Project and Organization ids; lock the models, set the rate limits, `userBudgets` (model → tokens, `null` removes), `reroutes` (model → model, `null` removes), `propagationSeconds`, `revocationLagSeconds`, `applicationQuota` and `apiKeyQuota` |
+| `GET /_emulator/iam` | the IAM applications, groups, policies and API keys (never a secret key) |
 | `GET /_emulator/keys` | the keys by name and access key (never the secret key), usage in total and per model, requests |
 | `POST /_emulator/keys/{name}` | `{revoked, resetUsage}` |
 | `GET/DELETE /_emulator/requests` | what reached the service (path, Project in the path, key name, model, status, body, headers without `Authorization`) |

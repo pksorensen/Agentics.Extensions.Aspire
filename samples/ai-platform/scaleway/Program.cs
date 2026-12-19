@@ -8,11 +8,11 @@ using Microsoft.Extensions.Configuration;
 //   Parameters:scaleway-access-key       the IAM API key's access key (SCW…), every mode
 //   Parameters:scaleway-secret-key       its secret key (a UUID), every mode
 //   Parameters:scaleway-secret-key-2 ..  pool only: one more secret key per pool member, -2, -3, …
-//   Parameters:scaleway-project-id       Scaleway:ProjectScoped=true only: the Project the key's policy covers
+//   Parameters:scaleway-project-id       Scaleway:ProjectScoped=true, and registration: the Project the keys' policy covers
+//   Parameters:scaleway-admin-secret-key registration only: an IAM API key's secret key that may manage IAM (IAMManager)
 //
-// How the platform holds keys at Scaleway is a toggle: Scaleway:UpstreamKeys = shared | pool. There is no
-// registration mode: minting a key per registration takes IAM application and group management on the
-// Organization. Whatever the mode, a Scaleway key never reaches a consumer: apps only ever see aip_ keys.
+// How the platform holds keys at Scaleway is a toggle: Scaleway:UpstreamKeys = shared | pool | registration.
+// Whatever the mode, a Scaleway key never reaches a consumer: apps only ever see aip_ keys.
 var builder = DistributedApplication.CreateBuilder(args);
 var config = builder.Configuration.GetSection("Scaleway");
 
@@ -21,11 +21,8 @@ var kitSource = Environment.GetEnvironmentVariable("AGENTICS_KIT_SOURCE") is { L
     : typeof(Program).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(m => m.Key == "AgenticsKitSource")?.Value;
 
 var mode = (config["UpstreamKeys"] ?? "shared").Trim().ToLowerInvariant();
-if (mode == "registration")
-    throw new InvalidOperationException("Scaleway:UpstreamKeys is 'registration', which is not implemented: minting a Scaleway key per " +
-        "registration takes IAMApplicationManager and IAMGroupManager on the Organization. Use shared or pool.");
-if (mode is not ("shared" or "pool"))
-    throw new InvalidOperationException($"Scaleway:UpstreamKeys is '{config["UpstreamKeys"]}'. Use shared or pool.");
+if (mode is not ("shared" or "pool" or "registration"))
+    throw new InvalidOperationException($"Scaleway:UpstreamKeys is '{config["UpstreamKeys"]}'. Use shared, pool or registration.");
 var poolSize = config.GetValue("PoolSize", 2);
 if (mode == "pool" && poolSize < 2)
     throw new InvalidOperationException($"Scaleway:PoolSize is {poolSize}; a pool needs at least 2 keys (scaleway-secret-key, scaleway-secret-key-2, …).");
@@ -55,14 +52,24 @@ if (emulated)
         e.WithPort(builder.Configuration.GetValue("Ports:Scaleway", 7772));
         if (kitSource is not null) e.FromSource(Path.Combine(kitSource, "src/Scaleway.Emulator/Scaleway.Emulator.csproj"));
     });
-// Requests to /{project_id}/v1 instead of /v1: what a key whose policy covers one Project needs.
-if (config.GetValue("ProjectScoped", false)) scaleway.WithProjectId();
+// Requests to /{project_id}/v1 instead of /v1: what a key whose policy covers one Project needs. Registration mode
+// always needs it: the policy of the keys it mints grants Generative APIs on that Project only.
+if (config.GetValue("ProjectScoped", false) || mode == "registration") scaleway.WithProjectId();
 // The pool's first key is scaleway-secret-key; the others are scaleway-secret-key-2, -3, … (seeded when emulated).
 var pool = mode == "pool" ? Enumerable.Range(2, poolSize - 1).Select(i => scaleway.AddKey(i.ToString(System.Globalization.CultureInfo.InvariantCulture))).ToArray() : [];
 
 ai.WithScaleway(scaleway, s =>
 {
-    s.UpstreamKeys = mode == "pool" ? ScalewayUpstreamKeys.Pool(pool) : ScalewayUpstreamKeys.Shared;
+    s.UpstreamKeys = mode switch
+    {
+        "pool" => ScalewayUpstreamKeys.Pool(pool),
+        // One IAM application and key per registration, minted with scaleway-admin-secret-key (added and, when emulated,
+        // seeded by the verb). KeyPrefix and KeyLifetimeHours are for a test run against a real Organization.
+        "registration" => ScalewayUpstreamKeys.PerRegistration(
+            keyPrefix: config["KeyPrefix"] is { Length: > 0 } prefix ? prefix : "aipp-",
+            keyLifetimeHours: config.GetValue<int?>("KeyLifetimeHours")),
+        _ => ScalewayUpstreamKeys.Shared,
+    };
     s.Models(m => m
         .Add("chat-eu", "mistral-small-3.2-24b-instruct-2506", protocols: ["openai.chat", "openai.responses"])
         .Add("chat-code", "qwen3-coder-30b-a3b-instruct")

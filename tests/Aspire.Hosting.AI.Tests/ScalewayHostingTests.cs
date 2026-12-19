@@ -16,6 +16,8 @@ public sealed class ScalewayHostingTests
     private const string Key = "00000000-0000-4000-8000-00000000a001";
     private const string Key2 = "00000000-0000-4000-8000-00000000a002";
     private const string Project = "11111111-2222-4333-8444-555555555555";
+    private const string Admin = "00000000-0000-4000-8000-00000000ad01";
+    private const string Organization = "99999999-8888-4777-8666-555555555555";
 
     private static string FakeEmulatorProject()
     {
@@ -39,6 +41,7 @@ public sealed class ScalewayHostingTests
         builder.Configuration["Parameters:scw-key"] = Key;
         builder.Configuration["Parameters:scw-key-2"] = Key2;
         builder.Configuration["Parameters:not-secret"] = "plain";
+        builder.Configuration["Parameters:scw-admin"] = Admin;
         var ai = builder.AddAIGateway("ai").RunAsEmulator(o =>
         {
             o.HostPort = 7774;
@@ -146,6 +149,65 @@ public sealed class ScalewayHostingTests
     }
 
     [Fact]
+    public async Task Per_registration_carries_the_admin_key_as_a_parameter_and_its_settings()
+    {
+        var (builder, ai) = Platform("perreg");
+        var key = builder.AddParameter("scw-key", secret: true);
+        var admin = builder.AddParameter("scw-admin", secret: true);
+        ai.WithScaleway(key, s =>
+        {
+            s.UpstreamKeys = ScalewayUpstreamKeys.PerRegistration(readySeconds: 2, keyLifetimeHours: 720);
+            s.AdminKey = admin;
+            s.ProjectId = Project;
+            s.OrganizationId = Organization;
+            s.Instance = "tangkraft-test";
+            Models(s);
+        });
+        var upstream = ai.Resource.Catalog.Upstreams.Single(u => u.Id == "scaleway");
+        Assert.Equal(("scw-admin", "https://api.scaleway.com"), (upstream.Native!.AdminKeyParameter, upstream.Native.AdminUrl));
+        var settings = upstream.Native.Settings;
+        Assert.Equal(("registration", "aipp-", "2", "720", "tangkraft-test", Organization),
+            (settings["upstreamKeys"], settings["keyPrefix"], settings["readySeconds"], settings["keyLifetimeHours"], settings["instance"], settings["organizationId"]));
+        var (json, env) = await EnvironmentAsync(ai);
+        Assert.DoesNotContain(Admin, json);
+        Assert.Contains(env.Values, v => ReferenceEquals(v, admin.Resource));
+
+        // Defaults: one second, the Organization's key lifetime, the instance derived by the platform.
+        var (b2, ai2) = Platform("perreg-defaults");
+        ai2.WithScaleway(b2.AddParameter("scw-key", secret: true), s =>
+        {
+            s.KeyPerRegistration();
+            s.WithAdminKey(b2.AddParameter("scw-admin", secret: true)).InProject(Project);
+            Models(s);
+        });
+        var d = ai2.Resource.Catalog.Upstreams.Single(u => u.Id == "scaleway").Native!.Settings;
+        Assert.Equal("1", d["readySeconds"]);
+        Assert.False(d.ContainsKey("keyLifetimeHours") || d.ContainsKey("instance") || d.ContainsKey("organizationId"));
+    }
+
+    [Fact]
+    public void Per_registration_without_an_admin_key_or_a_Project_or_with_bad_values_stops_the_apphost()
+    {
+        var (builder, ai) = Platform("perreg-refusals");
+        var key = builder.AddParameter("scw-key", secret: true);
+        var admin = builder.AddParameter("scw-admin", secret: true);
+        var plain = builder.AddParameter("not-secret");
+        Assert.Contains("needs an IAM admin key", Assert.ThrowsAny<Exception>(() => ai.WithScaleway(key, s =>
+            { s.UpstreamKeys = ScalewayUpstreamKeys.PerRegistration(); s.ProjectId = Project; Models(s); })).Message);
+        Assert.Contains("needs the Project", Assert.ThrowsAny<Exception>(() => ai.WithScaleway(key, s =>
+            { s.UpstreamKeys = ScalewayUpstreamKeys.PerRegistration(); s.AdminKey = admin; Models(s); }, "b")).Message);
+        Assert.Contains("secret parameter", Assert.ThrowsAny<Exception>(() => ai.WithScaleway(key, s =>
+            { s.UpstreamKeys = ScalewayUpstreamKeys.PerRegistration(); s.AdminKey = plain; s.ProjectId = Project; Models(s); }, "c")).Message);
+        Assert.Contains("different secrets", Assert.ThrowsAny<Exception>(() => ai.WithScaleway(key, s =>
+            { s.UpstreamKeys = ScalewayUpstreamKeys.PerRegistration(); s.AdminKey = key; s.ProjectId = Project; Models(s); }, "d")).Message);
+        Assert.Contains("UUIDs", Assert.ThrowsAny<Exception>(() => ai.WithScaleway(key, s =>
+            { s.UpstreamKeys = ScalewayUpstreamKeys.PerRegistration(); s.AdminKey = admin; s.ProjectId = Project; s.OrganizationId = "tangkraft"; Models(s); }, "e")).Message);
+        Assert.Throws<ArgumentOutOfRangeException>(() => ScalewayUpstreamKeys.PerRegistration(readySeconds: 31));
+        Assert.Throws<ArgumentOutOfRangeException>(() => ScalewayUpstreamKeys.PerRegistration(keyLifetimeHours: 0));
+        Assert.Throws<ArgumentException>(() => ScalewayUpstreamKeys.PerRegistration(keyPrefix: "AIPP_"));
+    }
+
+    [Fact]
     public void The_older_overload_still_declares_a_plain_chat_only_upstream()
     {
         var (builder, ai) = Platform("older");
@@ -225,11 +287,49 @@ public sealed class ScalewayHostingTests
     }
 
     [Fact]
+    public async Task Per_registration_against_the_emulator_adds_and_seeds_an_admin_key_and_binds_its_endpoint_as_the_IAM_api()
+    {
+        var (builder, ai) = Platform("perreg-emulator");
+        var scaleway = builder.AddScaleway("scaleway").RunAsEmulator(e => e.WithDataDir(DataDir("s-perreg"))).WithProjectId();
+        ai.WithScaleway(scaleway, s => { s.KeyPerRegistration(readySeconds: 0); Models(s); });
+
+        var admin = Assert.IsType<ParameterResource>(scaleway.Resource.AdminKey);
+        Assert.Equal("scaleway-admin-secret-key", admin.Name);
+        var upstream = ai.Resource.Catalog.Upstreams.Single(u => u.Id == "scaleway");
+        Assert.Equal("scaleway-admin-secret-key", upstream.Native!.AdminKeyParameter);
+        Assert.Null(upstream.Native.AdminUrl);   // a dynamic port: bound at start
+
+        await BeforeStartAsync(builder);
+        var (json, env) = await EnvironmentAsync(ai);
+        Assert.Contains(env.Values, v => ReferenceEquals(v, admin));
+        Assert.DoesNotContain((await admin.GetValueAsync(default))!, json);
+        Assert.Contains("\"upstreamKeys\":\"registration\"", json);
+        Assert.DoesNotContain("api.scaleway.com", json);
+
+        // Without a Project the AppHost stops before start, whichever was called first.
+        var (b2, ai2) = Platform("perreg-noproject");
+        var s2 = b2.AddScaleway("scaleway").RunAsEmulator(e => e.WithDataDir(DataDir("s-perreg-np")));
+        ai2.WithScaleway(s2, s => { s.KeyPerRegistration(); Models(s); });
+        Assert.Contains("needs the Project", (await Assert.ThrowsAnyAsync<Exception>(() => BeforeStartAsync(b2))).ToString());
+    }
+
+    [Fact]
+    public void Per_registration_against_the_real_service_asks_for_an_admin_key_parameter()
+    {
+        var (builder, ai) = Platform("perreg-real");
+        var scaleway = builder.AddScaleway("scaleway").WithProjectId();
+        ai.WithScaleway(scaleway, s => { s.KeyPerRegistration(); Models(s); });
+        var upstream = ai.Resource.Catalog.Upstreams.Single(u => u.Id == "scaleway");
+        Assert.Equal(("scaleway-admin-secret-key", "https://api.scaleway.com"), (upstream.Native!.AdminKeyParameter, upstream.Native.AdminUrl));
+        Assert.Contains(builder.Resources, r => r is ParameterResource { Name: "scaleway-admin-secret-key", Secret: true });
+    }
+
+    [Fact]
     public void The_url_and_Project_come_from_the_resource()
     {
         var (builder, ai) = Platform("urls");
         var scaleway = builder.AddScaleway("scaleway").RunAsEmulator(e => e.WithDataDir(DataDir("s-urls")));
-        Assert.Contains("leave BaseUrl and ProjectId unset", Assert.ThrowsAny<Exception>(() =>
+        Assert.Contains("leave BaseUrl, AdminApiUrl and ProjectId unset", Assert.ThrowsAny<Exception>(() =>
             ai.WithScaleway(scaleway, s => { s.ProjectId = Project; Models(s); })).Message);
     }
 }

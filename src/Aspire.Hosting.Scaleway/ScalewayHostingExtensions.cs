@@ -141,6 +141,43 @@ public static class ScalewayHostingExtensions
         return parameter;
     }
 
+    /// <summary>The key name under which the emulator keeps the seeded admin key in <c>credentials.json</c>.</summary>
+    internal const string AdminKeyName = "#admin";
+
+    /// <summary>
+    /// An IAM API key that may manage IAM in the Organization, as the secret parameter <c>{name}-admin-secret-key</c>:
+    /// what a platform holds to mint a Scaleway key per registration (an IAM application, a group membership and an API
+    /// key each). Real: an API key of an IAM application with <c>IAMManager</c> on the Organization (measured; narrower
+    /// permission sets are untested), never the key the data plane uses. Emulated: a seeded key that authenticates on
+    /// the emulator's IAM API and nowhere else. Pass <paramref name="secretKey"/> to use a parameter the AppHost declares.
+    /// </summary>
+    [AspireExport("addScalewayAdminKey")]
+    public static IResourceBuilder<ParameterResource> AddAdminKey(this IResourceBuilder<ScalewayResource> scaleway,
+        IResourceBuilder<ParameterResource>? secretKey = null)
+    {
+        ArgumentNullException.ThrowIfNull(scaleway);
+        var resource = scaleway.Resource;
+        if (resource.AdminKey is not null)
+            throw new InvalidOperationException($"Scaleway '{resource.Name}' already has an admin key.");
+        var app = scaleway.ApplicationBuilder;
+        if (secretKey is not null)
+        {
+            resource.AdminKey = secretKey.Resource;
+            return secretKey;
+        }
+        resource.OwnsAdminParameter = true;
+        IResourceBuilder<ParameterResource> parameter;
+        if (resource.Emulator is { } emulator)
+        {
+            emulator.Credentials[AdminKeyName] = KeyFor(emulator, AdminKeyName);
+            SaveCredentials(emulator);
+            parameter = app.AddParameter($"{resource.Name}-admin-secret-key", emulator.Credentials[AdminKeyName].SecretKey, secret: true).WithParentRelationship(resource);
+        }
+        else parameter = app.AddParameter($"{resource.Name}-admin-secret-key", secret: true);
+        resource.AdminKey = parameter.Resource;
+        return parameter;
+    }
+
     /// <summary>
     /// Under <c>aspire start</c>, runs the Scaleway emulator (<c>{name}-emulator</c>) on one endpoint, <c>http</c>, and
     /// seeds it with the resource's keys, which become the values of <c>{name}-access-key</c>, <c>{name}-secret-key</c>
@@ -201,6 +238,7 @@ public static class ScalewayHostingExtensions
         (emulator.Credentials, emulator.ProjectIdValue) = LoadCredentials(dataDir);
         emulator.Credentials[DefaultKeyName] = KeyFor(emulator, DefaultKeyName);
         foreach (var keyName in resource.ExtraKeys.Keys) emulator.Credentials[keyName] = KeyFor(emulator, keyName);
+        if (resource.OwnsAdminParameter) emulator.Credentials[AdminKeyName] = KeyFor(emulator, AdminKeyName);
         if (resource.OwnsProjectParameter) emulator.ProjectIdValue ??= Guid.NewGuid().ToString();
         SaveCredentials(emulator);
 
@@ -219,6 +257,12 @@ public static class ScalewayHostingExtensions
         {
             app.Resources.Remove(resource.ExtraKeys[keyName]);
             resource.ExtraKeys[keyName] = app.AddParameter($"{resource.Name}-secret-key-{keyName}", emulator.Credentials[keyName].SecretKey, secret: true)
+                .WithParentRelationship(resource).Resource;
+        }
+        if (resource.OwnsAdminParameter && resource.AdminKey is { } admin)
+        {
+            app.Resources.Remove(admin);
+            resource.AdminKey = app.AddParameter($"{resource.Name}-admin-secret-key", emulator.Credentials[AdminKeyName].SecretKey, secret: true)
                 .WithParentRelationship(resource).Resource;
         }
         if (resource.OwnsProjectParameter && resource.ProjectId is { } declared)
@@ -303,9 +347,23 @@ public static class ScalewayHostingExtensions
                 ChunkSize: settings.ChunkSize,
                 ChunkDelayMs: settings.ChunkDelayMs,
                 UserBudgets: settings.UserBudgets.Count > 0 ? settings.UserBudgets : null,
-                Reroutes: settings.Reroutes.Count > 0 ? settings.Reroutes : null));
+                Reroutes: settings.Reroutes.Count > 0 ? settings.Reroutes : null,
+                PropagationSeconds: settings.PropagationSeconds,
+                RevocationLagSeconds: settings.RevocationLagSeconds),
+            AdminKeys: await AdminSeedAsync(resource, emulator, ctx.CancellationToken).ConfigureAwait(false));
         env[ScalewayEmulatorExtensions.SeedKey] = JsonSerializer.Serialize(seed);
         if (settings.Persist) env[ScalewayEmulatorExtensions.DataDirKey] = emulator.IsContainer ? ContainerData : emulator.DataDir;
+    }
+
+    /// <summary>The admin key the emulator accepts on its IAM API: the seeded one, or the value of a parameter the
+    /// AppHost passed to <c>AddAdminKey</c>.</summary>
+    private static async Task<IReadOnlyList<ScalewayKeySeed>?> AdminSeedAsync(ScalewayResource resource, ScalewayEmulator emulator, CancellationToken ct)
+    {
+        if (resource.AdminKey is not { } admin) return null;
+        if (resource.OwnsAdminParameter && emulator.Credentials.TryGetValue(AdminKeyName, out var seeded))
+            return [new ScalewayKeySeed("admin", seeded.AccessKey, seeded.SecretKey)];
+        return await admin.GetValueAsync(ct).ConfigureAwait(false) is { Length: > 0 } value
+            ? [new ScalewayKeySeed("admin", ScalewayState.NewAccessKey(), value)] : null;
     }
 
     private sealed record CredentialsFileShape(Dictionary<string, ScalewayCredential>? Keys, string? ProjectId);

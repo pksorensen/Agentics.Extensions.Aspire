@@ -15,23 +15,37 @@ public enum ScalewayKeyMode
     /// skipped for a while and the request goes to the next. A 423 or 429 is not retried on another key: its documented
     /// causes apply to every key in the Project alike.</summary>
     Pool,
+    /// <summary>One IAM application and API key per registration, minted with an admin key. See
+    /// <see cref="ScalewayUpstreamKeys.PerRegistration"/>.</summary>
+    PerRegistration,
 }
 
 /// <summary>
-/// How the platform holds keys at Scaleway Generative APIs: <see cref="Shared"/> or <see cref="Pool"/>. Whatever the
-/// mode, a Scaleway key is the platform's and never reaches a consumer; consumers only ever get <c>aip_</c> keys. A key
-/// per registration is not offered: minting one takes an IAM application, a group membership and an API key, which
-/// need <c>IAMApplicationManager</c> and <c>IAMGroupManager</c> on the Organization.
+/// How the platform holds keys at Scaleway Generative APIs: <see cref="Shared"/>, <see cref="Pool"/> or
+/// <see cref="PerRegistration"/>. Whatever the mode, a Scaleway key is the platform's and never reaches a consumer;
+/// consumers only ever get <c>aip_</c> keys.
 /// </summary>
 public sealed record ScalewayUpstreamKeys
 {
     private ScalewayUpstreamKeys(ScalewayKeyMode mode, IReadOnlyList<IResourceBuilder<ParameterResource>> extra) => (Mode, ExtraKeys) = (mode, extra);
 
-    /// <summary>Which of the two.</summary>
+    /// <summary>Which of the three.</summary>
     public ScalewayKeyMode Mode { get; }
 
     /// <summary>Pool: the secret keys besides the upstream's own, which is always the pool's first.</summary>
     public IReadOnlyList<IResourceBuilder<ParameterResource>> ExtraKeys { get; }
+
+    /// <summary>PerRegistration: how long after a mint the platform answers 503 <c>credential_not_ready</c> (spec
+    /// §8.8.1). Measured 2026-12-14: a new key answered on its first call, 0.2–0.6 s after the mint.</summary>
+    public int ReadySeconds { get; private init; } = 1;
+
+    /// <summary>PerRegistration: how the IAM applications the platform makes are named, before the instance: they are
+    /// recognised by it, and nothing else is ever touched.</summary>
+    public string KeyPrefix { get; private init; } = "aipp-";
+
+    /// <summary>PerRegistration: how long a minted key lives before Scaleway expires it, in hours. Null: the
+    /// Organization's maximum (one year by default); the platform mints a new key when one has expired.</summary>
+    public int? KeyLifetimeHours { get; private init; }
 
     /// <summary>The operator's key for everything.</summary>
     public static ScalewayUpstreamKeys Shared { get; } = new(ScalewayKeyMode.Shared, []);
@@ -44,6 +58,26 @@ public sealed record ScalewayUpstreamKeys
         if (extraKeys.Length == 0) throw new ArgumentException("A pool needs at least one key besides the upstream's own.", nameof(extraKeys));
         if (extraKeys.Any(k => k is null)) throw new ArgumentNullException(nameof(extraKeys));
         return new(ScalewayKeyMode.Pool, extraKeys.ToList());
+    }
+
+    /// <summary>
+    /// One IAM application and API key per registration, minted with <see cref="ScalewayOptions.AdminKey"/> (an IAM
+    /// API key with <c>IAMManager</c> on the Organization). The applications join one group whose one policy grants
+    /// <c>GenerativeApisModelAccess</c> on the Project, which is required (<see cref="ScalewayOptions.ProjectId"/> or
+    /// the resource's <c>WithProjectId</c>). <b>Scaleway has no spending cap per key</b>: the platform's own limits are
+    /// the only cap per registration. Revoking deletes the application; the platform refuses at once, while Scaleway
+    /// keeps answering the deleted key for about a minute (measured).
+    /// </summary>
+    /// <param name="readySeconds">Seconds before the platform presents a new key: 0 to 30, default 1.</param>
+    /// <param name="keyPrefix">The start of every IAM name the platform makes: 2–24 lowercase letters, digits or hyphens.</param>
+    /// <param name="keyLifetimeHours">A key's lifetime; null for the Organization's maximum.</param>
+    public static ScalewayUpstreamKeys PerRegistration(int readySeconds = 1, string keyPrefix = "aipp-", int? keyLifetimeHours = null)
+    {
+        if (readySeconds is < 0 or > 30) throw new ArgumentOutOfRangeException(nameof(readySeconds), "0 to 30 seconds (spec §8.8.1 says at most 30).");
+        if (keyPrefix is null || !Regex.IsMatch(keyPrefix, "^[a-z0-9][a-z0-9-]{1,23}$"))
+            throw new ArgumentException("2–24 lowercase letters, digits or hyphens.", nameof(keyPrefix));
+        if (keyLifetimeHours is < 1 or > 24 * 366) throw new ArgumentOutOfRangeException(nameof(keyLifetimeHours), "1 hour to one year.");
+        return new(ScalewayKeyMode.PerRegistration, []) { ReadySeconds = readySeconds, KeyPrefix = keyPrefix, KeyLifetimeHours = keyLifetimeHours };
     }
 }
 
@@ -97,8 +131,8 @@ public sealed class ScalewayOptions
 {
     internal ScalewayModelBuilder ModelBuilder { get; } = new();
 
-    /// <summary>Shared (default) or Pool(extra keys).</summary>
-    [AspireExportIgnore(Reason = "Polyglot AppHosts use sharedKeys() and poolKey(...).")]
+    /// <summary>Shared (default), Pool(extra keys) or PerRegistration(...).</summary>
+    [AspireExportIgnore(Reason = "Polyglot AppHosts use sharedKeys(), poolKey(...) and keyPerRegistration(...).")]
     public ScalewayUpstreamKeys UpstreamKeys { get; set; } = ScalewayUpstreamKeys.Shared;
 
     /// <summary>A Project id (a UUID): requests go to <c>/{project}/v1</c>, which a key whose policy is scoped to one
@@ -115,6 +149,26 @@ public sealed class ScalewayOptions
     /// <summary>How long, in seconds, a pool skips a key Scaleway refused (403). Default 600.</summary>
     [AspireExportIgnore(Reason = "Set with keyRejectedRetry(...).")]
     public int? KeyRejectedSeconds { get; set; }
+
+    /// <summary>An IAM API key's secret key (a secret parameter) that may manage IAM in the Organization (measured with
+    /// <c>IAMManager</c>; narrower permission sets are untested). Needed by <see cref="ScalewayKeyMode.PerRegistration"/>.
+    /// Given in another mode, the platform still deletes what an earlier per-registration run of the same
+    /// <see cref="Instance"/> left behind. Never the data plane's key.</summary>
+    [AspireExportIgnore(Reason = "Set with withAdminKey(...).")]
+    public IResourceBuilder<ParameterResource>? AdminKey { get; set; }
+
+    /// <summary>The Organization's id. Unset: read from the Project with the admin key.</summary>
+    [AspireExportIgnore(Reason = "Set with inOrganization(...).")]
+    public string? OrganizationId { get; set; }
+
+    /// <summary>Which platform made an IAM application: part of every name, so two platforms (or a test and
+    /// production) in one Organization never touch each other's. Default: derived from the platform's own secret.</summary>
+    [AspireExportIgnore(Reason = "Set with withInstance(...).")]
+    public string? Instance { get; set; }
+
+    /// <summary>The IAM API's root, when not <c>https://api.scaleway.com</c>.</summary>
+    [AspireExportIgnore(Reason = "C# only: for pointing a twin at a fake Scaleway.")]
+    public string? AdminApiUrl { get; set; }
 
     /// <summary>The service's root (the part before <c>/v1</c>), when not <c>https://api.scaleway.ai</c>.</summary>
     [AspireExportIgnore(Reason = "C# only: for pointing a twin at a fake Scaleway.")]
@@ -134,6 +188,18 @@ public sealed class ScalewayOptions
     public ScalewayOptions SharedKeys() { UpstreamKeys = ScalewayUpstreamKeys.Shared; return this; }
     /// <summary>Adds a key to the pool (and makes it a pool).</summary>
     public ScalewayOptions PoolKey(IResourceBuilder<ParameterResource> key) { UpstreamKeys = ScalewayUpstreamKeys.Pool([.. UpstreamKeys.ExtraKeys, key]); return this; }
+    /// <summary><see cref="ScalewayUpstreamKeys.PerRegistration"/>; <paramref name="keyLifetimeHours"/> 0 = the Organization's maximum.</summary>
+    public ScalewayOptions KeyPerRegistration(int readySeconds = 1, string keyPrefix = "aipp-", int keyLifetimeHours = 0)
+    {
+        UpstreamKeys = ScalewayUpstreamKeys.PerRegistration(readySeconds, keyPrefix, keyLifetimeHours > 0 ? keyLifetimeHours : null);
+        return this;
+    }
+    /// <summary>See <see cref="AdminKey"/>.</summary>
+    public ScalewayOptions WithAdminKey(IResourceBuilder<ParameterResource> adminKey) { AdminKey = adminKey; return this; }
+    /// <summary>See <see cref="OrganizationId"/>.</summary>
+    public ScalewayOptions InOrganization(string organizationId) { OrganizationId = organizationId; return this; }
+    /// <summary>See <see cref="Instance"/>.</summary>
+    public ScalewayOptions WithInstance(string instance) { Instance = instance; return this; }
     /// <summary>See <see cref="ProjectId"/>.</summary>
     public ScalewayOptions InProject(string projectId) { ProjectId = projectId; return this; }
     /// <summary>See <see cref="LockedRetrySeconds"/>.</summary>
@@ -167,6 +233,9 @@ public static class AIGatewayScalewayExtensions
     /// <summary>The service's root; OpenAI clients use <c>{this}/v1</c> or <c>{this}/{project}/v1</c>.</summary>
     public const string ServiceUrl = "https://api.scaleway.ai";
 
+    /// <summary>The IAM and Account APIs' root.</summary>
+    public const string AdminApiUrl = "https://api.scaleway.com";
+
     private static readonly Regex ModelId = new(@"^[a-z0-9][a-z0-9._:-]*$", RegexOptions.CultureInvariant);
 
     /// <summary>
@@ -191,7 +260,7 @@ public static class AIGatewayScalewayExtensions
     }
 
     internal static IResourceBuilder<AIGatewayResource> Add(IResourceBuilder<AIGatewayResource> gateway, IResourceBuilder<ParameterResource> key,
-        ScalewayOptions options, string name)
+        ScalewayOptions options, string name, bool projectFromResource = false)
     {
         var keys = options.UpstreamKeys ?? ScalewayUpstreamKeys.Shared;
         if (options.ModelBuilder.Models.Count == 0)
@@ -210,6 +279,22 @@ public static class AIGatewayScalewayExtensions
             throw new DistributedApplicationException($"Upstream '{name}': LockedRetrySeconds and KeyRejectedSeconds are whole seconds, at least 1.");
         if (options.ProjectId is { } project && !Guid.TryParse(project, out _))
             throw new DistributedApplicationException($"Upstream '{name}': Scaleway Project ids are UUIDs, not '{project}'.");
+        if (keys.Mode == ScalewayKeyMode.PerRegistration && options.AdminKey is null)
+            throw new DistributedApplicationException(
+                $"Upstream '{name}' mints a Scaleway key per registration and needs an IAM admin key: s.AdminKey = builder.AddParameter(\"scaleway-admin-secret-key\", secret: true).");
+        if (keys.Mode == ScalewayKeyMode.PerRegistration && options.ProjectId is null && !projectFromResource)
+            throw new DistributedApplicationException(
+                $"Upstream '{name}' mints a Scaleway key per registration and needs the Project the keys may use: s.ProjectId = \"…\" (or WithProjectId on the resource).");
+        if (options.AdminKey is { Resource.Secret: false })
+            throw new DistributedApplicationException($"The Scaleway admin key for upstream '{name}' must be a secret parameter: AddParameter(\"{options.AdminKey.Resource.Name}\", secret: true).");
+        if (options.AdminKey is not null && all.Contains(options.AdminKey.Resource))
+            throw new DistributedApplicationException($"Upstream '{name}': the IAM admin key and the data plane's keys are different secrets.");
+        if (options.Instance is { } inst && !Regex.IsMatch(inst.Trim(), "^[A-Za-z0-9][A-Za-z0-9.-]{0,31}$"))
+            throw new DistributedApplicationException($"Upstream '{name}': instance '{inst}' must be 1–32 letters, digits, dots or hyphens.");
+        if (options.OrganizationId is { } org && !Guid.TryParse(org, out _))
+            throw new DistributedApplicationException($"Upstream '{name}': Scaleway Organization ids are UUIDs, not '{org}'.");
+        if (options.AdminApiUrl is not null && !Uri.TryCreate(options.AdminApiUrl, UriKind.Absolute, out _))
+            throw new DistributedApplicationException($"'{options.AdminApiUrl}' is not an absolute URL.");
         var root = (options.BaseUrl ?? ServiceUrl).TrimEnd('/');
         if (!Uri.TryCreate(root, UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http"))
             throw new DistributedApplicationException($"'{options.BaseUrl}' is not an absolute http(s) URL.");
@@ -226,12 +311,21 @@ public static class AIGatewayScalewayExtensions
 
         var settings = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["upstreamKeys"] = keys.Mode == ScalewayKeyMode.Pool ? "pool" : "shared",
+            ["upstreamKeys"] = keys.Mode switch { ScalewayKeyMode.Pool => "pool", ScalewayKeyMode.PerRegistration => "registration", _ => "shared" },
         };
         if (options.LockedRetrySeconds is { } locked) settings["lockedRetrySeconds"] = locked.ToString(CultureInfo.InvariantCulture);
         if (options.KeyRejectedSeconds is { } rejected) settings["keyRejectedSeconds"] = rejected.ToString(CultureInfo.InvariantCulture);
+        if (keys.Mode == ScalewayKeyMode.PerRegistration)
+        {
+            settings["keyPrefix"] = keys.KeyPrefix;
+            settings["readySeconds"] = keys.ReadySeconds.ToString(CultureInfo.InvariantCulture);
+            if (keys.KeyLifetimeHours is { } hours) settings["keyLifetimeHours"] = hours.ToString(CultureInfo.InvariantCulture);
+        }
+        if (!string.IsNullOrWhiteSpace(options.Instance)) settings["instance"] = options.Instance.Trim();
+        if (options.OrganizationId is { } organization) settings["organizationId"] = organization.ToLowerInvariant();
 
-        gateway.WithNativeKeys(name, Kind, adminKey: null, adminUrl: null, AINativeKeys.Mirrored, settings);
+        gateway.WithNativeKeys(name, Kind, options.AdminKey, options.AdminKey is null ? null : (options.AdminApiUrl ?? AdminApiUrl).TrimEnd('/'),
+            AINativeKeys.Mirrored, settings);
         if (keys.Mode == ScalewayKeyMode.Pool) gateway.WithNativePoolKeys(name, [.. keys.ExtraKeys]);
         return gateway;
     }
@@ -252,6 +346,9 @@ public static class AIGatewayScalewayExtensions
     /// reaches an emulator on a dynamic port and from a container. A Project id comes from the resource
     /// (<c>WithProjectId</c>); leave <see cref="ScalewayOptions.ProjectId"/> and <see cref="ScalewayOptions.BaseUrl"/>
     /// unset. The platform waits for the emulator.</para>
+    /// <para>Per registration, the admin key is the resource's (<c>AddAdminKey</c>), added when missing; under
+    /// <c>RunAsEmulator</c> it is seeded into the emulator's IAM API, so minting, readiness, revocation and reconcile
+    /// all run locally.</para>
     /// </summary>
     [AspireExport("withScalewayResource", MethodName = "withScalewayResource", RunSyncOnBackgroundThread = true)]
     public static IResourceBuilder<AIGatewayResource> WithScaleway(this IResourceBuilder<AIGatewayResource> gateway,
@@ -265,12 +362,22 @@ public static class AIGatewayScalewayExtensions
 
         var options = new ScalewayOptions();
         configure(options);
-        if (options.BaseUrl is not null || options.ProjectId is not null)
+        if (options.BaseUrl is not null || options.ProjectId is not null || options.AdminApiUrl is not null)
             throw new DistributedApplicationException(
-                $"Upstream '{name}' takes its URL and Project from Scaleway resource '{resource.Name}': leave BaseUrl and ProjectId unset (use WithProjectId on the resource).");
+                $"Upstream '{name}' takes its URLs and Project from Scaleway resource '{resource.Name}': leave BaseUrl, AdminApiUrl and ProjectId unset (use WithProjectId on the resource).");
+        var perRegistration = (options.UpstreamKeys ?? ScalewayUpstreamKeys.Shared).Mode == ScalewayKeyMode.PerRegistration;
+        // The admin key: the options' own, else the resource's; per registration without either, the resource gets one.
+        var ownAdmin = options.AdminKey;
+        if (options.AdminKey is null && (options.UpstreamKeys ?? ScalewayUpstreamKeys.Shared).Mode == ScalewayKeyMode.PerRegistration && resource.AdminKey is null)
+            scaleway.AddAdminKey();
+        if (options.AdminKey is null && resource.AdminKey is { } adminKey) options.AdminKey = app.CreateResourceBuilder(adminKey);
+        if (options.AdminKey is not null) options.AdminApiUrl = resource.AdminRootUrlLiteral ?? ScalewayResource.RealAdminRootUrl;
         // A stand-in only until the binding below takes over: the verb wants an absolute URL.
         options.BaseUrl = resource.RootUrlLiteral ?? ServiceUrl;
-        Add(gateway, app.CreateResourceBuilder(resource.SecretKey), options, name);
+        // The Project is checked before start: WithProjectId may come after this verb.
+        Add(gateway, app.CreateResourceBuilder(resource.SecretKey), options, name, projectFromResource: true);
+        var withAdmin = options.AdminKey is not null;
+        ParameterResource? Admin() => withAdmin ? ownAdmin?.Resource ?? resource.AdminKey : null;
 
         var upstreams = gateway.Resource.Upstreams;
         // The neutral catalog, from the resource as it is now; stamped again before start, in case RunAsEmulator,
@@ -281,6 +388,7 @@ public static class AIGatewayScalewayExtensions
             var declared = upstreams[index];
             var native = declared.Native!;
             var pool = native.PoolKeys?.Select(p => resource.Keys.Values.FirstOrDefault(k => k.Name == p.Name) ?? p).ToList();
+            var admin = Admin();
             upstreams[index] = declared with
             {
                 BaseUrl = resource.BaseUrlLiteral,
@@ -288,7 +396,11 @@ public static class AIGatewayScalewayExtensions
                 AnthropicAtStart = false,
                 ApiKeyParameter = resource.SecretKey.Name,
                 ApiKey = resource.SecretKey,
-                Native = native with { PoolKeys = pool, PoolKeyParameters = pool?.Select(p => p.Name).ToList() },
+                Native = native with
+                {
+                    PoolKeys = pool, PoolKeyParameters = pool?.Select(p => p.Name).ToList(),
+                    AdminUrl = admin is null ? null : resource.AdminRootUrlLiteral?.TrimEnd('/'), AdminKeyParameter = admin?.Name, AdminKey = admin,
+                },
             };
         }
         Stamp();
@@ -297,12 +409,15 @@ public static class AIGatewayScalewayExtensions
             // The real service without a Project parameter is a plain string; an emulator or a Project parameter an expression.
             BaseUrl: () => resource.Emulator is null && resource.BaseUrlLiteral is { } literal ? literal : resource.BaseUrl,
             AnthropicBaseUrl: () => null,
-            AdminUrl: () => null,
+            AdminUrl: () => Admin() is null ? null : resource.Emulator is not null ? resource.AdminRootUrl : (object)ScalewayResource.RealAdminRootUrl,
             ApiKey: () => resource.SecretKey,
-            AdminKey: () => null);
+            AdminKey: () => Admin());
 
         app.Eventing.Subscribe<BeforeStartEvent>((_, _) =>
         {
+            if (perRegistration && resource.ProjectId is null)
+                throw new DistributedApplicationException(
+                    $"Upstream '{name}' mints a Scaleway key per registration and needs the Project the keys may use: call WithProjectId() on Scaleway resource '{resource.Name}'.");
             Stamp();
             if (resource.Emulator is { } emulator && gateway.Resource.Emulator is { } platform)
                 AIGatewayHostingExtensions.AddWait(platform, app, emulator.Runner.Resource);

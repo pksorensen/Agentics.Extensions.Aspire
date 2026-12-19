@@ -125,6 +125,43 @@ public sealed class HostingTests
     }
 
     [Fact]
+    public async Task AddAdminKey_before_or_after_RunAsEmulator_is_seeded_as_an_IAM_key_never_a_data_plane_key()
+    {
+        var dir = TempDir();
+        try
+        {
+            var builder = DistributedApplication.CreateBuilder();
+            var scaleway = builder.AddScaleway("scaleway");
+            var real = scaleway.AddAdminKey();
+            Assert.Equal("scaleway-admin-secret-key", real.Resource.Name);
+            Assert.True(real.Resource.Secret);
+            Assert.Equal(ScalewayResource.RealAdminRootUrl, scaleway.Resource.AdminRootUrlLiteral);
+            Assert.Throws<InvalidOperationException>(() => scaleway.AddAdminKey());
+
+            scaleway.RunAsEmulator(e => e.WithDataDir(dir).WithPort(7773).WithKeyPropagation(0.5).WithRevocationLag(2));
+            var admin = scaleway.Resource.AdminKey!;
+            Assert.NotSame(real.Resource, admin);
+            Assert.Single(builder.Resources.OfType<ParameterResource>(), p => p.Name == "scaleway-admin-secret-key");
+            Assert.Equal("http://localhost:7773", scaleway.Resource.AdminRootUrlLiteral);
+            var value = await admin.GetValueAsync(Ct);
+            Assert.True(Guid.TryParse(value, out _));
+
+            var seed = Seed(await Environment(builder.Resources.Single(r => r.Name == "scaleway-emulator")));
+            Assert.Equal(value, Assert.Single(seed.AdminKeys!).SecretKey);
+            Assert.DoesNotContain(seed.Keys!, k => k.SecretKey == value);
+            Assert.Equal((0.5, 2.0), (seed.Behaviour!.PropagationSeconds, seed.Behaviour.RevocationLagSeconds));
+
+            // Added after RunAsEmulator: seeded all the same, and the same value on the next run.
+            var b2 = DistributedApplication.CreateBuilder();
+            var s2 = b2.AddScaleway("scaleway").RunAsEmulator(e => e.WithDataDir(dir));
+            var after = s2.AddAdminKey();
+            Assert.Equal(value, await after.Resource.GetValueAsync(Ct));
+            Assert.Equal(value, Assert.Single(Seed(await Environment(b2.Resources.Single(r => r.Name == "scaleway-emulator"))).AdminKeys!).SecretKey);
+        }
+        finally { Clean(dir); }
+    }
+
+    [Fact]
     public async Task Parameters_the_AppHost_declared_stay_and_its_Project_is_the_seeded_one()
     {
         var dir = TempDir();

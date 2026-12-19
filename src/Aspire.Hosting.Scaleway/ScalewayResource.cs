@@ -20,6 +20,9 @@ public sealed class ScalewayResource : Resource, IResourceWithWaitSupport
 
     public const string HttpEndpointName = "http";
 
+    /// <summary>The real IAM and Account APIs' root (<c>X-Auth-Token</c>).</summary>
+    public const string RealAdminRootUrl = "https://api.scaleway.com";
+
     internal ScalewayResource(string name) : base(name) { }
 
     /// <summary>The IAM API key's access key (<c>SCW…</c>): an identifier. The data plane does not read it; Scaleway's
@@ -38,6 +41,21 @@ public sealed class ScalewayResource : Resource, IResourceWithWaitSupport
     public IReadOnlyDictionary<string, ParameterResource> Keys => ExtraKeys;
 
     internal Dictionary<string, ParameterResource> ExtraKeys { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>An IAM API key that may create IAM applications, groups, policies and API keys in the Organization
+    /// (<see cref="ScalewayHostingExtensions.AddAdminKey"/>): what a platform that mints a key per registration holds.
+    /// Null when none was added.</summary>
+    public ParameterResource? AdminKey { get; internal set; }
+
+    /// <summary>True when <c>AddAdminKey()</c> created <c>{name}-admin-secret-key</c>.</summary>
+    internal bool OwnsAdminParameter { get; set; }
+
+    /// <summary>The IAM and Account APIs' root: the emulator's (it serves both surfaces), or
+    /// <see cref="RealAdminRootUrl"/>.</summary>
+    public ReferenceExpression AdminRootUrl => Emulator is { } e ? e.Root : ReferenceExpression.Create($"{RealAdminRootUrl}");
+
+    /// <summary>The admin root as a plain string, like <see cref="RootUrlLiteral"/>.</summary>
+    public string? AdminRootUrlLiteral => Emulator is null ? RealAdminRootUrl : RootUrlLiteral;
 
     /// <summary>The emulator, under <c>RunAsEmulator</c> in run mode; otherwise null.</summary>
     public ScalewayEmulator? Emulator { get; internal set; }
@@ -124,6 +142,8 @@ public sealed class ScalewayEmulatorBuilder
     internal Dictionary<string, string> Reroutes { get; } = new(StringComparer.Ordinal);
     internal int ChunkSize { get; private set; } = 16;
     internal int ChunkDelayMs { get; private set; }
+    internal double PropagationSeconds { get; private set; }
+    internal double RevocationLagSeconds { get; private set; } = 60;
     internal int? Port { get; private set; }
     internal string? DataDirectory { get; private set; }
     internal bool Persist { get; private set; } = true;
@@ -177,6 +197,24 @@ public sealed class ScalewayEmulatorBuilder
         ArgumentException.ThrowIfNullOrWhiteSpace(model);
         ArgumentException.ThrowIfNullOrWhiteSpace(answeredBy);
         Reroutes[model] = answeredBy;
+        return this;
+    }
+
+    /// <summary>How long a key minted through the IAM API is refused (403) before it works. Default 0: measured
+    /// 2026-12-14, a new key answered on its first call 0.2–0.6 s after the mint.</summary>
+    public ScalewayEmulatorBuilder WithKeyPropagation(double seconds)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(seconds);
+        PropagationSeconds = seconds;
+        return this;
+    }
+
+    /// <summary>How long a deleted key (or a key of a deleted IAM application) keeps answering. Default 60: measured
+    /// 2026-12-14, the last 200 came 57.8 and 59.5 s after the delete.</summary>
+    public ScalewayEmulatorBuilder WithRevocationLag(double seconds)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(seconds);
+        RevocationLagSeconds = seconds;
         return this;
     }
 
