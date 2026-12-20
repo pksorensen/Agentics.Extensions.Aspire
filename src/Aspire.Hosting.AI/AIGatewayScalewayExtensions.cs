@@ -406,10 +406,14 @@ public static class AIGatewayScalewayExtensions
         Stamp();
 
         gateway.Resource.UpstreamResourceBindings[name] = new AIGatewayResource.UpstreamResourceBinding(
-            // The real service without a Project parameter is a plain string; an emulator or a Project parameter an expression.
-            BaseUrl: () => resource.Emulator is null && resource.BaseUrlLiteral is { } literal ? literal : resource.BaseUrl,
+            // The real service without a Project parameter is a plain string; a Project parameter an expression. An
+            // emulator goes in by its endpoint, never by a pinned localhost URL: a platform in a container resolves the
+            // endpoint to the emulator's address on the container network, and could not reach localhost.
+            BaseUrl: () => resource.Emulator is { } e
+                ? resource.ProjectId is { } project ? ReferenceExpression.Create($"{e.Endpoint}/{project}/v1") : ReferenceExpression.Create($"{e.Endpoint}/v1")
+                : resource.BaseUrlLiteral is { } literal ? literal : resource.BaseUrl,
             AnthropicBaseUrl: () => null,
-            AdminUrl: () => Admin() is null ? null : resource.Emulator is not null ? resource.AdminRootUrl : (object)ScalewayResource.RealAdminRootUrl,
+            AdminUrl: () => Admin() is null ? null : resource.Emulator is { } e ? ReferenceExpression.Create($"{e.Endpoint}") : (object)ScalewayResource.RealAdminRootUrl,
             ApiKey: () => resource.SecretKey,
             AdminKey: () => Admin());
 

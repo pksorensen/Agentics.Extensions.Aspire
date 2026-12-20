@@ -332,4 +332,20 @@ public sealed class ScalewayHostingTests
         Assert.Contains("leave BaseUrl, AdminApiUrl and ProjectId unset", Assert.ThrowsAny<Exception>(() =>
             ai.WithScaleway(scaleway, s => { s.ProjectId = Project; Models(s); })).Message);
     }
+    [Fact]
+    public async Task A_pinned_emulator_reaches_the_platform_by_its_endpoint_not_by_localhost()
+    {
+        // A platform in a container cannot reach http://localhost:{port}: the emulator must go in as its endpoint,
+        // which Aspire resolves to the emulator's address on the container network (measured: a 502 from 0.7.1).
+        var (builder, ai) = Platform("endpoint");
+        var scaleway = builder.AddScaleway("scaleway").RunAsEmulator(e => e.WithPort(7772).WithDataDir(DataDir("s-endpoint")));
+        ai.WithScaleway(scaleway, Models);
+        var (json, env) = await EnvironmentAsync(ai);
+        Assert.DoesNotContain("localhost:7772", json);
+        var expression = Assert.IsType<ReferenceExpression>(env["AIP_EMULATOR_JSON"]);
+        Assert.Contains(Flatten(expression), v => v is EndpointReference endpoint && endpoint.Resource.Name == scaleway.Resource.Emulator!.Runner.Resource.Name);
+    }
+
+    private static IEnumerable<object?> Flatten(ReferenceExpression expression) =>
+        expression.ValueProviders.SelectMany(v => v is ReferenceExpression inner ? Flatten(inner) : [v]);
 }
