@@ -1,9 +1,12 @@
 using System.Net.Http.Headers;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Aspire.Hosting.OpenAIOrganization.Emulator;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
@@ -11,8 +14,8 @@ using Microsoft.Extensions.Time.Testing;
 
 namespace OpenAIOrganization.Emulator.Tests;
 
-/// <summary>A fresh emulator per test: its organisation, rate windows and clock are its own. Nothing leaves the
-/// process and no port is bound. The keys are made up; none of them is or resembles a real OpenAI key.</summary>
+/// <summary>A fresh emulator per test: its organisation, rate windows and clock are its own. Only the opt-in
+/// Codex tests bind a loopback port. The keys are made up; none of them is or resembles a real OpenAI key.</summary>
 public sealed class Emulator : IDisposable
 {
     public const string AdminKey = "sk-admin-TestTangkraftAdmin0000000000000000000000000000000000000000000";
@@ -22,7 +25,8 @@ public sealed class Emulator : IDisposable
 
     private readonly WebApplicationFactory<Program> _factory;
 
-    public Emulator(OpenAIBehaviour? behaviour = null, string? dataDir = null, long? spendLimitCents = null)
+    public Emulator(OpenAIBehaviour? behaviour = null, string? dataDir = null, long? spendLimitCents = null,
+        OpenAISeatPlan? seatPlan = null, X509Certificate2? leaf = null)
     {
         var seed = new OpenAIEmulatorSeed(
             [AdminKey],
@@ -30,22 +34,36 @@ public sealed class Emulator : IDisposable
                 new OpenAIProjectSeed(ProjectId, "Tangkraft dev", Keys: [new OpenAIKeySeed("tangkraft-shared", ProjectKey, spendLimitCents)]),
                 new OpenAIProjectSeed(ProtectedId, "Tangkraft production", Protected: true),
             ],
-            behaviour ?? new OpenAIBehaviour());
-        Time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 13, 12, 0, 0, TimeSpan.Zero));
+            behaviour ?? new OpenAIBehaviour()) { SeatPlan = seatPlan };
+        Time = new FakeTimeProvider(leaf is null ? new DateTimeOffset(2026, 12, 13, 12, 0, 0, TimeSpan.Zero) : DateTimeOffset.UtcNow);
         _factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
         {
             b.UseSetting(OpenAIEmulatorExtensions.SeedKey, JsonSerializer.Serialize(seed));
             b.UseSetting("OPENAI_DATA_DIR", dataDir ?? "");
             b.ConfigureTestServices(s => s.AddSingleton<TimeProvider>(Time));
         });
-        Client = _factory.CreateClient();
+        if (leaf is null) Client = _factory.CreateClient();
+        else
+        {
+            _factory.UseKestrel(options => options.Listen(System.Net.IPAddress.Loopback, 0, listen => listen.UseHttps(leaf)));
+            var server = _factory.Services.GetRequiredService<IServer>();
+            var address = server.Features.Get<IServerAddressesFeature>()!.Addresses.Single();
+            Client = new HttpClient(new HttpClientHandler
+            {
+                ServerCertificateCustomValidationCallback = (_, certificate, _, _) => leaf.Equals(certificate),
+            }) { BaseAddress = new Uri(address) };
+        }
     }
 
     public FakeTimeProvider Time { get; }
     public HttpClient Client { get; }
     internal OpenAIEmulatorState State => _factory.Services.GetRequiredService<OpenAIEmulatorState>();
 
-    public void Dispose() => _factory.Dispose();
+    public void Dispose()
+    {
+        Client.Dispose();
+        _factory.Dispose();
+    }
 
     public static HttpRequestMessage Request(HttpMethod method, string path, object? body = null, string? bearer = ProjectKey)
     {

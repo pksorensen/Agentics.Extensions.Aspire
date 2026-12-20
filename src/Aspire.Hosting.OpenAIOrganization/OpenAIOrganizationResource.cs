@@ -1,5 +1,6 @@
 using System.Globalization;
 using Aspire.Hosting.ApplicationModel;
+using Aspire.Hosting.OpenAIOrganization.Emulator;
 
 namespace Aspire.Hosting;
 
@@ -104,6 +105,7 @@ public sealed class OpenAIOrganizationEmulatorBuilder
     internal decimal? CreditUsd { get; private set; }
     internal long? DefaultKeySpendLimitCents { get; private set; }
     internal int ChunkSize { get; private set; } = 16;
+    internal OpenAISeatPlan? SeatPlan { get; private set; }
     internal int? Port { get; private set; }
     internal string? DataDirectory { get; private set; }
     internal bool Persist { get; private set; } = true;
@@ -198,6 +200,14 @@ public sealed class OpenAIOrganizationEmulatorBuilder
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(chunkSize, 1);
         ChunkSize = chunkSize;
+        return this;
+    }
+
+    /// <summary>Seeds a ChatGPT workspace and its Codex seats.</summary>
+    [AspireExportIgnore(Reason = "C# only, takes an OpenAISeatPlan record.")]
+    public OpenAIOrganizationEmulatorBuilder WithSeatPlan(OpenAISeatPlan plan)
+    {
+        SeatPlan = plan;
         return this;
     }
 

@@ -69,8 +69,7 @@ takes effect: the catalog is stamped again before start, and the platform waits 
 | `WithPort(port)`, `WithDataDir(path)`, `WithInMemoryState()` | Where it listens, and where and whether it keeps its state. |
 | `WithImage(image, tag)`, `FromDockerfile(context)`, `FromSource(project)` | Which build runs: the `ghcr.io/pksorensen/openai-emulator` image at this package's version (the default), an image built from a checkout, or the project from source. |
 
-The emulator also has a control plane that is not part of OpenAI's API. It takes no authentication and never shows
-a key value:
+The local control plane takes no authentication. These project and usage endpoints never show API key values.
 
 - `GET /_emulator/projects`
 - `GET /_emulator/protected-writes`
@@ -78,6 +77,54 @@ a key value:
 - `GET /_emulator/admin-calls`
 - `POST /_emulator/usage` (`{keyId, model, api, input, output}`), which puts spend on a key
 - `POST /_emulator/credit` (`{usd}`)
+
+## Seat plans
+
+The emulator has one ChatGPT workspace, with a `team` plan by default. Set `SeatPlan` in
+`OPENAI_EMULATOR_JSON` or seed it from the AppHost.
+
+```csharp
+.RunAsEmulator(e => e.WithSeatPlan(new OpenAISeatPlan(
+    PlanType: "business", WorkspaceName: "Test Fleet",
+    Seats: [new("pilot@seat.test", "Test Pilot", "user-pilot")],
+    Primary5h: 100_000, Secondary7d: 1_000_000)))
+```
+
+Use `PUT /_emulator/workspace` with the same plan fields to configure an empty workspace.
+`GET /_emulator/workspace` returns its UUID, name, plan type and seats. Workspace and user IDs are generated
+if omitted. Use fictional `.test` addresses and keep the unauthenticated control plane local.
+
+- `POST /_emulator/seats` with `{"email":"crew@seat.test","name":"Test Crew"}` creates a seat and returns
+  the complete Codex `auth.json`. Write it directly to a fresh `$CODEX_HOME/auth.json`.
+- `GET /_emulator/seats` lists user IDs. `POST /_emulator/seats/{userId}/token` issues a new `auth.json`
+  for a seeded or existing seat, replacing the previous token. `DELETE` on that path revokes it.
+  The access and ID tokens are valid for 31 days. Verify their RS256 signatures with the emulator's
+  `GET /.well-known/jwks.json`. Only the current access token authenticates backend requests.
+- `PUT /_emulator/config/bundle` sets the policy returned by `GET /backend-api/wham/config/bundle` for
+  `business` and `enterprise`. Send `{"config_toml":{"enterprise_managed":[]},"requirements_toml":{"enterprise_managed":[]}}`
+  with any number of `{id,name,contents}` entries in each array. Both default to empty. Codex skips this
+  fetch on `team`, where the endpoint returns 404.
+- `GET /_emulator/seat-calls` reports the authenticated user and workspace, time, model, token counts,
+  status and client request, conversation, session and thread IDs. API project usage and credits stay separate.
+
+Each rolling window charges `(output + input / 5) × model weight`. Set `ModelWeights` by model ID, default 1.
+The `x-codex-*` headers report whole percentages and Unix reset times for five hours and seven days. At 100%
+of either capacity the attempted usage is reported with `429 usage_limit_reached`. Refusals spend no quota.
+
+Codex requires HTTPS. Configure the standalone host with `ASPNETCORE_URLS=https://127.0.0.1:7772` and
+`ASPNETCORE_Kestrel__Certificates__Default__Path` pointing to a CA-signed leaf PFX with a private key and
+a matching IP subject alternative name. Set `CODEX_CA_CERTIFICATE` to the CA PEM. In the isolated
+`$CODEX_HOME/config.toml`, use the same origin for both URLs.
+
+```toml
+model = "gpt-emu"
+chatgpt_base_url = "https://127.0.0.1:7772/backend-api/"
+openai_base_url = "https://127.0.0.1:7772/backend-api/codex"
+```
+
+The WebSocket upgrade on `GET /backend-api/codex/responses` returns 404. Codex falls back to HTTPS POST
+and receives Responses API events over SSE. Run the offline tests with a throwaway CA and leaf using
+`RUN_CODEX_REAL_CLIENT=1 dotnet test tests/OpenAIOrganization.Emulator.Tests --filter Category=RealClient`.
 
 ## What is emulated, what was measured, what is not emulated
 
@@ -126,7 +173,7 @@ The measured behaviours are pinned by tests in `tests/OpenAIOrganization.Emulato
 - The way usage fills in piecemeal, with requests first and output tokens later (M: "Usage and costs lag").
   Usage arrives after the lag in one piece.
 - Cached-input accounting. `cached_tokens` is always 0.
-- Rate-limit headers beyond the `x-ratelimit-*` four, and organisation-level (as opposed to project-level)
+- Project rate-limit headers beyond the `x-ratelimit-*` four, and organisation-level (as opposed to project-level)
   limits.
 - Whether an allow-list reaches an existing key after more than 80 s (F: Not verified live). The emulator keeps
   the measured 80 s behaviour indefinitely.

@@ -35,7 +35,9 @@ public static class OpenAIEmulatorExtensions
         });
         OpenAIAdminApi.Map(endpoints);
         OpenAIDataPlane.Map(endpoints);
-        MapControlPlane(endpoints.MapGroup("/_emulator"));
+        var control = endpoints.MapGroup("/_emulator");
+        MapControlPlane(control);
+        OpenAICodexApi.Map(endpoints, control);
         // OpenAI's answer for a route it does not have, e.g. DELETE on a project (projects are archive-only).
         endpoints.MapFallback((HttpContext http) =>
             OpenAIErrors.Error(http, 404, null, $"Invalid URL ({http.Request.Method} {http.Request.Path})"));

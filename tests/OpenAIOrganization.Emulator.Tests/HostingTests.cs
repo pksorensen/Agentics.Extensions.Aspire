@@ -54,6 +54,7 @@ public sealed class HostingTests
                 .WithProtectedProject("Tangkraft production", refuseWrites: true)
                 .WithUsageLag(900).WithProjectListLag(5700).WithCredit(25).WithStreaming(8)
                 .WithAllowListReachingExistingKeys()
+                .WithSeatPlan(new("business", Seats: [new("pilot@seat.test", "Test Pilot")]))
                 .WithRetiredModel("gpt-5-nano")
                 .WithModel("gpt-6.1-terra", 1, 5).WithModel("text-embedding-3-small", 0.02, 0, embedding: true)
                 .WithPort(7772)
@@ -86,6 +87,8 @@ public sealed class HostingTests
             var protectedProject = seed.Projects[1];
             Assert.True(protectedProject.Protected);
             Assert.Equal(resource.Emulator.ProtectedProjectId, protectedProject.Id);
+            Assert.Equal("business", seed.SeatPlan!.PlanType);
+            Assert.Equal("pilot@seat.test", Assert.Single(seed.SeatPlan.Seats!).Email);
             var behaviour = seed.Behaviour!;
             Assert.Equal(900, behaviour.UsageLagSeconds);
             Assert.Equal(5700, behaviour.ProjectListLagMs);

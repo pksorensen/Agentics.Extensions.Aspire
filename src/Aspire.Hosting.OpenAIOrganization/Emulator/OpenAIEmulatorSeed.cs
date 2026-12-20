@@ -6,7 +6,22 @@ namespace Aspire.Hosting.OpenAIOrganization.Emulator;
 public sealed record OpenAIEmulatorSeed(
     List<string>? AdminKeys = null,
     List<OpenAIProjectSeed>? Projects = null,
-    OpenAIBehaviour? Behaviour = null);
+    OpenAIBehaviour? Behaviour = null)
+{
+    public OpenAISeatPlan? SeatPlan { get; init; }
+}
+
+/// <summary>One ChatGPT workspace. Each seat has its own rolling capacities in weighted output tokens.</summary>
+public sealed record OpenAISeatPlan(
+    string PlanType = "team",
+    string WorkspaceName = "Emulator",
+    IReadOnlyList<OpenAISeatSeed>? Seats = null,
+    Guid WorkspaceId = default,
+    decimal Primary5h = 100_000, decimal Secondary7d = 1_000_000,
+    IReadOnlyDictionary<string, decimal>? ModelWeights = null);
+
+/// <summary>Omit the user id to generate one on first creation.</summary>
+public sealed record OpenAISeatSeed(string Email, string Name, string UserId = "");
 
 /// <summary>A project present from the start. <paramref name="Protected"/> marks one the platform must never touch:
 /// every write to it is logged as a warning and recorded (<c>GET /_emulator/protected-writes</c>), and refused when

@@ -218,7 +218,7 @@ public static class OpenAIOrganizationHostingExtensions
                 AllowListReachesExistingKeys: settings.AllowListReachesExistingKeys,
                 CreditUsd: settings.CreditUsd,
                 RefuseProtectedWrites: settings.RefuseProtectedWrites,
-                ChunkSize: settings.ChunkSize));
+                ChunkSize: settings.ChunkSize)) { SeatPlan = settings.SeatPlan };
     }
 
     private static Task ConfigureEmulator(OpenAIOrganizationEmulator emulator, EnvironmentCallbackContext ctx)

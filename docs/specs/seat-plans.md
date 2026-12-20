@@ -36,6 +36,8 @@ Every plan-lane and telemetry record carries a principal and a confidence:
 - `verified`: taken from a credential the platform can verify (a signed vendor JWT checked against the vendor's
   published keys, or an emulator-issued token).
 - `client-asserted`: taken from request metadata or telemetry attributes the client wrote.
+- `invalid`: a credential that should have verified did not. The lane still relays it (the vendor decides), and
+  the record says so.
 
 Authorization decisions never rest on `client-asserted` identity alone. Allocation may.
 

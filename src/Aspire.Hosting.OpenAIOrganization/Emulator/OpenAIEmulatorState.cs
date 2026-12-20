@@ -77,7 +77,7 @@ public sealed record OpenAISeenRequest(string Path, string? KeyId, string? Proje
 /// <summary>
 /// The whole organisation, behind one lock. Persisted as <c>state.json</c> in <c>OPENAI_DATA_DIR</c> when that is set.
 /// </summary>
-public sealed class OpenAIEmulatorState
+public sealed partial class OpenAIEmulatorState
 {
     private static readonly JsonSerializerOptions FileJson = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private readonly string? _file;
@@ -107,11 +107,14 @@ public sealed class OpenAIEmulatorState
                     {
                         foreach (var p in stored.Projects) Projects[p.Id] = p;
                         Usage.AddRange(stored.Usage);
+                        _workspace = stored.Workspace ?? new();
                     }
                 }
                 catch (JsonException) { /* a broken file starts the organisation afresh */ }
             }
         }
+
+        SeedSeats(seed.SeatPlan ?? _workspace.Plan);
 
         // Seeded projects are (re)applied every start: the seed is the AppHost's truth, the file only adds to it.
         foreach (var s in seed.Projects ?? [])
@@ -197,11 +200,11 @@ public sealed class OpenAIEmulatorState
         var cutoff = new DateTimeOffset(now.Year, now.Month, 1, 0, 0, 0, TimeSpan.Zero).AddMonths(-1).ToUnixTimeSeconds();
         Usage.RemoveAll(u => u.At < cutoff);
         var tmp = _file + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(new Stored([.. Projects.Values], Usage), FileJson));
+        File.WriteAllText(tmp, JsonSerializer.Serialize(new Stored([.. Projects.Values], Usage, _workspace), FileJson));
         File.Move(tmp, _file, overwrite: true);
     }
 
-    private sealed record Stored(List<OpenAIProject> Projects, List<OpenAIUsage> Usage);
+    private sealed record Stored(List<OpenAIProject> Projects, List<OpenAIUsage> Usage, Workspace? Workspace = null);
 
     private const string Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 

@@ -260,6 +260,13 @@ internal static class OpenAIDataPlane
             _ => [],
         };
 
+    internal static (string Text, long Input, long Output) CodexReply(string model, JsonObject body)
+    {
+        var prompt = Prompt("responses", body);
+        var text = $"Emulated {model}: {Truncate(prompt.LastOrDefault() ?? "", 120)}";
+        return (text, prompt.Sum(Tokens) + 7, Tokens(text));
+    }
+
     private static List<string> Inputs(JsonObject body) => body["input"] switch
     {
         JsonValue v when v.TryGetValue<string>(out var s) => [s],
@@ -386,7 +393,7 @@ internal static class OpenAIDataPlane
     }
 
     /// <summary>The Responses event stream, each event with its <c>sequence_number</c>.</summary>
-    private static string ResponseStream(string model, string text, (long, long, long, long) usage, bool cut, JsonObject body, int chunkSize)
+    internal static string ResponseStream(string model, string text, (long, long, long, long) usage, bool cut, JsonObject body, int chunkSize)
     {
         var id = OpenAIEmulatorState.NewId("resp_", 48);
         var msg = "msg_" + id[5..];
