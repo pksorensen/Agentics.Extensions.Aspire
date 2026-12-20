@@ -40,6 +40,32 @@ nothing else. Parameters the AppHost declared itself are left alone, and the see
 The name is `…Organization` because that is what the admin key, user profiles and cost reports belong to. It
 also leaves the plain `AddAnthropic` free for a first-party integration.
 
+## Seat plans
+
+The emulator defaults to Team. Set `SeatPlan` in `ANTHROPIC_EMULATOR_JSON` or seed it from the AppHost.
+
+```csharp
+.RunAsEmulator(e => e.WithSeatPlan(new AnthropicSeatPlan(
+    PlanType: "enterprise", Seats: [new("pilot@seat.test", "Test Pilot", "premium")],
+    Standard5h: 100, Standard7d: 500, Premium5h: 500, Premium7d: 2500)))
+```
+
+`POST /_emulator/seats` with `{"email":"crew@seat.test","displayName":"Test Crew","seatTier":"standard"}`
+returns `accessToken` and `oauthAccount`. Supply `accountUuid` or let the emulator generate it. List accounts with
+`GET /_emulator/seats`. Use `POST /_emulator/seats/{accountUuid}/token` to issue or replace a token for an
+existing seat and `DELETE` on the same path to revoke it.
+
+For Claude Code, put the returned `oauthAccount` under that key in `$CLAUDE_CONFIG_DIR/.claude.json`, set
+`CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_BASE_URL` to the token and emulator origin, and unset `ANTHROPIC_API_KEY`.
+Messages and `count_tokens` accept the bearer with `anthropic-beta: oauth-2025-04-20`. Inspect
+`GET /_emulator/seat-calls` for token usage, request and session IDs, parsed metadata and `accountMismatch`.
+The token determines the seat. Seat usage stays separate from API credits and reports.
+
+Each rolling window charges `(output + input / 5) × model weight`. Defaults are Opus 5, Sonnet 1 and Haiku 0.2.
+`ModelWeights` overrides by model ID or family (e.g. `{"haiku":0.5}`). Unified headers warn at 80% and report
+the attempted utilization on a 429 at 100% of either capacity. Rejections and token counts spend no quota.
+Run the offline CLI test with `RUN_CLAUDE_REAL_CLIENT=1 dotnet test tests/Anthropic.Emulator.Tests --filter Category=RealClient`.
+
 ## The settings a platform needs
 
 | Setting | Real | Emulator | From the resource |
@@ -139,7 +165,7 @@ Two choices are the emulator's own:
 - Prompt caching beyond the usage fields, which are always 0.
 - Real tokenisation.
 - Profile enforcement (restricted or suspended profiles).
-- Rate limiting: the headers are fixed and no 429 is given unless a fault asks for one.
+- API-key rate limiting. Its headers are fixed and only an injected fault returns 429.
 - Scripted playback.
 
 **Test knobs** (`/_emulator`, unauthenticated):
@@ -147,13 +173,13 @@ Two choices are the emulator's own:
 | Endpoint | Body | What it does |
 | --- | --- | --- |
 | `GET /state` | | Keys (hints only), profiles, money spent and models. |
-| `GET /ledger` | | Every recorded request. |
+| `GET /ledger` | | Every recorded API-key request. |
 | `POST /keys` | `{name, secret?, status?, role?}` | Adds a key the API cannot add. |
 | `POST /usage` | `{key\|keyId, model, input, output, cacheRead?, userProfileId?, at?}` | Puts usage on the ledger. With `at` it is backdated into a report window. |
 | `PUT /credits` | `{balanceCents}` | Sets the prepaid credit. |
 | `POST/DELETE /faults` | `{status, type?, message?, path?, model?, count, retryAfterSeconds?}` | Fails the next matching requests with Anthropic's envelope. |
 
-State persists in `.local/anthropic/{name}/state.json`: keys with their ids and status, profiles and the ledger.
+State in `.local/anthropic/{name}/state.json` includes keys, profiles, the ledger, seats, their tokens and calls.
 `WithInMemoryState()` turns that off.
 
 Run the emulator from source with `.FromSource("../src/Anthropic.Emulator/Anthropic.Emulator.csproj")`, or build it

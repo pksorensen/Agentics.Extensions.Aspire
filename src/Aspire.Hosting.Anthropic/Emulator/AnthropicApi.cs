@@ -200,8 +200,52 @@ internal static class AnthropicApi
     private static async Task<IResult> Messages(HttpContext http, AnthropicState state, bool count)
     {
         var (_, body) = await ReadAsync(http);
-        var (key, refused) = Inference(http, state, version: true);
-        if (refused is not null) return refused;
+        if (http.Request.Headers["x-api-key"].ToString().Length == 0 && Presented(http).Key is { } token &&
+            token.StartsWith("sk-ant-oat", StringComparison.Ordinal))
+        {
+            if (!http.Request.Headers.GetCommaSeparatedValues("anthropic-beta").Contains("oauth-2025-04-20") ||
+                state.FindSeat(token) is not { } seat)
+                return Error(http, 401, "authentication_error", "invalid OAuth bearer token or missing OAuth beta");
+
+            var result = MessageResult(http, state, body, count, key: null, out var usage);
+            var status = (result as IStatusCodeHttpResult)?.StatusCode ?? 200;
+            var (five, seven, limited) = state.RecordSeat(seat, new SeatCall(state.Now, seat.AccountUuid, (string?)body?["model"],
+                (string)http.Items[RequestIdItem]!, http.Request.Headers["x-claude-code-session-id"].FirstOrDefault(),
+                SeatMetadata.Parse(body), count, status, usage.Input, usage.Output));
+            SeatHeaders(http, five, seven, status);
+            if (limited)
+                return Error(http, 429, "rate_limit_error", "This request would exceed your seat's rate limit.");
+            return result;
+        }
+
+        var (key, refused) = Inference(http, state, version: false);
+        return refused ?? MessageResult(http, state, body, count, key, out _);
+    }
+
+    private static void SeatHeaders(HttpContext http, SeatWindow five, SeatWindow seven, int status)
+    {
+        const string prefix = "anthropic-ratelimit-unified-";
+        var headers = http.Response.Headers;
+        foreach (var (name, window) in new[] { ("5h", five), ("7d", seven) })
+        {
+            headers[prefix + name + "-utilization"] = window.Utilization.ToString("F2", CultureInfo.InvariantCulture);
+            headers[prefix + name + "-reset"] = window.Reset.ToString(CultureInfo.InvariantCulture);
+            headers[prefix + name + "-status"] = window.Status;
+        }
+        var weekly = seven.Utilization > five.Utilization;
+        headers[prefix + "status"] = status == 429 ? "rejected" : (weekly ? seven : five).Status;
+        headers[prefix + "representative-claim"] = weekly ? "seven_day" : "five_hour";
+        headers[prefix + "fallback-percentage"] = "0.00";
+        headers[prefix + "overage-status"] = "rejected";
+        headers[prefix + "overage-disabled-reason"] = "org_level_disabled";
+    }
+
+    private static IResult MessageResult(HttpContext http, AnthropicState state, JsonObject? body, bool count,
+        AnthropicKey? key, out (long Input, long Output) usage)
+    {
+        usage = default;
+        if (http.Request.Headers[Version].ToString().Length == 0)
+            return Error(http, 400, "invalid_request_error", "anthropic-version: header is required");
         var profile = http.Request.Headers[ProfileHeader].ToString();
         if (ProfileProblem(state, profile) is { } problem) return Error(http, 400, "invalid_request_error", problem);
         if (body is null) return Error(http, 400, "invalid_request_error", "The request body is not valid JSON.");
@@ -209,7 +253,8 @@ internal static class AnthropicApi
         if (string.IsNullOrEmpty(modelId)) return Error(http, 400, "invalid_request_error", "model: Field required");
         if (body["messages"] is not JsonArray) return Error(http, 400, "invalid_request_error", "messages: Field required");
         // Measured: a top-level field the endpoint does not know is refused, named (count_tokens refuses `stream`).
-        if (body.Select(p => p.Key).FirstOrDefault(k => !(count ? CountFields : MessageFields).Contains(k)) is { } extra)
+        if (body.Select(p => p.Key).FirstOrDefault(k => !(count ? CountFields : MessageFields).Contains(k)
+            && !(key is null && k == "metadata")) is { } extra)
             return Error(http, 400, "invalid_request_error", $"{extra}: Extra inputs are not permitted");
         if (body["user_profile_id"] is { } field && field.GetValueKind() != JsonValueKind.String)
             return Error(http, 400, "invalid_request_error", "user_profile_id: Input should be a valid string");
@@ -222,17 +267,25 @@ internal static class AnthropicApi
         }
 
         var input = InputTokens(body);
-        if (count) return Results.Json(new JsonObject { ["input_tokens"] = input }, Web);
+        if (count)
+        {
+            usage = (input, 0);
+            return Results.Json(new JsonObject { ["input_tokens"] = input }, Web);
+        }
         if (Faulted(http, state, model.Id, openAI: false) is { } fault) return fault;
-        if (state.OutOfCredit) return Error(http, 402, "billing_error", NoCredit);
+        if (key is not null && state.OutOfCredit) return Error(http, 402, "billing_error", NoCredit);
 
         if (!((JsonValue)body["max_tokens"]!).TryGetValue<long>(out var maxTokens))
             return Error(http, 400, "invalid_request_error", "max_tokens: Input should be a valid integer");
         if (maxTokens < 1) return Error(http, 400, "invalid_request_error", "max_tokens: Input should be greater than or equal to 1");
         var (text, output, cut) = Reply(model.Id, LastUserText(body), maxTokens);
         var stop = cut ? "max_tokens" : "end_turn";
-        state.Record(key!, model, profile.Length == 0 ? null : profile, input, output);
-        RateLimitHeaders(http, state);
+        usage = (input, output);
+        if (key is not null)
+        {
+            state.Record(key, model, profile.Length == 0 ? null : profile, input, output);
+            RateLimitHeaders(http, state);
+        }
         var id = AnthropicState.NewId("msg_01");
         var streams = body["stream"] is JsonValue s && s.GetValueKind() == JsonValueKind.True;
         if (!streams)

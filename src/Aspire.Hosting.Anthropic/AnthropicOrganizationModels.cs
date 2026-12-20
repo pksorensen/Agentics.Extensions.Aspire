@@ -15,7 +15,22 @@ public sealed record AnthropicSeed(
     IReadOnlyList<string>? AdminKeys = null,
     IReadOnlyList<AnthropicModelSeed>? Models = null,
     IReadOnlyList<AnthropicProfileSeed>? Profiles = null,
-    AnthropicBehaviour? Behaviour = null);
+    AnthropicBehaviour? Behaviour = null)
+{
+    public AnthropicSeatPlan? SeatPlan { get; init; }
+}
+
+/// <summary>Claude subscription seats and rolling capacities in weighted output tokens.</summary>
+public sealed record AnthropicSeatPlan(
+    string PlanType = "team",
+    string OrganizationName = "Emulator",
+    IReadOnlyList<AnthropicSeatSeed>? Seats = null,
+    decimal Standard5h = 100_000, decimal Standard7d = 1_000_000,
+    decimal Premium5h = 500_000, decimal Premium7d = 5_000_000,
+    IReadOnlyDictionary<string, decimal>? ModelWeights = null);
+
+/// <summary>Omit the account UUID to generate one on first creation.</summary>
+public sealed record AnthropicSeatSeed(string Email, string DisplayName, string SeatTier = "standard", Guid AccountUuid = default);
 
 /// <summary>
 /// An API key of the organisation. Seeded by name: a later start with the same name keeps the key's id, status and

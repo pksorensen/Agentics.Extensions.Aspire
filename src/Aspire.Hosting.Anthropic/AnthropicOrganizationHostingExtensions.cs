@@ -304,7 +304,7 @@ public static class AnthropicOrganizationHostingExtensions
                 ReportingLagSeconds: settings.ReportingLagSeconds,
                 CreditBalanceCents: settings.CreditBalanceCents,
                 ChunkSize: settings.ChunkSize,
-                ChunkDelayMs: settings.ChunkDelayMs));
+                ChunkDelayMs: settings.ChunkDelayMs)) { SeatPlan = settings.SeatPlan };
     }
 
     private static Task ConfigureEmulator(AnthropicOrganizationEmulator emulator, EnvironmentCallbackContext ctx)

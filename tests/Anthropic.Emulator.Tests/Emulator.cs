@@ -12,7 +12,7 @@ using Microsoft.Extensions.Time.Testing;
 namespace Anthropic.Emulator.Tests;
 
 /// <summary>A fresh emulator per test: its organisation, ledger and clock are its own. Nothing leaves the process and
-/// no port is bound. The keys are generated per test in the emulator's own shape (<c>sk-ant-api03-emu…</c>), which
+/// no port is bound unless a real client needs one. The keys are generated in the emulator's own shape (<c>sk-ant-api03-emu…</c>), which
 /// no real key has.</summary>
 public sealed class Emulator : IDisposable
 {
@@ -22,7 +22,7 @@ public sealed class Emulator : IDisposable
     private readonly WebApplicationFactory<Program> _factory;
 
     public Emulator(AnthropicBehaviour? behaviour = null, string? dataDir = null, IEnumerable<AnthropicKeySeed>? keys = null,
-        IEnumerable<AnthropicProfileSeed>? profiles = null)
+        IEnumerable<AnthropicProfileSeed>? profiles = null, AnthropicSeatPlan? seatPlan = null, bool realPort = false)
     {
         var seed = new AnthropicSeed(
             keys?.ToList() ??
@@ -34,7 +34,7 @@ public sealed class Emulator : IDisposable
             ],
             [AdminKey],
             Profiles: profiles?.ToList(),
-            Behaviour: behaviour);
+            Behaviour: behaviour) { SeatPlan = seatPlan };
         Time = new FakeTimeProvider(Start);
         _factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
         {
@@ -42,6 +42,7 @@ public sealed class Emulator : IDisposable
             b.UseSetting("ANTHROPIC_DATA_DIR", dataDir ?? "");
             b.ConfigureTestServices(s => s.AddSingleton<TimeProvider>(Time));
         });
+        if (realPort) _factory.UseKestrel(options => options.Listen(System.Net.IPAddress.Loopback, 0));
         Client = _factory.CreateClient();
     }
 

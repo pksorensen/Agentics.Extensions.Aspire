@@ -118,6 +118,7 @@ public sealed class AnthropicOrganizationEmulatorBuilder
         AnthropicCatalogDefaults.Models.ToDictionary(m => m.Id, StringComparer.Ordinal);
     internal List<(string Name, string Role, string Status)> ExtraKeys { get; } = [];
     internal List<string> Profiles { get; } = [];
+    internal AnthropicSeatPlan? SeatPlan { get; private set; }
     internal int? Port { get; private set; }
     internal string? DataDirectory { get; private set; }
     internal bool Persist { get; private set; } = true;
@@ -179,6 +180,14 @@ public sealed class AnthropicOrganizationEmulatorBuilder
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(referenceId);
         Profiles.Add(referenceId);
+        return this;
+    }
+
+    /// <summary>Seeds a Claude Team or Enterprise subscription and its seats.</summary>
+    [AspireExportIgnore(Reason = "C# only, takes an AnthropicSeatPlan record.")]
+    public AnthropicOrganizationEmulatorBuilder WithSeatPlan(AnthropicSeatPlan plan)
+    {
+        SeatPlan = plan;
         return this;
     }
 

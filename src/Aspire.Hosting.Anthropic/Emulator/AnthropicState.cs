@@ -69,7 +69,7 @@ public sealed record AnthropicFault(int Status = 529, string? Type = null, strin
 /// read, the credit balance and injected faults. Persisted to <c>{ANTHROPIC_DATA_DIR}/state.json</c> when a data
 /// directory is given, in memory otherwise.
 /// </summary>
-internal sealed class AnthropicState
+internal sealed partial class AnthropicState
 {
     private const string IdAlphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
     private static readonly JsonSerializerOptions FileJson = new(JsonSerializerDefaults.Web) { WriteIndented = true };
@@ -85,6 +85,9 @@ internal sealed class AnthropicState
         public List<AnthropicKey> Keys { get; set; } = [];
         public List<AnthropicProfile> Profiles { get; set; } = [];
         public List<AnthropicUsageRecord> Ledger { get; set; } = [];
+        public List<AnthropicSeatSeed> Seats { get; set; } = [];
+        public Dictionary<Guid, string> SeatTokens { get; set; } = [];
+        public List<SeatCall> SeatCalls { get; set; } = [];
     }
 
     public AnthropicState(AnthropicSeed seed, string? dataDir, TimeProvider time)
@@ -104,6 +107,8 @@ internal sealed class AnthropicState
                 catch (JsonException) { _doc = new(); }
             }
         }
+        SeatPlan = seed.SeatPlan ?? new();
+        SeedSeats(SeatPlan);
         foreach (var k in seed.Keys ?? []) SeedKey(k);
         foreach (var p in seed.Profiles ?? [])
             if (!_doc.Profiles.Any(x => !x.Deleted && (string?)x.ExternalUserDetails["reference_id"] == p.ReferenceId))

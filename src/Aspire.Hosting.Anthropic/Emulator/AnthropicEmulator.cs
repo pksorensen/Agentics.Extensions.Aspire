@@ -128,6 +128,19 @@ public static class AnthropicEmulatorExtensions
 
         api.MapGet("/ledger", (AnthropicState state) => state.Ledger);
 
+        api.MapGet("/seats", (AnthropicState state) => state.Seats);
+        api.MapGet("/seat-calls", (AnthropicState state) => state.SeatCalls);
+        api.MapPost("/seats", (AnthropicSeatSeed body, AnthropicState state) =>
+        {
+            if (AnthropicState.SeatProblem(body) is { } problem) return Results.BadRequest(new { error = problem });
+            return state.CreateSeat(body) is { } seat ? SeatCredentials(state, seat)
+                : Results.Conflict(new { error = "seat already exists" });
+        });
+        api.MapPost("/seats/{accountUuid:guid}/token", (Guid accountUuid, AnthropicState state) =>
+            state.Seats.FirstOrDefault(s => s.AccountUuid == accountUuid) is { } seat ? SeatCredentials(state, seat) : Results.NotFound());
+        api.MapDelete("/seats/{accountUuid:guid}/token", (Guid accountUuid, AnthropicState state) =>
+            state.RevokeToken(accountUuid) ? Results.NoContent() : Results.NotFound());
+
         api.MapPost("/keys", (KeyInjection body, AnthropicState state) =>
         {
             if (string.IsNullOrWhiteSpace(body.Name)) return Results.BadRequest(new { error = "name is required" });
@@ -161,6 +174,25 @@ public static class AnthropicEmulatorExtensions
         });
         api.MapDelete("/faults", (AnthropicState state) => { state.ClearFaults(); return Results.NoContent(); });
     }
+
+    private static IResult SeatCredentials(AnthropicState state, AnthropicSeatSeed seat) => Results.Ok(new
+    {
+        accessToken = state.IssueToken(seat),
+        oauthAccount = new
+        {
+            seat.AccountUuid,
+            emailAddress = seat.Email,
+            organizationUuid = state.Behaviour.OrganizationId,
+            state.SeatPlan.OrganizationName,
+            organizationType = "claude_" + state.SeatPlan.PlanType,
+            seat.SeatTier,
+            billingType = "stripe_subscription",
+            seat.DisplayName,
+            fullName = seat.DisplayName,
+            profileFetchedAt = state.Now.ToUnixTimeMilliseconds(),
+            organizationRole = "user",
+        },
+    });
 
     internal sealed record KeyInjection(
         [property: JsonPropertyName("name")] string Name,

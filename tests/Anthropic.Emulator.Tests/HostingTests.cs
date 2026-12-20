@@ -36,6 +36,7 @@ public sealed class HostingTests
             var anthropic = builder.AddAnthropicOrganization("anthropic").WithAdminKey().WithPoolKey("b")
                 .RunAsEmulator(e => e.WithReportingLag(120).WithCreditBalance(5).WithPort(7775).WithDataDir(dir)
                     .WithKey("tangkraft-reader", role: "user").WithProfile("seeded@tangkraft.test")
+                    .WithSeatPlan(new AnthropicSeatPlan("enterprise", Seats: [new("pilot@seat.test", "Test Pilot")]))
                     .WithModel("claude-test-1", 1, 2, 0.1));
             var resource = anthropic.Resource;
             Assert.True(resource.IsEmulated);
@@ -65,6 +66,8 @@ public sealed class HostingTests
             Assert.Contains(seed.Models!, m => m.Id == "claude-test-1");
             Assert.Contains(seed.Models!, m => m.Id == "claude-opus-5-5");
             Assert.Equal("seeded@tangkraft.test", seed.Profiles!.Single().ReferenceId);
+            Assert.Equal("enterprise", seed.SeatPlan!.PlanType);
+            Assert.Equal("pilot@seat.test", Assert.Single(seed.SeatPlan.Seats!).Email);
             Assert.Equal("/data", env["ANTHROPIC_DATA_DIR"]);
 
             // The same keys on the next run: a developer's copied key keeps working.
