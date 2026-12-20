@@ -1,0 +1,22 @@
+{
+  "services": ["claude-code"],
+  "usageEvents": ["api_request"],
+  "toolEvents": ["tool_decision", "tool_result"],
+  "contextEvents": ["user_prompt", "managed_settings_resolved"],
+  "session": "session.id",
+  "subject": ["user.account_uuid", "user.account_id", "user.id"],
+  "email": "user.email",
+  "workspace": "organization.id",
+  "repository": "vcs.repository.url.full",
+  "model": "model",
+  "correlation": ["request_id", "client_request_id"],
+  "duration": "duration_ms",
+  "tool": "tool_name",
+  "tokens": {
+    "input": "input_tokens",
+    "output": "output_tokens",
+    "cacheRead": "cache_read_tokens",
+    "cacheCreation": "cache_creation_tokens"
+  },
+  "content": ["prompt", "prompt_text", "tool_parameters", "tool_input", "tool_result", "response", "response_body"]
+}

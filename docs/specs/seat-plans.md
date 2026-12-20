@@ -169,3 +169,63 @@ the relay still forwards the original bytes. The following routes require a plat
 The default file store appends to `plans.jsonl`. Set `planStorage` to `sqlite` for `plans.db`. Both live in
 the platform data directory and replay the same ordered calls and session mappings on startup. They are
 independent of `state.json` and the §14 usage log. Neither request bodies nor bearer tokens belong in the ledger.
+
+## Receiving plan telemetry (slice 4)
+
+Add a `telemetry` object to each participating plan. For example, replace the hash placeholder with the
+64 hexadecimal digits of SHA-256 over a new high-entropy bearer token's UTF-8 bytes. Supply only that token to
+the exporter. Source ids and hashes must each be unique across plans.
+
+```json
+{
+  "telemetry": {
+    "sources": [
+      { "id": "managed-devices", "profiles": ["claude-code"], "tokenHash": "<sha256-hex>" }
+    ],
+    "repositories": { "https://git.example.test/team/demo.git": "demo-a" },
+    "required": true,
+    "content": "reject",
+    "includeInAllocation": true,
+    "joinWindowSeconds": 300,
+    "graceSeconds": 60
+  }
+}
+```
+
+Discovery advertises the public base URL in `extensions.agentics.telemetry.endpoint`, the union of enabled
+profiles, the two HTTP protocols and whether any plan requires telemetry. The plan id `telemetry` is reserved
+when this receiver is enabled. Send `Authorization: Bearer <token>` to
+`POST /plans/telemetry/v1/{logs|traces|metrics}` with `application/json` or `application/x-protobuf`.
+Plain and gzip bodies have a 4 MiB limit on both wire and expanded bytes. Success returns HTTP 200 with
+an empty OTLP export response. Bad credentials return 401, malformed payloads 400, large bodies 413 and
+unsupported formats 415. Traces and metrics are decoded and acknowledged. Only recognized log events
+contribute to the ledger, avoiding a second charge for aggregate metrics.
+
+The [embedded telemetry profiles](../../src/AIPlatform.Emulator/TelemetryProfiles) select services and events
+and name the allowed fields. Use `claude-code` for the messages client and `codex` for the responses client.
+A source can enable multiple profiles. Its token selects a plan and a source, never an identity. All observations
+are `client-asserted`. An email without a subject resolves to a unique known seat email, otherwise the email is
+the allocation id. Workspace ids are never treated as people. Unidentified usage remains visible in the report.
+The default `content: "reject"` discards prompts, tool arguments, response content and log bodies before writing
+to either store. Explicit `"allow"` retains the profile's named content fields and string log body. A source
+can override the plan setting. Changing it does not erase previously stored data.
+
+Repository matching uses scheme, host, non-default port and case-sensitive path, without credentials,
+query, fragment, trailing slash or final `.git`. A match applies within that plan to the session's earlier
+unattributed and future calls. A per-call project header wins, and an existing explicit session assignment
+prevents an automatic mapping.
+
+The admin `GET /api/v1/plans/{id}/calls` response includes normalized `telemetry`, session tool counts and
+usage-bearing `calls`. Matching request ids within `joinWindowSeconds` (default 300) count once in either
+arrival order. The `joined` observation enriches the lane call without replacing its identity or tokens.
+When the completion has no request id, only a unique unmatched call in the same plan, session and window
+with identical model and token classes and no conflicting identity or workspace qualifies. A different
+request id never uses this fallback. Tool events add counters, never tokens.
+
+Unmatched usage appears as `telemetry-only` with `source: "telemetry"` on the derived call. It participates
+in allocation by default. Set `includeInAllocation: false` to exclude it and any otherwise undiscovered seats
+from billing while keeping the observations for compliance. Allocation lists weighted tokens by source per seat.
+The admin `GET /api/v1/plans/{id}/compliance?from=2026-04-01&to=2026-05-01` uses the allocation date rules.
+Each finding groups calls by principal, session and reason, with count and first/last timestamps. Unmatched
+telemetry gives `bypassed-lane`. Lane usage without a match after `graceSeconds` (default 60) gives
+`missing-telemetry`. The latter also appears in `violations` if `required` is true (default false).

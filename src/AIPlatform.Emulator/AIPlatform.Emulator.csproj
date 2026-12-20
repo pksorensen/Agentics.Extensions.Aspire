@@ -13,6 +13,11 @@
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
   </PropertyGroup>
   <ItemGroup>
+    <!-- Pinned upstream OTLP v1.7.0 messages. No gRPC transport or service stubs. -->
+    <PackageReference Include="Google.Protobuf" Version="3.36.1" />
+    <PackageReference Include="Grpc.Tools" Version="2.83.0" PrivateAssets="all" />
+    <Protobuf Include="Otlp/**/*.proto" ProtoRoot="Otlp" GrpcServices="None" Access="Internal" />
+    <EmbeddedResource Include="TelemetryProfiles/*.json" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.10" />
     <!-- Keep the transitive SQLite and token dependencies off vulnerable versions. -->
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.5" />

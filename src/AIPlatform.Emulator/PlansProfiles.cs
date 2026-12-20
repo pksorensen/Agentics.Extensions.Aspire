@@ -6,7 +6,7 @@ namespace AIPlatform.Emulator;
 
 public sealed record PlanSeat(string PrincipalId, string? Email = null);
 public sealed record PlanConfig(string Id, string Profile, decimal PricePerSeat, string Currency,
-    string? Upstream = null, string Period = "month", PlanSeat[]? Seats = null);
+    string? Upstream = null, string Period = "month", PlanSeat[]? Seats = null, PlanTelemetryConfig? Telemetry = null);
 
 internal sealed record PlanIdentityProfile(string Kind, string[] Subject, string[]? Email, string[]? Workspace,
     string[]? PlanType, string[]? Field, string[]? Session, string? JwksUrl, string? Issuer, string? Audience,

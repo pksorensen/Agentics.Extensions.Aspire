@@ -72,6 +72,17 @@ internal static class Discovery
                 ["id"] = p.Id, ["profile"] = p.Profile, ["baseUrl"] = $"{c.PublicUrl}/plans/{p.Id}",
             }).ToArray());
 
+        var telemetry = c.Plans.Select(p => p.Telemetry).OfType<PlanTelemetryConfig>().ToArray();
+        if (telemetry.Length != 0)
+            agentics["telemetry"] = new JsonObject
+            {
+                ["endpoint"] = $"{c.PublicUrl}/plans/telemetry",
+                ["protocols"] = new JsonArray("http/json", "http/protobuf"),
+                ["profiles"] = new JsonArray(telemetry.SelectMany(t => t.Sources).SelectMany(s => s.Profiles)
+                    .Distinct().Order().Select(name => (JsonNode)name).ToArray()),
+                ["required"] = telemetry.Any(t => t.Required),
+            };
+
         var document = new JsonObject
         {
             ["contract"] = "ai-platform/1",

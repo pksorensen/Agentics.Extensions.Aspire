@@ -17,7 +17,7 @@ using static AIPlatform.Emulator.Tests.PlatformFixture;
 
 namespace AIPlatform.Emulator.Tests;
 
-public sealed class PlanLaneTests : IAsyncDisposable
+public sealed partial class PlanLaneTests : IAsyncDisposable
 {
     private readonly string _dir = NewDataDir();
     private WebApplication? _vendor;
@@ -56,7 +56,8 @@ public sealed class PlanLaneTests : IAsyncDisposable
     }
 
     private HttpClient StartPlatform(bool messages = true, bool verify = false, string storage = "file",
-        PlanSeat[]? seats = null, bool realPort = false)
+        PlanSeat[]? seats = null, bool realPort = false, PlanTelemetryConfig? telemetry = null,
+        System.Security.Cryptography.X509Certificates.X509Certificate2? certificate = null)
     {
         var profile = messages ? "anthropic-seat" : "chatgpt-seat";
         var overrides = new Dictionary<string, object>();
@@ -66,7 +67,7 @@ public sealed class PlanLaneTests : IAsyncDisposable
         var seed = JsonSerializer.Serialize(new
         {
             publicUrl = PlatformUrl, planStorage = storage, planProfiles = overrides,
-            plans = new[] { new PlanConfig("team", profile, 150, "EUR", Origin, Seats: seats) },
+            plans = new[] { new PlanConfig("team", profile, 150, "EUR", Origin, Seats: seats, Telemetry: telemetry) },
         });
         _platform = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
         {
@@ -74,7 +75,9 @@ public sealed class PlanLaneTests : IAsyncDisposable
             b.UseSetting("AIP_DATA_DIR", _dir);
             b.ConfigureLogging(l => l.ClearProviders());
         });
-        if (realPort) _platform.UseKestrel(options => options.Listen(IPAddress.Loopback, 0));
+        if (certificate is not null)
+            _platform.UseKestrel(options => options.Listen(IPAddress.Loopback, 0, listen => listen.UseHttps(certificate)));
+        else if (realPort) _platform.UseKestrel(options => options.Listen(IPAddress.Loopback, 0));
         _platform.ClientOptions.AllowAutoRedirect = false;
         return _platform.CreateClient();
     }
@@ -200,7 +203,9 @@ public sealed class PlanLaneTests : IAsyncDisposable
     }
 
     [Fact, Trait("Category", "RealClient")]
-    public async Task Claude_code_attributes_the_seat_call_to_the_configured_project()
+    public Task Claude_code_attributes_the_seat_call_to_the_configured_project() => RunClaude(null);
+
+    private async Task RunClaude(string? protocol)
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("RUN_CLAUDE_REAL_CLIENT") == "1", "Set RUN_CLAUDE_REAL_CLIENT=1 to run Claude Code.");
         var path = Environment.GetEnvironmentVariable("PATH") ?? "";
@@ -209,7 +214,7 @@ public sealed class PlanLaneTests : IAsyncDisposable
 
         using var vendor = await StartVendor();
         var credentials = await Seat(vendor);
-        using var client = StartPlatform(realPort: true);
+        using var client = StartPlatform(realPort: true, telemetry: protocol is null ? null : Settings());
         Assert.True(client.BaseAddress!.IsLoopback && !client.BaseAddress.IsDefaultPort);
         var account = credentials["oauthAccount"]!;
         var home = Path.Combine(AppContext.BaseDirectory, "claude-" + Guid.NewGuid().ToString("N"));
@@ -235,10 +240,11 @@ public sealed class PlanLaneTests : IAsyncDisposable
             start.Environment["HOME"] = start.Environment["TMPDIR"] = start.Environment["CLAUDE_CONFIG_DIR"] = home;
             start.Environment["CLAUDE_CODE_OAUTH_TOKEN"] = (string)credentials["accessToken"]!;
             start.Environment["ANTHROPIC_BASE_URL"] = client.BaseAddress!.GetLeftPart(UriPartial.Authority) + "/plans/team";
-            start.Environment["ANTHROPIC_CUSTOM_HEADERS"] = "x-aip-project: demo-a";
+            if (protocol is null) start.Environment["ANTHROPIC_CUSTOM_HEADERS"] = "x-aip-project: demo-a";
+            else await ConfigureClaudeTelemetry(start, client, protocol, ct);
             start.Environment["HTTPS_PROXY"] = start.Environment["HTTP_PROXY"] = "http://127.0.0.1:9";
             start.Environment["NO_PROXY"] = "127.0.0.1,localhost";
-            start.Environment["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1";
+            if (protocol is null) start.Environment["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1";
             using var process = Process.Start(start)!;
             process.StandardInput.Close();
             var stdout = process.StandardOutput.ReadToEndAsync(ct);
@@ -247,7 +253,18 @@ public sealed class PlanLaneTests : IAsyncDisposable
             finally { if (!process.HasExited) process.Kill(entireProcessTree: true); }
             Assert.True(process.ExitCode == 0, $"claude exited {process.ExitCode}: {await stderr} {await stdout}");
             var id = (string)account["accountUuid"]!;
-            var calls = (await Inspect(client))["calls"]!.AsArray();
+            var report = await Inspect(client);
+            var calls = report["calls"]!.AsArray();
+            if (protocol is not null)
+            {
+                var lane = Assert.Single(calls, c => (string?)c!["source"] == "lane")!;
+                Assert.Equal(id, (string?)lane["principalId"]);
+                Assert.Equal("demo-a", (string?)lane["project"]);
+                Assert.Equal("repository", (string?)lane["attributionSource"]);
+                Assert.Contains(report["telemetry"]!.AsArray(), t => (string?)t!["disposition"] == "joined"
+                    && (string?)t["correlationId"] == (string?)lane["correlationId"] && lane["correlationId"] is not null);
+                return;
+            }
             Assert.Single(calls, c => (string?)c!["principalId"] == id && (string?)c["project"] == "demo-a"
                 && (string?)c["attributionSource"] == "header" && (decimal)c["weightedTokens"]! > 0);
         }

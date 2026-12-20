@@ -1,0 +1,24 @@
+{
+  "services": ["codex_exec", "codex", "codex_cli_rs"],
+  "usageEvents": ["codex.sse_event", "codex.api_request"],
+  "eventFilters": { "codex.sse_event": { "event.kind": "response.completed" } },
+  "toolEvents": ["codex.tool_result", "codex.tool_decision"],
+  "contextEvents": ["codex.user_prompt", "codex.conversation_starts"],
+  "session": "conversation.id",
+  "subject": ["user.id"],
+  "email": "user.email",
+  "workspace": "user.account_id",
+  "repository": "vcs.repository.url.full",
+  "model": "model",
+  "correlation": ["request_id", "client_request_id"],
+  "duration": "duration_ms",
+  "tool": "tool_name",
+  "tokens": {
+    "input": "input_token_count",
+    "output": "output_token_count",
+    "cacheRead": "cached_token_count",
+    "cacheCreation": "cache_write_token_count",
+    "inputIncludesCacheRead": true
+  },
+  "content": ["prompt", "arguments", "output", "response", "response_body"]
+}

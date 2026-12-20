@@ -33,6 +33,7 @@ internal static class Plans
         var profiles = config.Plans.ToDictionary(p => p.Id, p => PlanProfile.Load(config, p));
         var ledger = app.Services.GetRequiredService<PlanLedger>();
         var clients = app.Services.GetRequiredService<IHttpClientFactory>();
+        PlanOtlp.Map(app, config, profiles, ledger);
         app.Map("/plans/{planId}/{**path}", async (HttpContext context) =>
         {
             var id = (string)context.Request.RouteValues["planId"]!;
@@ -57,11 +58,15 @@ internal static class Plans
         api.MapGet("/{planId}/calls", (HttpContext c, string planId) =>
         {
             if (!profiles.ContainsKey(planId)) return Problem.NotFound(c, "Unknown plan.");
-            var all = ledger.Snapshot(planId).Calls;
+            var snapshot = ledger.Snapshot(planId);
+            var all = snapshot.Calls;
             var diagnostics = all.Where(call => call.Tokens is null).ToArray();
             return Results.Json(new
             {
                 calls = all.Where(call => call.Tokens is not null), diagnostics, nonUsageCount = diagnostics.Length,
+                snapshot.Telemetry,
+                sessions = snapshot.Telemetry.Where(t => t.SessionId is not null).GroupBy(t => t.SessionId)
+                    .Select(g => new { sessionId = g.Key, toolCalls = g.Sum(t => t.ToolCalls) }),
             });
         });
         api.MapPut("/sessions/{sessionId}", async (HttpContext c, string sessionId) =>
@@ -73,15 +78,19 @@ internal static class Plans
             ledger.Append(new PlanSession(sessionId, project.Trim()));
             return Results.NoContent();
         });
-        api.MapGet("/{planId}/allocation", (HttpContext c, string planId) =>
+        api.MapGet("/{planId}/allocation", (HttpContext c, string planId) => Report(c, planId, false));
+        api.MapGet("/{planId}/compliance", (HttpContext c, string planId) => Report(c, planId, true));
+
+        IResult Report(HttpContext c, string planId, bool compliance)
         {
             var plan = config.Plans.Find(p => p.Id == planId);
             if (plan is null) return Problem.NotFound(c, "Unknown plan.");
             var month = Time.MonthStart(DateTimeOffset.UtcNow);
             if (!Bound(c, "from", month, out var from) || !Bound(c, "to", month.AddMonths(1), out var to) || from >= to)
                 return Problem.Invalid(c, "Expected from < to, as ISO dates or timestamps.");
-            return Results.Json(Allocation(plan, ledger.Snapshot(planId), from, to));
-        });
+            var snapshot = ledger.Snapshot(planId);
+            return Results.Json(compliance ? Compliance(plan, snapshot, from, to) : Allocation(plan, snapshot, from, to));
+        }
     }
 
     private static bool Bound(HttpContext c, string name, DateTimeOffset fallback, out DateTimeOffset date)
@@ -104,12 +113,32 @@ internal static class Plans
         return periods;
     }
 
+    private static object Compliance(PlanConfig plan, PlanSnapshot snapshot, DateTimeOffset from, DateTimeOffset to)
+    {
+        var cutoff = DateTimeOffset.UtcNow.AddSeconds(-(plan.Telemetry?.GraceSeconds ?? 60));
+        var required = plan.Telemetry?.Required == true;
+        var findings = snapshot.Calls.Where(c => c.At >= from && c.At < to && c.Tokens is not null &&
+                (c.Source == "telemetry" || (!c.Joined && c.At <= cutoff)))
+            .GroupBy(c => new { c.PrincipalId, c.SessionId, reason = c.Source == "telemetry" ? "bypassed-lane" : "missing-telemetry" })
+            .Select(g => new
+            {
+                g.Key.PrincipalId, g.Key.SessionId, g.Key.reason, count = g.Count(),
+                first = g.Min(c => c.At), last = g.Max(c => c.At),
+            }).ToArray();
+        return new
+        {
+            plan = plan.Id, from, to, required, findings,
+            violations = findings.Where(f => required && f.reason == "missing-telemetry"),
+        };
+    }
+
     private sealed record ProjectAllocation(string Project, decimal WeightedTokens, decimal Share, decimal Amount);
 
     private static object Allocation(PlanConfig plan, PlanSnapshot snapshot, DateTimeOffset from, DateTimeOffset to)
     {
         var price = plan.PricePerSeat * Periods(from, to);
-        var usage = snapshot.Calls.Where(c => c.At >= from && c.At < to && c.Tokens is not null && c.Confidence != "invalid")
+        var usage = snapshot.Calls.Where(c => c.At >= from && c.At < to && c.Tokens is not null && c.Confidence != "invalid"
+                && (c.Source != "telemetry" || plan.Telemetry?.IncludeInAllocation != false))
             .ToLookup(c => c.PrincipalId);
         var seats = snapshot.Seats.Select(seat =>
         {
@@ -129,7 +158,9 @@ internal static class Plans
                 shares += share;
                 amounts += amount;
             }
-            return new { seat.PrincipalId, seat.Email, weightedTokens = total, projects };
+            var sources = usage[seat.PrincipalId].GroupBy(c => c.Source)
+                .Select(g => new { source = g.Key, weightedTokens = g.Sum(c => c.WeightedTokens) });
+            return new { seat.PrincipalId, seat.Email, weightedTokens = total, projects, sources };
         }).ToArray();
         var projects = seats.SelectMany(s => s.projects).GroupBy(p => p.Project).Select(g => new
         {
