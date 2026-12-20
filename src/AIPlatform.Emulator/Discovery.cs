@@ -66,6 +66,12 @@ internal static class Discovery
             };
         if (McpProxy.Describe(c) is { } mcp) agentics["mcp"] = mcp;
 
+        if (c.Plans.Count > 0)
+            agentics["plans"] = new JsonArray(c.Plans.Select(p => (JsonNode)new JsonObject
+            {
+                ["id"] = p.Id, ["profile"] = p.Profile, ["baseUrl"] = $"{c.PublicUrl}/plans/{p.Id}",
+            }).ToArray());
+
         var document = new JsonObject
         {
             ["contract"] = "ai-platform/1",

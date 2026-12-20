@@ -1,0 +1,23 @@
+{
+  "origin": "https://chatgpt.com",
+  "identity": {
+    "kind": "jwt",
+    "issuer": "https://auth.openai.com",
+    "audience": "https://api.openai.com/v1",
+    "subject": ["sub"],
+    "email": ["https://api.openai.com/profile", "email"],
+    "workspace": ["https://api.openai.com/auth", "chatgpt_account_id"],
+    "planType": ["https://api.openai.com/auth", "chatgpt_plan_type"]
+  },
+  "usage": "responses",
+  "quota": [
+    { "window": "5h", "utilization": "x-codex-primary-used-percent", "percent": true, "resetAt": "x-codex-primary-reset-at" },
+    { "window": "7d", "utilization": "x-codex-secondary-used-percent", "percent": true, "resetAt": "x-codex-secondary-reset-at" }
+  ],
+  "correlationHeaders": ["x-client-request-id", "x-request-id", "request-id"],
+  "sessionHeaders": ["session-id", "session_id", "conversation_id", "thread-id"],
+  "weights": {
+    "*": { "input": 0.2, "output": 1, "cacheRead": 0.02, "cacheCreation": 0.2 }
+  },
+  "stripHeaders": ["x-aip-project"]
+}

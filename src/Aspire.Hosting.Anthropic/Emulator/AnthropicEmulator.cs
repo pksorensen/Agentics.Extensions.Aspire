@@ -129,6 +129,13 @@ public static class AnthropicEmulatorExtensions
         api.MapGet("/ledger", (AnthropicState state) => state.Ledger);
 
         api.MapGet("/seats", (AnthropicState state) => state.Seats);
+        // Optional plan-lane verification. Only the bearer presented to this endpoint identifies the seat.
+        api.MapPost("/seats/introspect", (HttpContext http, AnthropicState state) =>
+            http.Request.Headers["x-api-key"].ToString().Length == 0 &&
+            Presented(http).Key is { } token && state.FindSeat(token) is { } seat
+                ? Results.Ok(new { active = true, sub = seat.AccountUuid, seat.Email,
+                    workspace = state.Behaviour.OrganizationId, planType = state.SeatPlan.PlanType })
+                : Results.Ok(new { active = false }));
         api.MapGet("/seat-calls", (AnthropicState state) => state.SeatCalls);
         api.MapPost("/seats", (AnthropicSeatSeed body, AnthropicState state) =>
         {

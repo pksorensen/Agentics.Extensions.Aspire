@@ -111,3 +111,61 @@ customer-side deployment later (relay, usage and quota capture, telemetry forwar
 3. Plan lane + ledger + allocation in the platform emulator, storage abstraction.
 4. OTLP receive + normalisation + compliance.
 5. `Plans()` API, generated client files, example 15.
+
+## Running the plan lane in AIPlatform.Emulator (slice 3)
+
+Add these members to the platform's `AIP_EMULATOR_JSON` or `AIP_EMULATOR_CONFIG` document. The example uses
+local vendor emulators. Replace the origins with the addresses in your environment.
+
+```json
+{
+  "planStorage": "file",
+  "plans": [
+    {
+      "id": "team", "profile": "anthropic-seat", "upstream": "http://127.0.0.1:7301",
+      "period": "month", "pricePerSeat": 150, "currency": "EUR",
+      "seats": [{ "principalId": "00000000-0000-4000-8000-000000000001", "email": "pilot@seat.test" }]
+    },
+    {
+      "id": "business", "profile": "chatgpt-seat", "upstream": "http://127.0.0.1:7302",
+      "period": "month", "pricePerSeat": 30, "currency": "EUR"
+    }
+  ],
+  "planProfiles": {
+    "chatgpt-seat": { "identity": { "jwksUrl": "http://127.0.0.1:7302/.well-known/jwks.json" } },
+    "anthropic-seat": { "identity": { "introspectionUrl": "http://127.0.0.1:7301/_emulator/seats/introspect" } }
+  }
+}
+```
+
+Omitting `upstream` selects the real origin in the profile. Only configure trusted destinations. The relay
+forwards vendor credentials, and optional introspection POSTs the bearer to the configured endpoint. The
+emulator returns `active`, `sub`, `email`, `workspace` and `planType`. Without verification endpoints, both built-ins use
+client-asserted identities. The JWT profile checks RS256, lifetime and the configured issuer and audience.
+Verification failures are labelled invalid and the vendor still decides whether to accept the call.
+
+The [embedded profiles](../../src/AIPlatform.Emulator/Profiles) are also examples of complete custom profile
+documents. Under `planProfiles`, a new name defines a profile and an existing name overrides fields recursively
+(arrays replace). Claim and metadata paths are arrays of literal property names, including any URL-shaped keys.
+Weights use the exact model first, then the longest matching family substring, then `*`. Input excludes cache
+reads and cache creation. Quota utilization is a fraction and reset times are UTC timestamps.
+
+Discovery lists only `id`, `profile` and `baseUrl` under `extensions.agentics.plans`. Append the vendor path
+to that base, for example `/plans/team/v1/messages` or `/plans/business/backend-api/codex/responses`.
+Request inspection reads at most 32 MiB of decompressed content. If decoding fails or exceeds that size,
+the relay still forwards the original bytes. The following routes require a platform admin bearer.
+
+- `GET /api/v1/plans` lists settings and known seats. The first observation of a principal discovers its seat.
+- `GET /api/v1/plans/{id}/calls` separates usage-bearing `calls` from `diagnostics` and `nonUsageCount`.
+  Only identified seats with verified or client-asserted confidence contribute to allocation.
+- `PUT /api/v1/plans/sessions/{sessionId}` with `{"project":"demo-a"}` assigns future calls and earlier
+  unattributed calls for that session. An explicit `x-aip-project` always wins and is stripped on relay.
+- `GET /api/v1/plans/{id}/allocation?from=2026-04-01&to=2026-04-16` uses a half-open UTC range, defaulting to
+  the full current calendar month. Each month contributes the fraction of its duration covered by the range.
+  The example costs half a monthly seat price. Shares use weighted usage over the entire range. All known seats
+  count for the range, with idle seats fully unattributed. Amounts retain decimal precision and the largest
+  share absorbs rounding residue. The top-level projects sum amounts and weighted tokens across seats.
+
+The default file store appends to `plans.jsonl`. Set `planStorage` to `sqlite` for `plans.db`. Both live in
+the platform data directory and replay the same ordered calls and session mappings on startup. They are
+independent of `state.json` and the §14 usage log. Neither request bodies nor bearer tokens belong in the ledger.

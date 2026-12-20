@@ -10,6 +10,7 @@ var builder = WebApplication.CreateBuilder(args);
 
 // Read when services are resolved, not here, so a test host can swap settings and handlers.
 builder.Services.AddSingleton(sp => EmulatorConfig.Load(sp.GetRequiredService<IConfiguration>()));
+builder.Services.AddPlans();
 builder.Services.AddSingleton<PlatformStore>();
 builder.Services.AddSingleton<SigningKey>();
 builder.Services.AddSingleton<TokenService>();
@@ -106,6 +107,7 @@ Discovery.Map(app);
 if (config.Brokered) Broker.Map(app); else Identity.Map(app);
 ControlPlane.Map(app);
 DataPlane.Map(app);
+Plans.Map(app, config);
 AgenticsExtensions.Map(app);
 
 app.Run();

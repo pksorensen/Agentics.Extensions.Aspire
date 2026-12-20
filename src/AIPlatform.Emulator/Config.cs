@@ -24,6 +24,9 @@ public sealed class EmulatorConfig
     public List<ClientConfig> Clients { get; set; } = [];
     public Dictionary<string, TierConfig> Tiers { get; set; } = [];
     public List<UpstreamConfig> Upstreams { get; set; } = [];
+    public List<PlanConfig> Plans { get; set; } = [];
+    public Dictionary<string, JsonObject> PlanProfiles { get; set; } = [];
+    public string PlanStorage { get; set; } = "file";
     public List<ModelConfig> Models { get; set; } = [];
 
     /// <summary>The <c>anthropic-beta</c> values the platform allows (spec §9.1); null: the default list of
