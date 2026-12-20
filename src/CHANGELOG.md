@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.2](https://github.com/pksorensen/Agentics.Extensions.Aspire/compare/v0.7.1...v0.7.2) (2026-12-20)
+
+
+### Bug Fixes
+
+* **scaleway:** bind an emulator by its endpoint, so a platform in a container reaches it ([5dea9d6](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/5dea9d618916f7312e4adde4bf849e8181dff136))
+
 ## [0.7.1](https://github.com/pksorensen/Agentics.Extensions.Aspire/compare/v0.7.0...v0.7.1) (2026-12-19)
 
 
