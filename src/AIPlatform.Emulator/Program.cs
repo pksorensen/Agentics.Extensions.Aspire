@@ -7,6 +7,9 @@ using AIPlatform.Emulator.Native;
 // from AIP_EMULATOR_JSON (written by Aspire.Hosting.AI) or a file named by AIP_EMULATOR_CONFIG.
 
 var builder = WebApplication.CreateBuilder(args);
+using var planCertificate = builder.Configuration["AIP_PLAN_CA_PATH"] is { } path ? PlanHttps.Create(path) : null;
+if (planCertificate is not null)
+    builder.WebHost.ConfigureKestrel(k => k.ConfigureHttpsDefaults(https => https.ServerCertificate = planCertificate));
 
 // Read when services are resolved, not here, so a test host can swap settings and handlers.
 builder.Services.AddSingleton(sp => EmulatorConfig.Load(sp.GetRequiredService<IConfiguration>()));

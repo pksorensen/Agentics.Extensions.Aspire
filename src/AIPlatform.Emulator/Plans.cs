@@ -34,6 +34,15 @@ internal static class Plans
         var ledger = app.Services.GetRequiredService<PlanLedger>();
         var clients = app.Services.GetRequiredService<IHttpClientFactory>();
         PlanOtlp.Map(app, config, profiles, ledger);
+        foreach (var plan in config.Plans.Where(p => p.Profile == "chatgpt-seat" && p.Policy is not null))
+        {
+            var bundle = Bundle(plan, config.PublicUrl!);
+            app.MapGet($"/plans/{plan.Id}/codex/config/bundle", () => Results.Json(bundle));
+            // Emulated clients can test policy without writing system requirements.
+            // Live lanes continue to relay the vendor's own managed policy unchanged.
+            if (plan.Emulated)
+                app.MapGet($"/plans/{plan.Id}/backend-api/wham/config/bundle", () => Results.Json(bundle));
+        }
         app.Map("/plans/{planId}/{**path}", async (HttpContext context) =>
         {
             var id = (string)context.Request.RouteValues["planId"]!;
@@ -91,6 +100,23 @@ internal static class Plans
             var snapshot = ledger.Snapshot(planId);
             return Results.Json(compliance ? Compliance(plan, snapshot, from, to) : Allocation(plan, snapshot, from, to));
         }
+    }
+
+    private static object Bundle(PlanConfig plan, string origin)
+    {
+        var policy = plan.Policy!;
+        var defaults = policy.ReasoningEffort is { } effort
+            ? $"model_reasoning_effort = {JsonSerializer.Serialize(effort)}\n" : "";
+        var requirements = policy.SandboxModes is { } modes
+            ? $"allowed_sandbox_modes = {JsonSerializer.Serialize(modes)}\n" : "";
+        if (plan.Telemetry?.Required == true)
+            requirements += Agentics.Plans.CodexTelemetry.Toml(policy.TelemetryOrigin ?? origin);
+
+        object Layer(string contents) => new
+        {
+            enterprise_managed = contents.Length == 0 ? [] : new[] { new { id = plan.Id, name = plan.Id, contents } },
+        };
+        return new { config_toml = Layer(defaults), requirements_toml = Layer(requirements) };
     }
 
     private static bool Bound(HttpContext c, string name, DateTimeOffset fallback, out DateTimeOffset date)

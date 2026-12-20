@@ -10,6 +10,18 @@ namespace Aspire.Hosting;
 /// </summary>
 public static class AIGatewayAnthropicOrganizationExtensions
 {
+    /// <summary>Use the real vendor origin for subscription plans without an API key.</summary>
+    public static IResourceBuilder<AIGatewayResource> WithAnthropic(this IResourceBuilder<AIGatewayResource> gateway,
+        Action<AnthropicOptions> configure)
+    {
+        var options = new AnthropicOptions();
+        configure(options);
+        if (options.ModelBuilder.Models.Count > 0 || options.PlanBuilder.Items.Count == 0)
+            throw new DistributedApplicationException("Use the keyed overload for API models.");
+        gateway.AddPlans(options.PlanBuilder.Items, null);
+        return gateway;
+    }
+
     /// <summary>
     /// Adds Anthropic as upstream <paramref name="name"/>, with the origin and keys of an
     /// <c>AddAnthropicOrganization(...)</c> resource.
@@ -39,9 +51,12 @@ public static class AIGatewayAnthropicOrganizationExtensions
         var app = gateway.ApplicationBuilder;
         ParameterResource? ownAdmin = null;
 
+        var plansOnly = false;
         gateway.WithAnthropic(app.CreateResourceBuilder(resource.ApiKey), a =>
         {
+            a.Organization = resource;
             configure(a);
+            plansOnly = a.ModelBuilder.Models.Count == 0 && a.PlanBuilder.Items.Count > 0;
             if (a.Origin is not null || a.AdminUrl is not null)
                 throw new DistributedApplicationException(
                     $"Upstream '{name}' takes its URLs from Anthropic resource '{resource.Name}': leave Origin and AdminUrl unset.");
@@ -50,6 +65,7 @@ public static class AIGatewayAnthropicOrganizationExtensions
             // A stand-in only until the binding below takes over: the verb wants an absolute URL.
             a.Origin = resource.UrlLiteral ?? AIGatewayAnthropicExtensions.DefaultOrigin;
         }, name);
+        if (plansOnly) return gateway;
 
         ParameterResource? Admin() => ownAdmin is { } own ? resource.Current(own) : resource.AdminKey;
 

@@ -8,6 +8,18 @@ namespace Aspire.Hosting;
 /// <c>Agentics.Extensions.Aspire.OpenAIOrganization</c>): the real API, or its emulator under <c>RunAsEmulator</c>.</summary>
 public static class AIGatewayOpenAIOrganizationExtensions
 {
+    /// <summary>Use the real vendor origin for subscription plans without an API key.</summary>
+    public static IResourceBuilder<AIGatewayResource> WithOpenAIOrganization(this IResourceBuilder<AIGatewayResource> gateway,
+        Action<OpenAIOptions> configure)
+    {
+        var options = new OpenAIOptions();
+        configure(options);
+        if (options.ModelBuilder.Models.Count > 0 || options.PlanBuilder.Items.Count == 0)
+            throw new DistributedApplicationException("Use the keyed overload for API models.");
+        gateway.AddPlans(options.PlanBuilder.Items, null);
+        return gateway;
+    }
+
     /// <summary>
     /// Adds OpenAI as upstream <paramref name="name"/>, with the address and keys of an <c>AddOpenAIOrganization(...)</c>
     /// resource: the real API, or under <c>RunAsEmulator</c> the local emulator with its seeded project key and admin
@@ -40,9 +52,12 @@ public static class AIGatewayOpenAIOrganizationExtensions
         var app = gateway.ApplicationBuilder;
         IResourceBuilder<ParameterResource>? ownAdminKey = null;
 
+        var plansOnly = false;
         gateway.WithOpenAI(app.CreateResourceBuilder(resource.ApiKey), o =>
         {
+            o.Organization = resource;
             configure(o);
+            plansOnly = o.ModelBuilder.Models.Count == 0 && o.PlanBuilder.Items.Count > 0;
             if (o.ApiUrl is not null || o.AdminUrl is not null)
                 throw new DistributedApplicationException(
                     $"Upstream '{name}' takes its URL from OpenAI organisation '{resource.Name}': leave ApiUrl and AdminUrl unset.");
@@ -52,6 +67,7 @@ public static class AIGatewayOpenAIOrganizationExtensions
             // A stand-in only until the binding below takes over: the verb wants an absolute URL.
             o.ApiUrl = resource.UrlLiteral ?? OpenAIOrganizationResource.ApiUrl;
         }, name);
+        if (plansOnly) return gateway;
 
         var upstreams = gateway.Resource.Upstreams;
         var withAdmin = upstreams.Single(u => u.Id == name).Native?.AdminKey is not null;

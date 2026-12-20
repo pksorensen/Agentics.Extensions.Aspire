@@ -107,6 +107,7 @@ public static class AIGatewayHostingExtensions
             runner = container;
         }
 
+        gateway.Resource.EmulatorDataDir = dataDir;
         gateway.Resource.Emulator = runner.Resource;
         foreach (var dependency in gateway.Resource.Dependencies) AddWait(runner.Resource, app, dependency);
 
@@ -658,8 +659,12 @@ public static class AIGatewayHostingExtensions
             }
         }).ToList();
 
+        if (gateway.Plans.Any(p => !p.IsClaude))
+            ctx.EnvironmentVariables["AIP_PLAN_CA_PATH"] = Path.Combine(container ? "/data" : dataDir, "plan-ca.pem");
         var config = new AIPlatformEmulatorConfig
         {
+            PlanStorage = gateway.Plans.Count == 0 ? null : gateway.PlanStorage == PlanStorage.Sqlite ? "sqlite" : "file",
+            Plans = await AIPlanExtensions.ConfigAsync(gateway, tokens, ctx.CancellationToken).ConfigureAwait(false),
             PublicUrl = publicUrl,
             DataDir = container ? "/data" : dataDir,
             Platform = new AIPlatformInfo(options.Name, options.Operator, "twin", portals.FirstOrDefault()),

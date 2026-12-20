@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- Explicit marker for Aspire CLIs predating package-based AppHost discovery. -->
+    <IsAspireHost>true</IsAspireHost>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <UserSecretsId>agentics-seat-plans-sample</UserSecretsId>
+    <DefaultItemExcludes>$(DefaultItemExcludes);.local/**</DefaultItemExcludes>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Aspire.Hosting.AppHost" Version="17.0.1" />
+    <PackageReference Include="Aspire.Hosting.Dotnet" Version="17.0.1" />
+    <ProjectReference Include="../../src/Aspire.Hosting.AI/Aspire.Hosting.AI.csproj" IsAspireProjectResource="false" />
+    <ProjectReference Include="../../src/AIPlatform.Emulator/AIPlatform.Emulator.csproj" />
+    <ProjectReference Include="../../src/Anthropic.Emulator/Anthropic.Emulator.csproj" />
+    <ProjectReference Include="../../src/OpenAIOrganization.Emulator/OpenAIOrganization.Emulator.csproj" />
+  </ItemGroup>
+</Project>

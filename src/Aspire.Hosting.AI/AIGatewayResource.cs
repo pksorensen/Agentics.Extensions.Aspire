@@ -43,6 +43,11 @@ public sealed class AIGatewayResource : Resource
 
     internal AIGatewayEmulatorOptions? Options { get; set; }
 
+    internal List<SeatPlanBuilder> Plans { get; } = [];
+    internal PlanStorage PlanStorage { get; set; }
+    internal PlanTelemetryBuilder? PlanTelemetry { get; set; }
+    internal string? EmulatorDataDir { get; set; }
+
     internal List<AIPlatformUser> Users { get; } = [];
     internal Dictionary<string, AIPlatformTier> Tiers { get; } = new(StringComparer.Ordinal)
     {

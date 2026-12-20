@@ -92,6 +92,17 @@ public sealed class AnthropicModelBuilder
 [AspireExport(ExposeMethods = true)]
 public sealed class AnthropicOptions
 {
+    internal AnthropicPlanBuilder PlanBuilder { get; } = new();
+    internal AnthropicOrganizationResource? Organization { get; set; }
+
+    /// <summary>Add subscription plans independently of metered API models.</summary>
+    [AspireExportIgnore(Reason = "C# plan builder.")]
+    public AnthropicOptions Plans(Action<AnthropicPlanBuilder> configure)
+    {
+        configure(PlanBuilder);
+        return this;
+    }
+
     internal AnthropicModelBuilder ModelBuilder { get; } = new();
     internal List<IResourceBuilder<ParameterResource>> PolyglotPool { get; } = [];
 
@@ -255,6 +266,11 @@ public static class AIGatewayAnthropicExtensions
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         var options = new AnthropicOptions();
         configure(options);
+        if (options.PlanBuilder.Items.Count > 0)
+        {
+            gateway.AddPlans(options.PlanBuilder.Items, options.Organization);
+            if (options.ModelBuilder.Models.Count == 0) return gateway;
+        }
         var keys = options.UpstreamKeys ?? AnthropicUpstreamKeys.Shared;
         var origin = Origin(options.Origin);
         if (options.ModelBuilder.Models.Count == 0)

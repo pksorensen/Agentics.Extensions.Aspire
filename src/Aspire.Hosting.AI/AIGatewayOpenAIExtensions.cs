@@ -134,6 +134,17 @@ public sealed class OpenAIModelBuilder
 [AspireExport(ExposeMethods = true)]
 public sealed class OpenAIOptions
 {
+    internal OpenAIPlanBuilder PlanBuilder { get; } = new();
+    internal OpenAIOrganizationResource? Organization { get; set; }
+
+    /// <summary>Add subscription plans independently of metered API models.</summary>
+    [AspireExportIgnore(Reason = "C# plan builder.")]
+    public OpenAIOptions Plans(Action<OpenAIPlanBuilder> configure)
+    {
+        configure(PlanBuilder);
+        return this;
+    }
+
     internal OpenAIModelBuilder ModelBuilder { get; } = new();
 
     /// <summary>An OpenAI admin key (<c>sk-admin-…</c>), a secret parameter. Needed for every mode but
@@ -263,6 +274,11 @@ public static class AIGatewayOpenAIExtensions
         ArgumentNullException.ThrowIfNull(configure);
         var options = new OpenAIOptions();
         configure(options);
+        if (options.PlanBuilder.Items.Count > 0)
+        {
+            gateway.AddPlans(options.PlanBuilder.Items, options.Organization);
+            if (options.ModelBuilder.Models.Count == 0) return gateway;
+        }
         var keys = options.UpstreamKeys ?? OpenAIUpstreamKeys.Shared;
         if (options.ModelBuilder.Models.Count == 0)
             throw new DistributedApplicationException($"Upstream '{name}' offers no models: add them with o.Models(m => m.Add(\"chat-fast\", \"gpt-6.1-terra\")).");

@@ -57,7 +57,7 @@ public sealed partial class PlanLaneTests : IAsyncDisposable
 
     private HttpClient StartPlatform(bool messages = true, bool verify = false, string storage = "file",
         PlanSeat[]? seats = null, bool realPort = false, PlanTelemetryConfig? telemetry = null,
-        System.Security.Cryptography.X509Certificates.X509Certificate2? certificate = null)
+        System.Security.Cryptography.X509Certificates.X509Certificate2? certificate = null, PlanPolicy? policy = null, bool emulated = false)
     {
         var profile = messages ? "anthropic-seat" : "chatgpt-seat";
         var overrides = new Dictionary<string, object>();
@@ -67,7 +67,7 @@ public sealed partial class PlanLaneTests : IAsyncDisposable
         var seed = JsonSerializer.Serialize(new
         {
             publicUrl = PlatformUrl, planStorage = storage, planProfiles = overrides,
-            plans = new[] { new PlanConfig("team", profile, 150, "EUR", Origin, Seats: seats, Telemetry: telemetry) },
+            plans = new[] { new PlanConfig("team", profile, 150, "EUR", Origin, Seats: seats, Telemetry: telemetry, Policy: policy, Emulated: emulated) },
         });
         _platform = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
         {

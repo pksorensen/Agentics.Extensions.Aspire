@@ -6,7 +6,10 @@ namespace AIPlatform.Emulator;
 
 public sealed record PlanSeat(string PrincipalId, string? Email = null);
 public sealed record PlanConfig(string Id, string Profile, decimal PricePerSeat, string Currency,
-    string? Upstream = null, string Period = "month", PlanSeat[]? Seats = null, PlanTelemetryConfig? Telemetry = null);
+    string? Upstream = null, string Period = "month", PlanSeat[]? Seats = null, PlanTelemetryConfig? Telemetry = null,
+    bool Emulated = false, PlanPolicy? Policy = null);
+
+public sealed record PlanPolicy(string[]? SandboxModes = null, string? ReasoningEffort = null, string? TelemetryOrigin = null);
 
 internal sealed record PlanIdentityProfile(string Kind, string[] Subject, string[]? Email, string[]? Workspace,
     string[]? PlanType, string[]? Field, string[]? Session, string? JwksUrl, string? Issuer, string? Audience,
@@ -50,6 +53,14 @@ internal sealed record PlanProfile(string Origin, PlanIdentityProfile Identity, 
         if (config.PlanProfiles.TryGetValue(plan.Profile, out var overrides)) Merge(doc, overrides);
         var profile = doc.Deserialize<PlanProfile>(EmulatorConfig.ReadOptions)!;
         if (plan.Upstream is not null) profile = profile with { Origin = plan.Upstream };
+        // Verification belongs to this lane, even when another lane uses the same profile against a live vendor.
+        if (plan.Emulated)
+        {
+            var root = plan.Upstream?.TrimEnd('/') ?? throw new InvalidOperationException("Missing emulator origin.");
+            profile = profile with { Identity = profile.Identity.Kind == "jwt"
+                ? profile.Identity with { JwksUrl = root + "/.well-known/jwks.json" }
+                : profile.Identity with { IntrospectionUrl = root + "/_emulator/seats/introspect" } };
+        }
         var identity = profile.Identity;
         if (!Ids.IsId(plan.Id) || !Ids.IsId(plan.Profile) || plan.Period != "month" || plan.PricePerSeat < 0 ||
             string.IsNullOrWhiteSpace(plan.Currency) || plan.Seats?.Any(s => string.IsNullOrWhiteSpace(s.PrincipalId)) == true ||

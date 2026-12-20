@@ -24,6 +24,7 @@
     <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
     <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.25.0" />
     <PackageReference Include="ZstdSharp.Port" Version="0.8.8" />
+    <Compile Include="../Aspire.Hosting.AI/CodexTelemetry.cs" Link="CodexTelemetry.cs" />
     <EmbeddedResource Include="Profiles/*.json" />
     <InternalsVisibleTo Include="AIPlatform.Emulator.Tests" />
   </ItemGroup>
