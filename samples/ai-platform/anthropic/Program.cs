@@ -15,6 +15,10 @@ using Microsoft.Extensions.Configuration;
 // consumer: apps only ever see aip_ keys.
 var builder = DistributedApplication.CreateBuilder(args);
 var config = builder.Configuration.GetSection("Anthropic");
+var emulated = config.GetValue("Emulated", false);
+var planType = (config["Plan"] ?? "").Trim().ToLowerInvariant();
+if (planType is not ("" or "team" or "enterprise"))
+    throw new InvalidOperationException($"Anthropic:Plan is '{config["Plan"]}'. Use an empty value, team or enterprise.");
 
 var kitSource = Environment.GetEnvironmentVariable("AGENTICS_KIT_SOURCE") is { Length: > 0 } envKit
     ? envKit
@@ -45,6 +49,18 @@ void Anthropic(AnthropicOptions a)
         .Add("chat-fast", "claude-haiku-5-5", openAIChat: true)
         .Add("chat", "claude-sonnet-5-5")
         .Add("chat-large", "claude-opus-5-5"));
+    if (planType.Length > 0) a.Plans(p =>
+    {
+        // Demo prices, including enterprise; these are not vendor quotes.
+        var plan = (planType == "enterprise"
+            ? p.ClaudeEnterprise("claude-team", seatPrice: 150m)
+            : p.ClaudeTeam("claude-team", seatPrice: 150m))
+            .Project("demo-a", "https://git.example.test/tangkraft/demo-a");
+        // Emulation seeds vendor identities. Live mode is an email-only demo roster:
+        // replace the generated principal ids with real vendor ids before billing.
+        plan.Seat("mikkel.lund@tangkraft.test", emulated ? "Mikkel Lund" : "mikkel.lund@tangkraft.test")
+            .Seat("anders.berg@tangkraft.test", emulated ? "Anders Berg" : "anders.berg@tangkraft.test");
+    });
 }
 
 var ai = builder.AddAIGateway("ai")
@@ -53,7 +69,7 @@ var ai = builder.AddAIGateway("ai")
         o.HostPort = builder.Configuration.GetValue("Ports:Platform", 7774);
         o.Name = "Tangkraft AI";
         o.Operator = "Tangkraft IT";
-        o.PageNote = config.GetValue("Emulated", false)
+        o.PageNote = emulated
             ? "Fictional demo: every person and project here is invented, and the models are the Anthropic emulator's."
             : "Fictional demo: every person and project here is invented. The models are real, at Anthropic.";
         o.SourceProject = kitSource is null ? null : Path.Combine(kitSource, "src/AIPlatform.Emulator/AIPlatform.Emulator.csproj");
@@ -63,7 +79,11 @@ var ai = builder.AddAIGateway("ai")
     .WithUser("mikkel.lund@tangkraft.test", "Mikkel Lund")
     .WithUser("anders.berg@tangkraft.test", "Anders Berg", admin: true);
 
-if (config.GetValue("Emulated", false))
+if (planType.Length > 0)
+    ai.WithPlanStorage(PlanStorage.Sqlite)
+        .WithPlanTelemetry(t => t.Required().Content(TelemetryContent.Reject));
+
+if (emulated)
 {
     // Anthropic:Emulated=true: the Anthropic emulator instead of Anthropic (no account, no secrets, no money). It brings
     // an API key, an admin key and one seeded key per pool member, and no parameter here asks for a real secret.

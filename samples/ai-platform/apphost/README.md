@@ -210,6 +210,9 @@ rm -rf .local                     # platform state, PKS_AI_HOME, CODEX_HOME and 
 
 ## Things to know
 
+- **Seat plans** are an optional addition in the [Anthropic](../anthropic/README.md#seat-plans-optional) and
+  [OpenAI](../openai/README.md#seat-plans-optional) vendor demos; their API-key lanes remain the default.
+
 - **State survives restarts.** Logins, projects and keys live in `.local/ai-platform/ai`; the
   sign-in and developer keys live in `$PKS_AI_HOME` (default `~/.pks-cli/ai`). After a restart
   the cached key is reused. Delete `.local/` for a clean demo.

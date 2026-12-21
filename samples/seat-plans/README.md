@@ -2,6 +2,10 @@
 
 This AppHost runs an AI platform with a Claude Team subscription (USD 150 per seat/month) and a ChatGPT Business subscription (USD 30). Both vendors are local emulators by default. The platform relays vendor seat credentials, records usage, receives client telemetry, serves Codex policy, and allocates the fixed seat price by usage share.
 
+For seat plans alongside the existing API-key demos, see the optional sections in
+[Anthropic](../ai-platform/anthropic/README.md#seat-plans-optional) and
+[OpenAI](../ai-platform/openai/README.md#seat-plans-optional). Those toggles default to off.
+
 Requires .NET 10, Aspire CLI 17 (matching the hosting packages), and optionally the real `claude` and `codex` CLIs. The default stack runs all three emulators from source; Docker and vendor credentials are unnecessary.
 
 1. From this directory, start the AppHost:
