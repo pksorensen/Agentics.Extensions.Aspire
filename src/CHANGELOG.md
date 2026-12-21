@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.1](https://github.com/pksorensen/Agentics.Extensions.Aspire/compare/v0.8.0...v0.8.1) (2026-12-21)
+
+
+### Features
+
+* **platform:** serve the Agent Setup Protocol from the emulator ([d49ee8f](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/d49ee8f17344066450e16ae19aa7c0666db5ee67))
+
 ## [0.8.0](https://github.com/pksorensen/Agentics.Extensions.Aspire/compare/v0.7.3...v0.8.0) (2026-12-21)
 
 
