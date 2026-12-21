@@ -27,6 +27,11 @@ namespace Aspire.Hosting
         /// <summary>How the platform's own pages name the sign-in, e.g. "Tangkraft sign-in".
         /// Default: the tenant's primary domain.</summary>
         public string? DisplayName { get; set; }
+
+        /// <summary>The loopback redirect URIs registered for <see cref="CliClientId"/> at the tenant, each with a host and a
+        /// port, for the code grant with PKCE, e.g. <c>http://localhost:51789</c>. Agent setup (spec §8.22) publishes
+        /// exactly these strings and is not served without any. Empty by default: this package does not register them.</summary>
+        public IList<string> LoopbackRedirectUris { get; } = [];
     }
 
     /// <summary>Brokered sign-in against a <c>MicrosoftTenant</c> emulator (spec §7.2, contracts C§3.5b).</summary>
@@ -70,11 +75,16 @@ namespace Aspire.Hosting
             if (options.Audience is { } audience && !audience.StartsWith("api://", StringComparison.Ordinal))
                 throw new ArgumentException($"Audience '{audience}' must be an application ID URI (api://...).", nameof(configure));
 
+            foreach (var uri in options.LoopbackRedirectUris)
+                if (!Uri.TryCreate(uri, UriKind.Absolute, out var parsed) || parsed.Scheme != Uri.UriSchemeHttp || !parsed.IsLoopback
+                    || !uri.StartsWith($"http://{parsed.Host}:{parsed.Port}", StringComparison.OrdinalIgnoreCase))
+                    throw new ArgumentException($"Loopback redirect URI '{uri}' must be an http loopback address with a port, e.g. http://localhost:51789.", nameof(configure));
+
             Register(tenant, $"{platformName} · developer tools", cli);
             Register(tenant, $"{platformName} · Home", portal);
 
             gateway.Resource.SignIn = new AIPlatformSignInBinding(tenant.Resource, issuer, cli, portal,
-                options.Audience?.TrimEnd('/'), options.AdminRole, options.DisplayName ?? tenant.Resource.PrimaryDomain);
+                options.Audience?.TrimEnd('/'), options.AdminRole, options.DisplayName ?? tenant.Resource.PrimaryDomain, [.. options.LoopbackRedirectUris]);
             gateway.Resource.Dependencies.Add(tenant.Resource);
             if (gateway.Resource.Emulator is { } emulator && !emulator.Annotations.OfType<WaitAnnotation>().Any(w => ReferenceEquals(w.Resource, tenant.Resource)))
                 emulator.Annotations.Add(new WaitAnnotation(tenant.Resource, WaitType.WaitUntilHealthy));
@@ -102,13 +112,14 @@ namespace Aspire.Hosting.AI
 {
     /// <summary>What <c>WithSignIn</c> recorded on the gateway.</summary>
     internal sealed record AIPlatformSignInBinding(MicrosoftTenantResource Tenant, string Issuer, string CliClientId, string PortalClientId,
-        string? Audience, string AdminRole, string DisplayName)
+        string? Audience, string AdminRole, string DisplayName, IReadOnlyList<string> LoopbackRedirectUris)
     {
         /// <summary>The people the platform knows, from the tenant's directory. Admin = holds the admin role.
         /// Used for names and the demo user list; who is admin on L2 is decided by the token's <c>roles</c>.</summary>
         public List<AIPlatformUser> Users() =>
             Tenant.Users.Select(u => new AIPlatformUser(u.Email, u.DisplayName, u.Roles.Contains(AdminRole, StringComparer.Ordinal), JobTitle: u.JobTitle)).ToList();
 
-        public AIPlatformSignInConfig ToConfig() => new(Issuer, CliClientId, PortalClientId, Audience, AdminRole, DisplayName);
+        public AIPlatformSignInConfig ToConfig() => new(Issuer, CliClientId, PortalClientId, Audience, AdminRole, DisplayName,
+            LoopbackRedirectUris: LoopbackRedirectUris.Count > 0 ? LoopbackRedirectUris : null);
     }
 }

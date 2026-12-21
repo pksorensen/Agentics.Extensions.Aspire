@@ -298,7 +298,8 @@ public static class AIGatewayAzurePublishExtensions
             // device page lets anyone holding the URL act as a listed user, so a public deployment lists no admin
             // unless asked to.
             Users = gateway.Users.Count > 0 ? gateway.Users.ToList() : AIGatewayHostingExtensions.DefaultUsers.Where(u => !u.Admin).ToList(),
-            Clients = [new AIPlatformClient("aip-cli", ["device_code", "refresh_token"])],
+            Clients = [AIPlatformClient.Cli],
+            AgentSetup = AIPlatformAgentSetup.From(emulator),
             Tiers = new Dictionary<string, AIPlatformTier>(gateway.Tiers),
             Upstreams =
             [

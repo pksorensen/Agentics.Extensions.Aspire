@@ -43,7 +43,8 @@ Foundry on its own cannot do it: a Foundry resource has two resource-wide keys a
 | Path on the origin | API | Backend | Key |
 | --- | --- | --- | --- |
 | `/.well-known/ai-platform`, `/.well-known/openid-configuration` | `aip-platform` | control plane | none |
-| `/api/v1/*` | `aip-platform` | control plane | bearer token, validated by the control plane (§5.6) |
+| `/.well-known/agent-setup`, `/.well-known/oauth-protected-resource` | `aip-platform` | control plane | none |
+| `/api/v1/*`, `/agent-setup/v1/*` | `aip-platform` | control plane | bearer token, validated by the control plane (§5.6) |
 | `/authorize`, `/device`, `/device/code`, `/token`, `/jwks`, `/idp/*`, `/mcp`, `/healthz` | `aip-platform` | control plane | as the control plane decides |
 | `/openai/*` | `aip-openai` | `https://{resource}.openai.azure.com/openai` | subscription key in `api-key` or `Authorization: Bearer` |
 | `/anthropic/*` | `aip-anthropic` | `https://{resource}.services.ai.azure.com/anthropic` | subscription key in `x-api-key` or `Authorization: Bearer` |

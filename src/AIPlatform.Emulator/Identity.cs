@@ -87,6 +87,7 @@ internal static class Identity
             ["id_token_signing_alg_values_supported"] = new JsonArray("RS256"),
             ["token_endpoint_auth_methods_supported"] = new JsonArray("none"),
             ["code_challenge_methods_supported"] = new JsonArray("S256"),
+            ["authorization_response_iss_parameter_supported"] = true,
             ["scopes_supported"] = new JsonArray("ai.develop", "ai.deploy", "ai.admin", "openid", "profile", "offline_access"),
         }, Wire.Options));
         idp.MapGet("/jwks", (SigningKey key) => Results.Json(key.Jwks(), Wire.Options));
@@ -116,6 +117,21 @@ internal static class Identity
         }
         else if (ai.Count == 0) return (null, openId, "Request at least one of ai.develop, ai.admin.");
         return (string.Join(' ', ai.Distinct().Order(StringComparer.Ordinal)), openId, null);
+    }
+
+    /// <summary><see cref="GrantScopes"/> for the code grant. The developer tools' client gets no deploy or admin scope
+    /// there (spec §8.22): its loopback sign-in can be started by any document that names this issuer, and only the
+    /// issuer can refuse a scope such a document asks for. The portal keeps them, and so does this client's device grant,
+    /// which administrators' scripts and samples sign in with. That leaves a risk: a hostile host can start a device
+    /// sign-in with this public client id and send the browser to <see cref="DevicePage"/>, where neither <c>iss</c> nor
+    /// <c>resource</c> helps (spec §17). An administrator who approves it gives that host an admin token. What stops it is
+    /// <see cref="DeviceRequest"/>; an operator of a real platform keeps administration on a separate client.</summary>
+    private static string? CodeScopeError(EmulatorConfig config, string? clientId, string? requested, UserConfig? user)
+    {
+        if (clientId == config.CliClientId
+            && (requested ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault(s => s is "ai.admin" or "ai.deploy") is { } privileged)
+            return $"'{privileged}' is not granted to {clientId} with an authorization code. Use the device sign-in.";
+        return GrantScopes(requested, user).Error;
     }
 
     private static bool ResourceOk(EmulatorConfig config, string? resource) =>
@@ -309,6 +325,7 @@ internal static class Identity
           h1 { font-size: 1.35rem; margin: 0 0 .25rem; } .muted { color: var(--muted); font-size: .9rem; }
           a { color: var(--accent); }
           .demo { margin: 1rem 0; padding: .5rem .75rem; border-left: 3px solid var(--accent); font-size: .9rem; }
+          .warn { margin: 1rem 0; padding: .6rem .75rem; border: 1px solid #c77700; border-radius: 8px; background: #fff6e5; }
           code.uc { font-size: 1.5rem; letter-spacing: .14em; font-weight: 600; }
           button { display: block; width: 100%; text-align: left; margin: .5rem 0; padding: .7rem .9rem; border-radius: 8px;
                    border: 1px solid var(--line); background: transparent; color: inherit; font: inherit; cursor: pointer; }
@@ -340,6 +357,14 @@ internal static class Identity
             <button type="submit" data-username="{H(u.Username)}"><span class="who">{H(u.Name)}</span><br><span class="tag">{H(u.Username)}{(u.Admin ? " · platform admin" : "")}</span></button></form>
             """));
 
+    /// <summary>Who asks for what on a device page, and when to stop (spec §8.22). Anyone can start a device sign-in with a
+    /// public client id and send somebody the link, so this text is what protects the person.</summary>
+    internal static string DeviceRequest(DeviceAuthorization device) => $"""
+        <p><strong>{H(device.ClientId)}</strong> asks to sign in as you, with the scopes <code>{H(device.Scope)}</code>.</p>
+        <p class="warn" role="note"><strong>If you did not start a device sign-in yourself, stop here and deny it.</strong>
+        Whoever sent you to this page would get access in your name.</p>
+        """;
+
     private static IResult DevicePage(HttpRequest request, EmulatorConfig config, SignInState state)
     {
         string? userCode = request.Query["user_code"];
@@ -354,8 +379,9 @@ internal static class Identity
             return Page(config, "Code not found", "<p>The code is unknown, used or expired. Start the sign-in again in your terminal.</p><p><a href=\"device\">Enter another code</a></p>", 404);
         var hidden = $"<input type=\"hidden\" name=\"user_code\" value=\"{H(device.UserCode)}\">";
         return Page(config, "Sign in a device", $"""
+            {DeviceRequest(device)}
             <p>Confirm that your terminal shows this code:</p><p><code class="uc">{H(device.UserCode)}</code></p>
-            <p>Scope requested: <code>{H(device.Scope)}</code>. Continue as:</p>
+            <p>Continue as:</p>
             {Picker(config, hidden)}
             <form method="post">{hidden}<input type="hidden" name="decision" value="deny"><button class="deny" type="submit">This is not my code — deny</button></form>
             """);
@@ -403,14 +429,13 @@ internal static class Identity
         if (error is not null) return Page(config, "Sign-in error", $"<p>{H(error)}</p>", 400);
         string redirect = q["redirect_uri"]!;
         if (q["response_type"] != "code")
-            return Results.Redirect(WithQuery(redirect, ("error", "unsupported_response_type"), ("state", q["state"])));
+            return Results.Redirect(WithQuery(redirect, ("error", "unsupported_response_type"), ("state", q["state"]), ("iss", config.Issuer)));
         if (string.IsNullOrEmpty(q["code_challenge"]) || q["code_challenge_method"] != "S256")
-            return Results.Redirect(WithQuery(redirect, ("error", "invalid_request"), ("error_description", "PKCE with S256 is required."), ("state", q["state"])));
+            return Results.Redirect(WithQuery(redirect, ("error", "invalid_request"), ("error_description", "PKCE with S256 is required."), ("state", q["state"]), ("iss", config.Issuer)));
         if (!ResourceOk(config, q["resource"]))
-            return Results.Redirect(WithQuery(redirect, ("error", "invalid_target"), ("state", q["state"])));
-        var (_, _, scopeError) = GrantScopes(q["scope"], null);
-        if (scopeError is not null)
-            return Results.Redirect(WithQuery(redirect, ("error", "invalid_scope"), ("error_description", scopeError), ("state", q["state"])));
+            return Results.Redirect(WithQuery(redirect, ("error", "invalid_target"), ("state", q["state"]), ("iss", config.Issuer)));
+        if (CodeScopeError(config, q["client_id"], q["scope"], null) is { } scopeError)
+            return Results.Redirect(WithQuery(redirect, ("error", "invalid_scope"), ("error_description", scopeError), ("state", q["state"]), ("iss", config.Issuer)));
 
         var hidden = string.Concat(new[] { "client_id", "redirect_uri", "scope", "state", "code_challenge", "code_challenge_method", "resource", "nonce" }
             .Where(k => !string.IsNullOrEmpty(q[k]))
@@ -430,10 +455,9 @@ internal static class Identity
         var user = config.FindUser(form["username"]);
         if (user is null) return Page(config, "Unknown person", "<p>Pick one of the listed people.</p>", 422);
         if (string.IsNullOrEmpty(form["code_challenge"]) || form["code_challenge_method"] != "S256")
-            return Results.Redirect(WithQuery(redirect, ("error", "invalid_request"), ("state", form["state"])));
-        var (_, _, scopeError) = GrantScopes(form["scope"], user);
-        if (scopeError is not null)
-            return Results.Redirect(WithQuery(redirect, ("error", "invalid_scope"), ("error_description", scopeError), ("state", form["state"])));
+            return Results.Redirect(WithQuery(redirect, ("error", "invalid_request"), ("state", form["state"]), ("iss", config.Issuer)));
+        if (CodeScopeError(config, client!.ClientId, form["scope"], user) is { } scopeError)
+            return Results.Redirect(WithQuery(redirect, ("error", "invalid_scope"), ("error_description", scopeError), ("state", form["state"]), ("iss", config.Issuer)));
         var code = new AuthorizationCode
         {
             Code = Ids.Random(32), ClientId = client!.ClientId, RedirectUri = redirect,
@@ -443,6 +467,6 @@ internal static class Identity
             ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5),
         };
         state.Codes[code.Code] = code;
-        return Results.Redirect(WithQuery(redirect, ("code", code.Code), ("state", form["state"])));
+        return Results.Redirect(WithQuery(redirect, ("code", code.Code), ("state", form["state"]), ("iss", config.Issuer)));
     }
 }

@@ -64,24 +64,37 @@ internal static class FakeLlm
         {
             case "openai.responses":
             {
+                // The whole sequence of the API: a client such as Codex shows a text only inside an item it was told about.
+                var messageId = "msg_" + id;
+                var seq = 0;
+                void Send(string type, JsonObject data)
+                {
+                    data["type"] = type;
+                    data["sequence_number"] = seq++;
+                    Event(type, data);
+                }
+                JsonObject Part(string partText) => new() { ["type"] = "output_text", ["text"] = partText, ["annotations"] = new JsonArray() };
                 var response = new JsonObject
                 {
                     ["id"] = "resp_" + id, ["object"] = "response", ["created_at"] = created, ["status"] = "in_progress", ["model"] = upstreamModel, ["output"] = new JsonArray(),
                 };
-                Event("response.created", new JsonObject { ["type"] = "response.created", ["response"] = response.DeepClone() });
-                foreach (var p in pieces)
-                    Event("response.output_text.delta", new JsonObject
-                    {
-                        ["type"] = "response.output_text.delta", ["item_id"] = "msg_" + id, ["output_index"] = 0, ["content_index"] = 0, ["delta"] = p,
-                    });
-                Event("response.output_text.done", new JsonObject
+                Send("response.created", new JsonObject { ["response"] = response.DeepClone() });
+                Send("response.in_progress", new JsonObject { ["response"] = response.DeepClone() });
+                Send("response.output_item.added", new JsonObject
                 {
-                    ["type"] = "response.output_text.done", ["item_id"] = "msg_" + id, ["output_index"] = 0, ["content_index"] = 0, ["text"] = text,
+                    ["output_index"] = 0,
+                    ["item"] = new JsonObject { ["type"] = "message", ["id"] = messageId, ["status"] = "in_progress", ["role"] = "assistant", ["content"] = new JsonArray() },
                 });
+                Send("response.content_part.added", new JsonObject { ["item_id"] = messageId, ["output_index"] = 0, ["content_index"] = 0, ["part"] = Part("") });
+                foreach (var p in pieces)
+                    Send("response.output_text.delta", new JsonObject { ["item_id"] = messageId, ["output_index"] = 0, ["content_index"] = 0, ["delta"] = p });
+                Send("response.output_text.done", new JsonObject { ["item_id"] = messageId, ["output_index"] = 0, ["content_index"] = 0, ["text"] = text });
+                Send("response.content_part.done", new JsonObject { ["item_id"] = messageId, ["output_index"] = 0, ["content_index"] = 0, ["part"] = Part(text) });
+                Send("response.output_item.done", new JsonObject { ["output_index"] = 0, ["item"] = ResponsesMessage(id, text) });
                 response["status"] = "completed";
                 response["output"] = new JsonArray(ResponsesMessage(id, text));
                 response["usage"] = new JsonObject { ["input_tokens"] = input, ["output_tokens"] = output, ["total_tokens"] = input + output };
-                Event("response.completed", new JsonObject { ["type"] = "response.completed", ["response"] = response });
+                Send("response.completed", new JsonObject { ["response"] = response });
                 break;
             }
             case DataPlane.Anthropic:

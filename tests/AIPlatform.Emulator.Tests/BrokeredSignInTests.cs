@@ -35,6 +35,8 @@ public sealed class BrokeredSignInTests : IAsyncLifetime
     private readonly PlatformFixture _fixture = new();
     private WebApplication? _tenant;
     private WebApplicationFactory<Program> _platform = null!;
+    private WebApplicationFactory<Program>? _second;
+    private JsonObject _seed = null!;
     private HttpClient _client = null!;
     private HttpClient _tenantClient = null!;
 
@@ -71,8 +73,15 @@ public sealed class BrokeredSignInTests : IAsyncLifetime
             ["logo"] = "data:image/svg+xml;base64,PHN2Zy8+", ["backgroundImage"] = "javascript:alert(1)",
             ["note"] = "Fictional demo <b>only</b>",
         };
-        var tenantHandler = _tenant.GetTestServer().CreateHandler();
-        _platform = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
+        _seed = seed;
+        _platform = Platform(seed);
+        _client = _platform.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+    }
+
+    private WebApplicationFactory<Program> Platform(JsonObject seed)
+    {
+        var tenantHandler = _tenant!.GetTestServer().CreateHandler();
+        return new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
         {
             b.UseSetting("AIP_EMULATOR_JSON", seed.ToJsonString());
             b.ConfigureTestServices(s =>
@@ -82,12 +91,12 @@ public sealed class BrokeredSignInTests : IAsyncLifetime
             });
             b.ConfigureLogging(l => l.ClearProviders());
         });
-        _client = _platform.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
     }
 
     public async ValueTask DisposeAsync()
     {
         _platform.Dispose();
+        _second?.Dispose();
         if (_tenant is not null) await _tenant.DisposeAsync();
         await _fixture.DisposeAsync();
     }
@@ -221,6 +230,10 @@ public sealed class BrokeredSignInTests : IAsyncLifetime
         var html = await page.Content.ReadAsStringAsync(Ct);
         Assert.Contains(userCode, html);
         Assert.Contains("Continue to Tangkraft sign-in", html);
+        // Who asks for what, and when to stop, before the person is sent on to the tenant (spec §8.22).
+        Assert.Contains($"<strong>{CliClient}</strong> asks to sign in as you", html);
+        Assert.Contains(Develop, html);
+        Assert.Contains("If you did not start a device sign-in yourself, stop here", html);
         Assert.Contains("color-scheme: light", html);
         Assert.DoesNotContain("prefers-color-scheme: dark", html);
         // The page wears the configured branding, and drops what would not be safe in CSS or HTML.
@@ -258,6 +271,65 @@ public sealed class BrokeredSignInTests : IAsyncLifetime
         var token = await PollAsync(code, verifier);
         Assert.Equal(HttpStatusCode.OK, token.Status);
         Assert.Equal(Mikkel, Claims(token.Body["access_token"]!.GetValue<string>())["preferred_username"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Agent_setup_waits_for_the_operators_loopback_addresses_and_then_uses_the_tenants_tokens()
+    {
+        // The test tenant's platform lists none: nobody knows whether the tenant has any registered.
+        Assert.False((await SendAsync(_client, HttpMethod.Get, "/.well-known/ai-platform")).Body!.AsObject().ContainsKey("agentSetup"));
+        Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(_client, HttpMethod.Get, "/.well-known/agent-setup")).Status);
+
+        var seed = _seed.DeepClone().AsObject();
+        seed["dataDir"] = NewDataDir();
+        seed["signIn"]!["loopbackRedirectUris"] = new JsonArray("http://localhost:51789");
+        seed["seedProjects"] = JsonNode.Parse($$"""[ { "id": "service-desk", "displayName": "Service desk", "owner": "{{Mikkel}}" } ]""");
+        _second = Platform(seed);
+        var client = _second.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+
+        var service = (await SendAsync(client, HttpMethod.Get, "/.well-known/agent-setup")).Body!;
+        var redirectUri = Assert.Single(service["loopback_redirect_uris"]!.AsArray())!.GetValue<string>();
+        Assert.Equal("http://localhost:51789", redirectUri);
+        var metadata = (await SendAsync(client, HttpMethod.Get, "/.well-known/oauth-protected-resource")).Body!;
+        Assert.Equal([Issuer], metadata["authorization_servers"]!.AsArray().Select(x => x!.GetValue<string>()));
+        Assert.Equal(CliClient, metadata["client_id"]!.GetValue<string>());
+        Assert.Equal([Develop, "offline_access"], metadata["scopes_supported"]!.AsArray().Select(x => x!.GetValue<string>()));
+
+        // The code grant at the tenant itself, with the resource indicator an Agent Setup client sends.
+        var verifier = Base64Url(RandomNumberGenerator.GetBytes(32));
+        var authorize = $"/{TenantId}/oauth2/v2.0/authorize?client_id={CliClient}&response_type=code&redirect_uri={Uri.EscapeDataString(redirectUri)}"
+            + $"&scope={Uri.EscapeDataString(Develop + " offline_access")}&resource={Uri.EscapeDataString(PlatformUrl)}"
+            + $"&code_challenge={Base64Url(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)))}&code_challenge_method=S256";
+        using var picked = await _tenantClient.PostAsync(authorize, new FormUrlEncodedContent(new Dictionary<string, string> { ["email"] = Mikkel }), Ct);
+        var token = await PostFormAsync(_tenantClient, $"/{TenantId}/oauth2/v2.0/token", new()
+        {
+            ["grant_type"] = "authorization_code", ["client_id"] = CliClient, ["code"] = System.Web.HttpUtility.ParseQueryString(picked.Headers.Location!.Query)["code"]!,
+            ["redirect_uri"] = redirectUri, ["code_verifier"] = verifier, ["resource"] = PlatformUrl,
+        });
+        Assert.Equal(HttpStatusCode.OK, token.Status);
+        var access = token.Body["access_token"]!.GetValue<string>();
+
+        var profiles = (await SendAsync(client, HttpMethod.Get, "/agent-setup/v1/profiles", access)).Body!;
+        Assert.Equal("service-desk", profiles["default"]!.GetValue<string>());
+        var credential = await SendAsync(client, HttpMethod.Post, "/agent-setup/v1/service-desk/credential", access, new { });
+        Assert.Equal(HttpStatusCode.OK, credential.Status);
+        var answer = await SendAsync(client, HttpMethod.Post, "/openai/v1/responses", credential.Body!["value"]!.GetValue<string>(), new { model = "code", input = "Say hello." });
+        Assert.Equal(HttpStatusCode.OK, answer.Status);
+    }
+
+    [Fact]
+    public void Loopback_addresses_that_are_not_loopback_stop_the_platform_at_start()
+    {
+        var owned = new List<IDisposable>();
+        var error = StartFailure(() =>
+        {
+            var seed = _seed.DeepClone().AsObject();
+            seed["dataDir"] = NewDataDir();
+            seed["signIn"]!["loopbackRedirectUris"] = new JsonArray("http://tools.tangkraft.test:51789");
+            return Platform(seed);
+        }, owned);
+        foreach (var o in owned) o.Dispose();
+        Assert.Contains("signIn.loopbackRedirectUris", error.ToString());
     }
 
     [Fact]

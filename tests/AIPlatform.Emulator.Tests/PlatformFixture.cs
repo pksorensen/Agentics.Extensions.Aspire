@@ -48,7 +48,8 @@ public sealed class PlatformFixture : IAsyncLifetime
             { "username": "{{Anders}}", "name": "Anders Berg", "admin": true }
           ],
           "clients": [
-            { "clientId": "aip-cli", "grants": ["device_code", "refresh_token"] },
+            { "clientId": "aip-cli", "grants": ["device_code", "authorization_code", "refresh_token"],
+              "redirectUris": ["http://127.0.0.1:51789/callback", "http://127.0.0.1:51790/callback", "http://127.0.0.1:51791/callback"] },
             { "clientId": "aip-portal", "grants": ["authorization_code", "refresh_token"], "redirectUris": ["{{PortalOrigin}}/callback"] }
           ],
           "tiers": {

@@ -675,7 +675,7 @@ public static class AIGatewayHostingExtensions
             Users = users,
             Clients =
             [
-                new AIPlatformClient("aip-cli", ["device_code", "refresh_token"]),
+                AIPlatformClient.Cli,
                 new AIPlatformClient("aip-portal", ["authorization_code", "refresh_token"], portals.Select(p => $"{p}/callback").ToList()),
             ],
             Tiers = new Dictionary<string, AIPlatformTier>(gateway.Tiers),
@@ -691,6 +691,7 @@ public static class AIGatewayHostingExtensions
             SignIn = gateway.SignIn is { } bound && container
                 ? bound.ToConfig() with { Backchannel = BackchannelToken(tokens, bound.Tenant) }
                 : gateway.SignIn?.ToConfig(),
+            AgentSetup = AIPlatformAgentSetup.From(options),
             Branding = PageBranding(gateway, options),
             Mcp = gateway.CardTheme is { } theme ? new AIPlatformMcp(theme) : null,
             Departments = gateway.Departments.Count == 0 ? null : gateway.Departments.ToList(),

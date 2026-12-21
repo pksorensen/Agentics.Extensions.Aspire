@@ -35,6 +35,9 @@ public sealed record AIPlatformEmulatorConfig
     /// <summary>Brokered sign-in (contracts C§3.5b); null means the built-in <c>/idp</c>.</summary>
     public AIPlatformSignInConfig? SignIn { get; init; }
 
+    /// <summary>The Agent Setup Protocol beside this one (spec §8.22); null leaves it on.</summary>
+    public AIPlatformAgentSetup? AgentSetup { get; init; }
+
     /// <summary>The look of the platform's own pages (contracts C§3.4); null keeps the neutral look.</summary>
     public AIPlatformPageBranding? Branding { get; init; }
 
@@ -136,9 +139,24 @@ public sealed record AIPlatformSeedUsage(
     int RandomSeed);
 
 /// <summary>The identity provider the platform brokers to (spec §7.2).</summary>
-public sealed record AIPlatformSignInConfig(string Issuer, string ClientId, string PortalClientId, string? Audience, string AdminRole, string? DisplayName, string? Backchannel = null);
+public sealed record AIPlatformSignInConfig(string Issuer, string ClientId, string PortalClientId, string? Audience, string AdminRole, string? DisplayName, string? Backchannel = null,
+    IReadOnlyList<string>? LoopbackRedirectUris = null);
 
-public sealed record AIPlatformClient(string ClientId, IReadOnlyList<string> Grants, IReadOnlyList<string>? RedirectUris = null);
+/// <summary><c>agentSetup</c> in the emulator config: whether the Agent Setup Protocol is served (spec §8.22).</summary>
+public sealed record AIPlatformAgentSetup(bool Enabled)
+{
+    /// <summary>What the option writes: nothing while it is on, which is the emulator's own default.</summary>
+    internal static AIPlatformAgentSetup? From(AIGatewayEmulatorOptions options) => options.AgentSetup ? null : new(false);
+}
+
+public sealed record AIPlatformClient(string ClientId, IReadOnlyList<string> Grants, IReadOnlyList<string>? RedirectUris = null)
+{
+    /// <summary>The public client of the developer tools at the built-in sign-in (discovery <c>auth.clientId</c>): the device
+    /// grant, and the code grant with PKCE on three loopback addresses for agent setup (spec §8.22). Three, so that a
+    /// client finds one whose port is free. An emulator without a configured client defines the same one.</summary>
+    internal static AIPlatformClient Cli { get; } = new("aip-cli", ["device_code", "authorization_code", "refresh_token"],
+        ["http://127.0.0.1:51789/callback", "http://127.0.0.1:51790/callback", "http://127.0.0.1:51791/callback"]);
+}
 
 public sealed record AIPlatformTier(long TokensPerMinute, long TokensPerMonth);
 

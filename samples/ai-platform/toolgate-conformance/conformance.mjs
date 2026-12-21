@@ -102,7 +102,10 @@ const platformConfig = {
     { username: mikkel, name: 'Mikkel Lund', admin: false },
     { username: nina, name: 'Nina Vest', admin: false },
   ],
-  clients: [{ clientId: 'aip-cli', grants: ['device_code', 'refresh_token'] }],
+  clients: [{
+    clientId: 'aip-cli', grants: ['device_code', 'authorization_code', 'refresh_token'],
+    redirectUris: [51789, 51790, 51791].map(port => `http://127.0.0.1:${port}/callback`),
+  }],
   tiers: { experiment: { tokensPerMinute: 200000, tokensPerMonth: 5000000 } },
   upstreams: [{ id: 'foundry', kind: 'foundry-emulator', baseUrl: foundryUrl, account: 'tangkraft-se', accountKey }],
   models: [{ id: 'chat-eu', family: 'gpt-5.1', kinds: ['chat'], protocols: ['openai.chat', 'openai.responses'], geography: ['SE'], attestation: 'declared', upstream: 'foundry', deployment: 'gpt-5.1' }],

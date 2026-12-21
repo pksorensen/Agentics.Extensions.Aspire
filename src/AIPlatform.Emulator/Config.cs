@@ -63,6 +63,10 @@ public sealed class EmulatorConfig
     /// </summary>
     public SignInConfig? SignIn { get; set; }
 
+    /// <summary>The Agent Setup Protocol beside this one (spec §8.22). On by default; served only while somebody can sign
+    /// in through it (<see cref="AgentSetupRedirectUris"/>).</summary>
+    public AgentSetupConfig AgentSetup { get; set; } = new();
+
     /// <summary>Geographies the platform may expose at all (discovery <c>dataBoundary.max</c>).</summary>
     public List<string>? DataBoundaryMax { get; set; }
 
@@ -143,7 +147,12 @@ public sealed class EmulatorConfig
             Users.Add(new UserConfig { Username = "anders.berg@tangkraft.test", Name = "Anders Berg", Admin = true });
         }
         if (Clients.Count == 0)
-            Clients.Add(new ClientConfig { ClientId = "aip-cli", Grants = ["device_code", "refresh_token"] });
+            Clients.Add(new ClientConfig
+            {
+                ClientId = "aip-cli", Grants = ["device_code", "authorization_code", "refresh_token"],
+                RedirectUris = [.. ClientConfig.DefaultLoopbackRedirectUris],
+            });
+        AgentSetup ??= new AgentSetupConfig(); // "agentSetup": null in the document
         if (Tiers.Count == 0)
             Tiers["experiment"] = new TierConfig { TokensPerMinute = 200_000, TokensPerMonth = 5_000_000 };
         if (!Tiers.ContainsKey(DefaultTier)) DefaultTier = Tiers.Keys.First();
@@ -185,6 +194,26 @@ public sealed class EmulatorConfig
     public string Issuer => SignIn?.Issuer ?? PublicUrl + "/idp";
     public string Audience => SignIn?.Audience ?? PublicUrl!;
     public string CliClientId => SignIn?.ClientId ?? "aip-cli";
+
+    /// <summary>The loopback redirect URIs <c>auth.clientId</c> is registered with for the code grant, as the exact strings
+    /// registered. A client may not guess one, so without any nobody can sign in through agent setup.</summary>
+    public IReadOnlyList<string> AgentSetupRedirectUris
+    {
+        get
+        {
+            if (!AgentSetup.Enabled) return [];
+            if (SignIn is not null) return SignIn.LoopbackRedirectUris;
+            return FindClient(CliClientId) is { } cli && cli.Allows("authorization_code") ? cli.RedirectUris.Where(IsLoopback).ToList() : [];
+        }
+    }
+
+    /// <summary>Agent setup is advertised and served (spec §8.22).</summary>
+    public bool AgentSetupOn => AgentSetupRedirectUris.Count > 0;
+
+    /// <summary><c>http</c> on this machine, with a port written out (Agent Setup Protocol, Discovery §4).</summary>
+    internal static bool IsLoopback(string uri) =>
+        Uri.TryCreate(uri, UriKind.Absolute, out var u) && u.Scheme == Uri.UriSchemeHttp && u.IsLoopback
+        && uri.StartsWith($"http://{u.Host}:{u.Port}", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The wire value of an abstract scope (<c>develop</c>, <c>deploy</c>, <c>admin</c>):
     /// <c>ai.develop</c> on the built-in source, <c>{audience}/ai.develop</c> when brokered.</summary>
@@ -240,8 +269,16 @@ public sealed class SignInConfig
     /// itself. Browsers keep the issuer's address. Unset means the issuer's address.</summary>
     public string? Backchannel { get; set; }
 
+    /// <summary>The loopback redirect URIs registered for <see cref="ClientId"/> at the provider, for the code grant with
+    /// PKCE (spec §8.22). The platform cannot register them there, so it is empty until the operator says that they
+    /// are, and agent setup is not advertised before.</summary>
+    public List<string> LoopbackRedirectUris { get; set; } = [];
+
     internal void Normalise(string publicUrl)
     {
+        LoopbackRedirectUris ??= [];
+        if (LoopbackRedirectUris.FirstOrDefault(u => !EmulatorConfig.IsLoopback(u)) is { } bad)
+            throw new InvalidOperationException($"signIn.loopbackRedirectUris: '{bad}' is not an http loopback address with a port, e.g. {ClientConfig.DefaultLoopbackRedirectUris[0]}.");
         Issuer = Issuer.Trim().TrimEnd('/');
         Backchannel = string.IsNullOrWhiteSpace(Backchannel) ? null : Backchannel.Trim().TrimEnd('/');
         if (string.IsNullOrWhiteSpace(Issuer)) throw new InvalidOperationException("signIn.issuer is required.");
@@ -483,8 +520,20 @@ public sealed class ToolCatalogConfig
     public bool McpOAuth { get; set; }
 }
 
+/// <summary><c>agentSetup</c>: the Agent Setup Protocol (spec §8.22).</summary>
+public sealed class AgentSetupConfig
+{
+    /// <summary>False: neither advertised nor served. Everything else is unchanged.</summary>
+    public bool Enabled { get; set; } = true;
+}
+
 public sealed class ClientConfig
 {
+    /// <summary>Where the developer tools' client listens for the code grant. The hosting packages write the same list
+    /// (<c>AIPlatformClient.Cli</c>).</summary>
+    internal static readonly string[] DefaultLoopbackRedirectUris =
+        ["http://127.0.0.1:51789/callback", "http://127.0.0.1:51790/callback", "http://127.0.0.1:51791/callback"];
+
     public string ClientId { get; set; } = "";
     public List<string> Grants { get; set; } = [];
     public List<string> RedirectUris { get; set; } = [];

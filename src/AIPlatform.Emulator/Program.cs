@@ -109,6 +109,7 @@ Discovery.Map(app);
 // One identity source: brokered (spec §7.2) when signIn is configured, else the built-in /idp.
 if (config.Brokered) Broker.Map(app); else Identity.Map(app);
 ControlPlane.Map(app);
+AgentSetup.Map(app);
 DataPlane.Map(app);
 Plans.Map(app, config);
 AgenticsExtensions.Map(app);

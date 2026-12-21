@@ -56,17 +56,38 @@ public class PublishAsAzureApiManagementTests
     }
 
     [Fact]
-    public void The_control_plane_config_is_json_with_every_brace()
+    public void The_developer_client_may_use_the_code_grant_and_agent_setup_can_be_turned_off()
+    {
+        using (var document = ControlPlaneConfig(_ => { }, out _))
+        {
+            var client = Assert.Single(document.RootElement.GetProperty("clients").EnumerateArray());
+            Assert.Equal("aip-cli", client.GetProperty("clientId").GetString());
+            Assert.Equal(["device_code", "authorization_code", "refresh_token"], client.GetProperty("grants").EnumerateArray().Select(g => g.GetString()));
+            Assert.Equal(["http://127.0.0.1:51789/callback", "http://127.0.0.1:51790/callback", "http://127.0.0.1:51791/callback"],
+                client.GetProperty("redirectUris").EnumerateArray().Select(u => u.GetString()));
+            Assert.False(document.RootElement.TryGetProperty("agentSetup", out _)); // on is the emulator's own default
+        }
+        using var off = ControlPlaneConfig(o => o.AgentSetup = false, out _);
+        Assert.False(off.RootElement.GetProperty("agentSetup").GetProperty("enabled").GetBoolean());
+    }
+
+    /// <summary>The control plane's configuration, with a made-up value for each deployment output.</summary>
+    private static JsonDocument ControlPlaneConfig(Action<AIGatewayEmulatorOptions> configure, out ReferenceExpression expression)
     {
         var builder = Builder(publish: true);
-        builder.AddAIGateway("ai").RunAsEmulator(o => o.HostPort = 7775).PublishAsAzureApiManagement(Configure);
+        builder.AddAIGateway("ai").RunAsEmulator(o => { o.HostPort = 7775; configure(o); }).PublishAsAzureApiManagement(Configure);
         var platform = builder.Resources.OfType<ContainerResource>().Single(r => r.Name == "ai-platform");
         var env = new Dictionary<string, object>();
         foreach (var callback in platform.Annotations.OfType<EnvironmentCallbackAnnotation>())
             callback.Callback(new EnvironmentCallbackContext(builder.ExecutionContext, env)).GetAwaiter().GetResult();
-        var expression = Assert.IsType<ReferenceExpression>(env["AIP_EMULATOR_JSON"]);
-        var json = string.Format(expression.Format, expression.ValueProviders.Select((_, i) => (object)$"v{i}").ToArray());
-        using var document = JsonDocument.Parse(json);
+        expression = Assert.IsType<ReferenceExpression>(env["AIP_EMULATOR_JSON"]);
+        return JsonDocument.Parse(string.Format(expression.Format, expression.ValueProviders.Select((_, i) => (object)$"v{i}").ToArray()));
+    }
+
+    [Fact]
+    public void The_control_plane_config_is_json_with_every_brace()
+    {
+        using var document = ControlPlaneConfig(_ => { }, out var expression);
         var upstream = document.RootElement.GetProperty("upstreams")[0];
         Assert.Equal("azure-apim", upstream.GetProperty("native").GetProperty("kind").GetString());
         Assert.Equal("managed-identity", upstream.GetProperty("native").GetProperty("settings").GetProperty("auth").GetString());

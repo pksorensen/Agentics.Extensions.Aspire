@@ -91,6 +91,7 @@ public sealed class SignInHostingTests
         var ids = tenant.Resource.Applications.Select(a => a.ClientId).ToList();
         Assert.Contains(signIn["clientId"]!.GetValue<string>(), ids);
         Assert.Contains(signIn["portalClientId"]!.GetValue<string>(), ids);
+        Assert.Null(signIn["loopbackRedirectUris"]); // nothing says they are registered at the tenant
 
         var users = config["users"]!.AsArray();
         Assert.Equal(["mikkel.lund@tangkraft.test", "anders.berg@tangkraft.test"], users.Select(u => u!["username"]!.GetValue<string>()));
@@ -98,6 +99,21 @@ public sealed class SignInHostingTests
 
         var portalEnv = await EnvironmentAsync(home.Resource);
         Assert.Equal(signIn["portalClientId"]!.GetValue<string>(), portalEnv["AIP_PORTAL_CLIENT_ID"]);
+    }
+
+    [Fact]
+    public async Task Loopback_redirect_uris_reach_the_emulator_as_written_and_must_be_loopback()
+    {
+        var (_, ai, _, home) = Sample(o => o.LoopbackRedirectUris.Add("http://localhost:51789"));
+        Allocate(ai.Resource.Emulator!, 7300);
+        Allocate(home.Resource, 7373);
+        Allocate(ai.Resource.FoundryBindings["foundry"].Endpoint.Resource, 7381);
+        var raw = (await EnvironmentAsync(ai.Resource.Emulator!))[AIGatewayHostingExtensions.EnvConfig];
+        var config = JsonNode.Parse((raw as string ?? await ((IValueProvider)raw).GetValueAsync())!)!;
+        Assert.Equal(["http://localhost:51789"], config["signIn"]!["loopbackRedirectUris"]!.AsArray().Select(u => u!.GetValue<string>()));
+
+        foreach (var bad in new[] { "https://localhost:51789", "http://tools.tangkraft.test:51789", "http://localhost", "localhost:51789" })
+            Assert.Contains(bad, Assert.Throws<ArgumentException>(() => Sample(o => o.LoopbackRedirectUris.Add(bad))).Message);
     }
 
     [Fact]

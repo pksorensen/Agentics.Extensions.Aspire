@@ -282,6 +282,7 @@ internal static class Broker
             return Identity.Page(config, "Code not found", "<p>The code is unknown, used or expired. Start the sign-in again in your terminal.</p><p><a href=\"device\">Enter another code</a></p>", 404, demo: false);
         var hidden = $"<input type=\"hidden\" name=\"user_code\" value=\"{H(device.UserCode)}\">";
         return Identity.Page(config, "Sign in a device", $"""
+            {Identity.DeviceRequest(device)}
             <p>Check that your terminal shows this code:</p><p><code class="uc">{H(device.UserCode)}</code></p>
             <form method="post">{hidden}<input type="hidden" name="decision" value="continue">
             <button type="submit" class="primary" data-action="continue">Continue to {H(Provider(config))}</button></form>

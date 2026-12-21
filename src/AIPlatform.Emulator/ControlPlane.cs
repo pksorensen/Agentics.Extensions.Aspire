@@ -107,6 +107,14 @@ internal static class ControlPlane
 
     // ---- §8.2 /me ----
 
+    /// <summary>The caller's projects (spec §8.2), in the order <c>/me</c> lists them. Call with the store's gate held.</summary>
+    internal static IEnumerable<(ProjectRecord Project, string Membership)> ProjectsOf(PlatformStore store, Caller caller)
+    {
+        foreach (var p in store.Doc.Projects.OrderBy(p => p.Id, StringComparer.Ordinal))
+            if (Membership(p, caller) is { } m)
+                yield return (p, m);
+    }
+
     private static IResult Me(HttpContext context)
     {
         var (caller, error) = Authenticate(context);
@@ -114,9 +122,8 @@ internal static class ControlPlane
         var (config, store) = Services(context);
         var projects = new JsonArray();
         lock (store.Gate)
-            foreach (var p in store.Doc.Projects.OrderBy(p => p.Id, StringComparer.Ordinal))
-                if (Membership(p, caller) is { } m)
-                    projects.Add(new JsonObject { ["id"] = p.Id, ["displayName"] = p.DisplayName, ["membership"] = m });
+            foreach (var (p, m) in ProjectsOf(store, caller))
+                projects.Add(new JsonObject { ["id"] = p.Id, ["displayName"] = p.DisplayName, ["membership"] = m });
         return Json(new JsonObject
         {
             ["subject"] = caller.Subject,
@@ -291,6 +298,10 @@ internal static class ControlPlane
         ["owner"] = a.Owner,
     };
 
+    /// <summary>A new app record, owned by the person who registers it (spec §8.6). The caller adds and saves it.</summary>
+    internal static AppRecord NewApp(string p, string a, Caller caller) =>
+        new() { Project = p, Id = a, DisplayName = a, Owner = caller.Username, CreatedAt = DateTimeOffset.UtcNow };
+
     private static async Task<IResult> PutApp(HttpContext context, string p, string a)
     {
         var (caller, error) = Authenticate(context);
@@ -304,8 +315,8 @@ internal static class ControlPlane
             if (Scope(context, caller, store, p, out _, a, forWrite: true) is { } fail) return fail;
             var app = store.App(p, a);
             var created = app is null;
-            app ??= new AppRecord { Project = p, Id = a, Owner = caller.Username, CreatedAt = DateTimeOffset.UtcNow };
-            app.DisplayName = Grants.Str(body["displayName"]) ?? (created ? a : app.DisplayName);
+            app ??= NewApp(p, a, caller);
+            app.DisplayName = Grants.Str(body["displayName"]) ?? app.DisplayName;
             if (body["source"] is JsonObject source) app.Source = (JsonObject)source.DeepClone();
             if (created) store.Doc.Apps.Add(app);
             store.Save();
@@ -314,6 +325,10 @@ internal static class ControlPlane
     }
 
     // ---- §8.7 stages ----
+
+    /// <summary>A new registration record without a grant yet: <see cref="Grants.Compute"/> fills it in.</summary>
+    internal static RegistrationRecord NewRegistration(string p, string a, string s) =>
+        new() { Project = p, App = a, Stage = s, CreatedAt = DateTimeOffset.UtcNow };
 
     private static async Task<IResult> PutStage(HttpContext context, string p, string a, string s)
     {
@@ -335,7 +350,7 @@ internal static class ControlPlane
             var reg = store.Registration(p, a, s);
             if (reg is null)
             {
-                reg = new RegistrationRecord { Project = p, App = a, Stage = s, CreatedAt = DateTimeOffset.UtcNow };
+                reg = NewRegistration(p, a, s);
                 store.Doc.Registrations.Add(reg);
             }
             Grants.Compute(config, project!, reg, body, native.CountedLimits);
@@ -385,8 +400,7 @@ internal static class ControlPlane
     {
         var (caller, error) = Authenticate(context);
         if (caller is null) return error!;
-        var (_, store) = Services(context);
-        var mirror = context.RequestServices.GetRequiredService<UpstreamMirror>();
+        var (config, store) = Services(context);
         var body = await ReadBody(context);
         if (body is null) return Problem.Invalid(context, "The body must be a JSON object.");
         CredentialRecord credential;
@@ -400,47 +414,19 @@ internal static class ControlPlane
             if (Grants.Str(body["holder"]) is { } holder && holder != "developer")
                 return Problem.Of(context, 422, "holder_mismatch", $"A develop token at stage {s} receives a developer key, not '{holder}'.");
             var now = DateTimeOffset.UtcNow;
-            if (OverCap(context, store, $"{p}/{a}/{s}", caller.Username, now) is { } over) return over;
-            key = context.RequestServices.GetRequiredService<EmulatorConfig>().KeyPrefix + Ids.Random(32);
-            credential = new CredentialRecord
-            {
-                Id = "cred_" + Ids.Ulid(), Project = p, App = a, Stage = s,
-                Hash = Ids.Sha256Hex(key), Prefix = key[..8], Last4 = key[^4..],
-                Holder = "developer", Developer = caller.Username, Label = Grants.Str(body["label"]),
-                State = "live", CreatedAt = now, ExpiresAt = now.Add(DeveloperKeyTtl),
-            };
-            store.Doc.Credentials.Add(credential);
-            store.Save();
+            if (OverCap(context.RequestServices, store, $"{p}/{a}/{s}", caller.Username, now) is { } over)
+                return Problem.Of(context, 429, "too_many_credentials", over.Holds + " Revoke one first.");
+            (credential, key) = AddDeveloperKey(config, store, p, a, s, caller, Grants.Str(body["label"]), now);
         }
-        // Register the upstream key before answering, so the very next L3 call works.
-        try { await mirror.PushAsync(credential, context.RequestAborted); }
-        catch (HttpRequestException) { /* the mirror loop retries */ }
-        // The Foundry emulator's mirrored key is not a reason to refuse the mint: the data plane registers it again on
-        // the upstream's first 401 and retries, so the key works on its first request either way.
-        // The credential's native key at every upstream that keeps keys of its own; `key` is known only here.
-        var native = context.RequestServices.GetRequiredService<Native.NativeKeys>();
-        var (readyAt, failure) = await native.MintedAsync(credential, key, context.RequestAborted);
-        if (failure is not null)
-        {
-            // A key that cannot be delivered is not minted (spec §8.8.1 [D9.8-16]): revoked at once, so it never works,
-            // is never listed and counts against no cap, and whatever another upstream made for it is removed.
-            lock (store.Gate) { credential.RevokedAt = DateTimeOffset.UtcNow; store.Save(); }
-            try
-            {
-                if (await mirror.RemoveAsync(credential, context.RequestAborted))
-                    lock (store.Gate) { credential.UpstreamRemoved = true; store.Save(); }
-            }
-            catch (HttpRequestException) { /* the mirror loop retries */ }
-            await native.RevokedAsync(credential, context.RequestAborted);
-            return NativeProblem(context, failure);
-        }
+        var (readyAt, failure) = await DeliverAsync(context.RequestServices, credential, key, context.RequestAborted);
+        if (failure is not null) return NativeProblem(context, failure);
         // The registration was removed while its upstream keys were made (spec §8.21): the key is already revoked and
         // must not be handed out; what the upstreams made for it is released.
         bool removed;
         lock (store.Gate) removed = credential.RevokedAt is not null;
         if (removed)
         {
-            await ReleaseUpstreamAsync(context, credential);
+            await ReleaseUpstreamAsync(context.RequestServices, credential, context.RequestAborted);
             return Problem.NotFound(context, $"No registration {p}/{a} at stage {s}: it was removed while the key was made.");
         }
         context.Response.Headers.Location = $"/api/v1/projects/{p}/apps/{a}/stages/{s}/credentials/{credential.Id}";
@@ -456,32 +442,98 @@ internal static class ControlPlane
         };
         // An upstream that takes a moment to accept the new key (spec §8.8.1): usable from then on, 503
         // credential_not_ready with Retry-After before.
-        // Whole seconds, rounded up: a client that waits until readyAt must not arrive before it.
-        if (readyAt is { } ready) minted["readyAt"] = Time.Iso(ready.AddTicks(TimeSpan.TicksPerSecond - 1));
+        if (readyAt is { } ready) minted["readyAt"] = Time.Iso(ready);
         return Json(minted, 201);
     }
 
-    /// <summary><c>429 too_many_credentials</c> when the registration or the developer already holds the most live
-    /// keys allowed (spec §8.8.1); null otherwise. Call with the store's gate held.</summary>
-    private static IResult? OverCap(HttpContext context, PlatformStore store, string registration, string developer, DateTimeOffset now)
+    /// <summary>A new developer key of the caller, stored by its hash (spec §8.8.1). Call with the store's gate held,
+    /// after every check; the key works upstream only after <see cref="DeliverAsync"/>.</summary>
+    internal static (CredentialRecord Credential, string Key) AddDeveloperKey(EmulatorConfig config, PlatformStore store,
+        string p, string a, string s, Caller caller, string? label, DateTimeOffset now)
     {
-        var config = context.RequestServices.GetRequiredService<EmulatorConfig>();
-        var perKey = context.RequestServices.GetRequiredService<Native.NativeKeys>().Managed.Count > 0;
+        var key = config.KeyPrefix + Ids.Random(32);
+        var credential = new CredentialRecord
+        {
+            Id = "cred_" + Ids.Ulid(), Project = p, App = a, Stage = s,
+            Hash = Ids.Sha256Hex(key), Prefix = key[..8], Last4 = key[^4..],
+            Holder = "developer", Developer = caller.Username, Label = label,
+            State = "live", CreatedAt = now, ExpiresAt = now.Add(DeveloperKeyTtl),
+        };
+        store.Doc.Credentials.Add(credential);
+        store.Save();
+        return (credential, key);
+    }
+
+    /// <summary>Makes a new key's credentials at the upstreams before the mint is answered. Returns the <c>readyAt</c> of
+    /// the mint answer (null: usable now), in whole seconds, rounded up: a client that waits until then must not arrive
+    /// before it. A key that cannot be delivered is not minted (spec §8.8.1 [D9.8-16]): on a failure, and when the
+    /// caller went away, it is revoked at once, so it never works, is never listed and counts against no cap, and
+    /// whatever an upstream made for it is removed.</summary>
+    internal static async Task<(DateTimeOffset? ReadyAt, Native.NativeFailure? Failure)> DeliverAsync(IServiceProvider services,
+        CredentialRecord credential, string key, CancellationToken ct)
+    {
+        var delivered = false;
+        try
+        {
+            // Register the upstream key before answering, so the very next L3 call works.
+            try { await services.GetRequiredService<UpstreamMirror>().PushAsync(credential, ct); }
+            catch (HttpRequestException) { /* the mirror loop retries */ }
+            // The Foundry emulator's mirrored key is not a reason to refuse the mint: the data plane registers it again on
+            // the upstream's first 401 and retries, so the key works on its first request either way.
+            // The credential's native key at every upstream that keeps keys of its own; `key` is known only here.
+            var (readyAt, failure) = await services.GetRequiredService<Native.NativeKeys>().MintedAsync(credential, key, ct);
+            if (failure is not null) return (null, failure);
+            delivered = true;
+            return (readyAt is { } at ? CeilingToSecond(at) : null, null);
+        }
+        finally
+        {
+            if (!delivered) await WithdrawAsync(services, credential);
+        }
+    }
+
+    private static DateTimeOffset CeilingToSecond(DateTimeOffset at)
+    {
+        var rest = at.UtcTicks % TimeSpan.TicksPerSecond;
+        return rest == 0 ? at : at.AddTicks(TimeSpan.TicksPerSecond - rest);
+    }
+
+    /// <summary>How long the release of a withdrawn key's upstream credentials may take; the loops retry the rest.</summary>
+    private static readonly TimeSpan WithdrawTimeout = TimeSpan.FromSeconds(15);
+
+    /// <summary>Revokes a key that nobody will hold and releases what the upstreams made for it. It takes no
+    /// cancellation token on purpose: the request it cleans up after is often cancelled already.</summary>
+    internal static async Task WithdrawAsync(IServiceProvider services, CredentialRecord credential)
+    {
+        var store = services.GetRequiredService<PlatformStore>();
+        lock (store.Gate) { credential.RevokedAt ??= DateTimeOffset.UtcNow; store.Save(); }
+        using var timeout = new CancellationTokenSource(WithdrawTimeout);
+        try { await ReleaseUpstreamAsync(services, credential, timeout.Token); }
+        catch (OperationCanceledException) { /* the reconcile loops release it later */ }
+    }
+
+    /// <summary>The cap on live keys (spec §8.8.1) the registration or the developer has reached, in words, and the keys
+    /// it counts; null below both. Call with the store's gate held.</summary>
+    internal static (string Holds, IReadOnlyList<CredentialRecord> Keys)? OverCap(IServiceProvider services, PlatformStore store,
+        string registration, string developer, DateTimeOffset now)
+    {
+        var config = services.GetRequiredService<EmulatorConfig>();
+        var perKey = services.GetRequiredService<Native.NativeKeys>().Managed.Count > 0;
         var limits = config.CredentialLimits ?? new CredentialLimitsConfig();
         var perRegistration = limits.PerRegistration ?? (perKey ? CredentialLimitsConfig.DefaultPerRegistration : 0);
         var perDeveloper = limits.PerDeveloper ?? (perKey ? CredentialLimitsConfig.DefaultPerDeveloper : 0);
         var live = store.Doc.Credentials.Where(c => c.IsLive(now)).ToList();
-        if (perRegistration > 0 && live.Count(c => c.RegistrationKey == registration) >= perRegistration)
-            return Problem.Of(context, 429, "too_many_credentials",
-                $"Registration {registration} already holds {perRegistration} live keys, the most this platform allows. Revoke one first.");
-        if (perDeveloper > 0 && live.Count(c => string.Equals(c.Developer, developer, StringComparison.OrdinalIgnoreCase)) >= perDeveloper)
-            return Problem.Of(context, 429, "too_many_credentials",
-                $"You already hold {perDeveloper} live developer keys, the most this platform allows. Revoke one first.");
+        var ofRegistration = live.Where(c => c.RegistrationKey == registration).ToList();
+        if (perRegistration > 0 && ofRegistration.Count >= perRegistration)
+            return ($"Registration {registration} already holds {perRegistration} live keys, the most this platform allows.", ofRegistration);
+        var ofDeveloper = live.Where(c => string.Equals(c.Developer, developer, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (perDeveloper > 0 && ofDeveloper.Count >= perDeveloper)
+            return ($"You already hold {perDeveloper} live developer keys, the most this platform allows.", ofDeveloper);
         return null;
     }
 
     /// <summary>A mint or a resume that failed at an upstream (spec §8.8.1, §8.10), with <c>Retry-After</c> when known.</summary>
-    private static IResult NativeProblem(HttpContext context, Native.NativeFailure failure)
+    internal static IResult NativeProblem(HttpContext context, Native.NativeFailure failure)
     {
         if (failure.RetryAfterSeconds is { } wait) context.Response.Headers.RetryAfter = wait.ToString(System.Globalization.CultureInfo.InvariantCulture);
         return Problem.Of(context, failure.Status, failure.Code, failure.Message);
@@ -535,23 +587,23 @@ internal static class ControlPlane
             c!.RevokedAt ??= DateTimeOffset.UtcNow;
             store.Save();
         }
-        await ReleaseUpstreamAsync(context, c);
+        await ReleaseUpstreamAsync(context.RequestServices, c, context.RequestAborted);
         return Results.NoContent();
     }
 
     /// <summary>A revoked credential's keys at the upstreams: the mirrored key and every native key. A failure here
     /// does not undo the revoke: the platform refuses the credential itself, and the loops retry the release.</summary>
-    private static async Task ReleaseUpstreamAsync(HttpContext context, CredentialRecord c)
+    private static async Task ReleaseUpstreamAsync(IServiceProvider services, CredentialRecord c, CancellationToken ct)
     {
-        var store = context.RequestServices.GetRequiredService<PlatformStore>();
-        var mirror = context.RequestServices.GetRequiredService<UpstreamMirror>();
+        var store = services.GetRequiredService<PlatformStore>();
+        var mirror = services.GetRequiredService<UpstreamMirror>();
         try
         {
-            if (await mirror.RemoveAsync(c, context.RequestAborted))
+            if (await mirror.RemoveAsync(c, ct))
                 lock (store.Gate) { c.UpstreamRemoved = true; store.Save(); }
         }
         catch (HttpRequestException) { /* the mirror loop retries */ }
-        await context.RequestServices.GetRequiredService<Native.NativeKeys>().RevokedAsync(c, context.RequestAborted);
+        await services.GetRequiredService<Native.NativeKeys>().RevokedAsync(c, ct);
     }
 
     // ---- §8.21 remove a registration ----
@@ -583,7 +635,7 @@ internal static class ControlPlane
             store.Save();
             logger.LogInformation("removed registration {Registration} by {Caller}; {Count} credential(s) revoked", reg.Key, caller.Username, revoked.Count);
         }
-        foreach (var c in revoked) await ReleaseUpstreamAsync(context, c);
+        foreach (var c in revoked) await ReleaseUpstreamAsync(context.RequestServices, c, context.RequestAborted);
         return Results.NoContent();
     }
 

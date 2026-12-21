@@ -230,6 +230,32 @@ public sealed class ToolCatalogTests
     }
 
     [Fact]
+    public async Task Agent_setup_publishes_the_mcp_server_and_its_key_carries_the_persons_claims()
+    {
+        var (factory, client, toolgate) = Platform();
+        using var _ = factory;
+        toolgate.Answer = (_, _) => FakeToolgate.Json(HttpStatusCode.OK, """{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}""");
+        var token = await TokenAsync(client, Mikkel);
+        await SendAsync(client, HttpMethod.Post, "/api/v1/projects", token, new { id = "service-desk", displayName = "Service desk" });
+        var mcp = (await SendAsync(client, HttpMethod.Get, "/.well-known/ai-platform")).Body!["inference"]!["mcp"]!;
+
+        var profile = (await SendAsync(client, HttpMethod.Get, "/agent-setup/v1/profiles", token)).Body!["profiles"]![0]!;
+        var server = Assert.Single(profile["mcp_servers"]!.AsArray())!;
+        Assert.Equal(mcp["serverName"]!.GetValue<string>(), server["name"]!.GetValue<string>());
+        Assert.Equal(mcp["url"]!.GetValue<string>(), server["url"]!.GetValue<string>());
+        // One label for both, so the one value goes to both.
+        Assert.Equal(profile["provider"]!["auth"]!["env_var"]!.GetValue<string>(), server["auth"]!["env_var"]!.GetValue<string>());
+
+        // No L2 call has recorded the claims: a client that knows only agent setup makes none.
+        var key = (await SendAsync(client, HttpMethod.Post, "/agent-setup/v1/service-desk/credential", token, new { })).Body!["value"]!.GetValue<string>();
+        // As such a client sends it: a bearer token.
+        Assert.Equal(HttpStatusCode.OK, (await McpAsync(client, null, key, """{"jsonrpc":"2.0","id":1,"method":"tools/list"}""")).Status);
+        var caller = CallerOf(toolgate.Last("/v1/mcp").Request);
+        Assert.Equal("agent-setup", caller["workload"]!["app"]!.GetValue<string>());
+        Assert.Equal("Tangkraft.Service", caller["person"]!["claims"]!["roles"]![0]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task Mcp_with_a_developer_key_tells_the_implementation_the_workload_and_the_observed_claims()
     {
         var (factory, client, toolgate) = Platform();

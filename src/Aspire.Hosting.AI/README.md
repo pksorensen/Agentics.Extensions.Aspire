@@ -359,8 +359,9 @@ coding CLIs send it:
 
 - **Codex CLI** (0.170.0) sends `{"type":"web_search","external_web_access":false}` in `tools` on every turn with
   its default configuration, even to a custom `model_provider`. Every request is then refused (`tools[n].type`).
-  Each user can set `web_search = "disabled"` in `~/.codex/config.toml`, or pass `-c web_search=disabled`; the
-  request then passes unchanged.
+  A client of the Agent Setup Protocol turns it off in the profile it writes (`pks codex connect` does). Anyone who
+  configures Codex by hand sets `web_search = "disabled"` in `~/.codex/config.toml`, or passes
+  `-c web_search=disabled`; the request then passes unchanged.
 - **Claude Code**'s WebSearch tool is Anthropic's server tool `web_search_20250305`. Only the calls that use it are
   refused.
 
@@ -419,6 +420,67 @@ restarting it signs everybody out (`pks ai logout --url <platform>` and `pks ai 
 `pks ai` pins a platform's issuer, so switching an existing platform from `WithUser` to
 `WithSignIn` also needs a logout first.
 
+## Setting up coding agents: the Agent Setup Protocol
+
+The emulator also serves the Agent Setup Protocol (ai-platform/1 §8.22), so a client that knows only that
+protocol can go from the platform's host name to a working model configuration. It is on by default:
+
+| Path | What it is |
+| --- | --- |
+| `/.well-known/ai-platform` | has `agentSetup.url` when the rest is served |
+| `/.well-known/agent-setup` | the service document |
+| `/.well-known/oauth-protected-resource` | issuer, client id and scopes to sign in with |
+| `/agent-setup/v1/profiles` | one profile per project of the signed-in person, with the models the project can be granted. Reading it creates nothing |
+| `/agent-setup/v1/{project}/credential` | `POST`: a developer key for the app `agent-setup`, stage `dev`, as `{ "value", "expires_at" }`. The first call registers the app; the answer comes when the key works |
+
+The key follows the same rules as one minted under `/api/v1`: the project's grant, `credentialLimits`, suspension
+and expiry. A new key never revokes an older one.
+
+Such a client signs in with the code grant, PKCE and a loopback redirect. The developer client `aip-cli` therefore
+has the `authorization_code` grant with `http://127.0.0.1:51789/callback`, `:51790` and `:51791`. In that grant it
+is refused `ai.admin` and `ai.deploy`. The portal keeps the admin scope, and so does the device sign-in of `aip-cli`,
+because administrators' scripts and the samples use it.
+
+**That leaves a risk.** `aip-cli` is a public client id, so anyone can start a device sign-in with it and send a person
+the link; `iss` and `resource` do not protect that grant. The device page therefore names the client and the scopes and
+says to stop if you did not start a device sign-in yourself. An administrator who approves anyway gives away an admin
+token. On a platform for real use, keep administration on a separate client.
+
+**Turn it off** with `RunAsEmulator(o => o.AgentSetup = false)`, or `"agentSetup": { "enabled": false }` in the
+emulator's own configuration. The member leaves discovery and the four paths answer `404`. The same happens when the
+developer client has no code grant or no loopback address.
+
+**With `WithSignIn`** the tenant owns the client, and the platform cannot see which redirect URIs are registered
+there. Agent setup is therefore off until you list the ones that are, exactly as registered:
+
+```csharp
+.WithSignIn(tenant, o => o.LoopbackRedirectUris.Add("http://localhost:51789"))
+```
+
+### Without an AppHost
+
+The emulator runs on its own from a JSON file. This one has a fake model, so it needs no provider key:
+
+```json
+{
+  "platform": { "name": "Tangkraft AI", "operator": "Tangkraft IT" },
+  "users": [ { "username": "mikkel.lund@tangkraft.test", "name": "Mikkel Lund" } ],
+  "upstreams": [ { "id": "fake", "kind": "fake" } ],
+  "models": [ { "id": "code-eu", "family": "gpt-5.1", "protocols": ["openai.responses", "openai.chat"],
+                "geography": ["SE"], "attestation": "declared", "upstream": "fake", "deployment": "fake-code" } ],
+  "tierDefaults": { "code": "code-eu" },
+  "seedProjects": [ { "id": "service-desk", "displayName": "Service desk", "owner": "mikkel.lund@tangkraft.test" } ]
+}
+```
+
+```bash
+AIP_EMULATOR_CONFIG="$PWD/platform.json" AIP_DATA_DIR="$PWD/.aip-data" AIP_HOST_PORT=7300 \
+  dotnet run --project src/AIPlatform.Emulator --no-launch-profile --urls http://localhost:7300
+```
+
+`AIP_HOST_PORT` must be the port in `--urls`: it is what the platform calls itself in its documents. Without a
+configuration file the emulator starts with two users and no model or project, so the list of profiles is empty.
+
 ## When the upstream refuses
 
 Whatever the model source, an upstream's refusal is answered by what it means (spec Draft 3 §9.7, §9.11), in
@@ -453,6 +515,8 @@ What changed for an app or a consumer that worked against 0.5.1:
 - **A requested limit of 0 or less is ignored**, not applied; `requestsPerMinute` is enforced.
 - **`anthropic-beta` is judged** against an allow-list on `/anthropic` and `/openai`; see the table above.
 - **Upstream credentials in `state.json` are sealed**; see below before rolling back.
+- **Agent setup is served by default**, and the developer client gained the code grant for it; see above to turn it off.
+- **A mint whose caller hangs up leaves no key.** It is revoked at once and what the upstream made for it is released.
 
 ## Upstream credentials in the state file: `WithStateKey`
 

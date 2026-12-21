@@ -89,6 +89,10 @@ public sealed class DiscoveryAndSignInTests(PlatformFixture fx)
         var page = await _c.GetStringAsync("/idp/device?user_code=" + code.Body["user_code"]!.GetValue<string>(), Ct);
         Assert.Contains("Demo sign-in, fictional people only", page);
         Assert.Contains("Mikkel Lund", page);
+        // It says who asks for what, and when to stop: neither `iss` nor `resource` protects this grant (spec §17).
+        Assert.Contains("<strong>aip-cli</strong> asks to sign in as you", page);
+        Assert.Contains("<code>ai.develop</code>", page);
+        Assert.Contains("If you did not start a device sign-in yourself, stop here", page);
         // The fallback picker is always light, also in a browser set to dark mode.
         Assert.Contains("color-scheme: light", page);
         Assert.DoesNotContain("prefers-color-scheme: dark", page);
@@ -206,7 +210,7 @@ public sealed class DiscoveryAndSignInTests(PlatformFixture fx)
         Assert.Equal(HttpStatusCode.Redirect, post.StatusCode);
         var location = post.Headers.Location!.ToString();
         Assert.StartsWith(redirect + "?code=", location);
-        Assert.EndsWith("&state=s1", location);
+        Assert.EndsWith("&state=s1&iss=" + Uri.EscapeDataString(PlatformUrl + "/idp"), location); // RFC 9207
         var code = Uri.UnescapeDataString(location.Split("code=")[1].Split('&')[0]);
 
         var noVerifier = await PostFormAsync(_c, "/idp/token", new()

@@ -104,6 +104,19 @@ public sealed class HostingTests
     }
 
     [Fact]
+    public async Task Agent_setup_can_be_turned_off()
+    {
+        var (_, ai, foundry, home) = Sample();
+        ai.Resource.Options!.AgentSetup = false;
+        Allocate(foundry.Resource, 7381);
+        Allocate(home.Resource, 7373);
+        Allocate(ai.Resource.Emulator!, 7300);
+        var env = await RunEnvironmentAsync(ai.Resource.Emulator!);
+        var config = JsonNode.Parse((await ResolveAsync(env[AIGatewayHostingExtensions.EnvConfig]))!)!;
+        Assert.False(config["agentSetup"]!["enabled"]!.GetValue<bool>());
+    }
+
+    [Fact]
     public async Task Emulator_configuration_matches_the_contract()
     {
         var (builder, ai, foundry, home) = Sample();
@@ -133,7 +146,11 @@ public sealed class HostingTests
 
         var portal = config["clients"]!.AsArray().Single(c => c!["clientId"]!.GetValue<string>() == "aip-portal")!;
         Assert.Equal("http://localhost:7373/callback", portal["redirectUris"]![0]!.GetValue<string>());
-        Assert.Contains("device_code", config["clients"]![0]!["grants"]!.AsArray().Select(g => g!.GetValue<string>()));
+        var cli = config["clients"]!.AsArray().Single(c => c!["clientId"]!.GetValue<string>() == "aip-cli")!;
+        Assert.Equal(["device_code", "authorization_code", "refresh_token"], cli["grants"]!.AsArray().Select(g => g!.GetValue<string>()));
+        Assert.Equal(["http://127.0.0.1:51789/callback", "http://127.0.0.1:51790/callback", "http://127.0.0.1:51791/callback"],
+            cli["redirectUris"]!.AsArray().Select(u => u!.GetValue<string>()));
+        Assert.False(config.ContainsKey("agentSetup")); // on is the emulator's own default
 
         Assert.Equal(200000, config["tiers"]!["experiment"]!["tokensPerMinute"]!.GetValue<long>());
         var upstream = config["upstreams"]![0]!;

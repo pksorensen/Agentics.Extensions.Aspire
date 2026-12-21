@@ -122,6 +122,8 @@ internal static class Discovery
             ["callerContext"] = new JsonObject { ["headerPrefix"] = DataPlane.ContextPrefix },
             ["extensions"] = new JsonObject { ["agentics"] = agentics },
         };
+        // Spec §8.22: only while a person can sign in through it.
+        if (c.AgentSetupOn) document["agentSetup"] = new JsonObject { ["url"] = c.PublicUrl + AgentSetup.ServiceDocumentPath };
         // inference.mcp and toolCatalog (toolgate contract T§3.1): only with a tool catalog wired and read.
         ToolCatalogProxy.Describe(c, toolCatalogCapabilities, document);
         return document;

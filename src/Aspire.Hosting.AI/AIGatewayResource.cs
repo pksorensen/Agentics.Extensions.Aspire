@@ -169,6 +169,11 @@ public sealed class AIGatewayEmulatorOptions
     /// <summary>Serves the demo-only headless device approval under <c>/x/agentics/demo/</c>.</summary>
     public bool DemoApproval { get; set; } = true;
 
+    /// <summary>Serves the Agent Setup Protocol beside this one (spec §8.22): a client that knows only that protocol can
+    /// set up a coding agent for one of the person's projects. With <c>WithSignIn</c> it also needs
+    /// <see cref="AIPlatformSignInOptions.LoopbackRedirectUris"/>. False: neither advertised nor served.</summary>
+    public bool AgentSetup { get; set; } = true;
+
     public string DefaultTier { get; set; } = "experiment";
 
     /// <summary>The project policy's data boundary (spec §12): a model is granted only if its geography lies within

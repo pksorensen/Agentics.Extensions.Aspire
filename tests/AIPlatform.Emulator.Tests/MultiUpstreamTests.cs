@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -255,6 +256,31 @@ public sealed class MultiUpstreamTests : IAsyncLifetime
         var bad = await Messages("aip_nope", "chat");
         Assert.Equal(HttpStatusCode.Unauthorized, bad.Status);
         Assert.StartsWith("invalid_credential:", bad.Body!["error"]!["message"]!.GetValue<string>());
+    }
+
+    /// <summary>Codex shows a text only inside an item it was told about; with bare deltas it answers nothing.</summary>
+    [Fact]
+    public async Task A_fake_responses_stream_opens_and_closes_its_message()
+    {
+        var key = await KeyAsync(_c, "items");
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/openai/v1/responses") { Content = JsonContent.Create(new { model = "chat", stream = true, input = "Hej" }) };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+        using var response = await _c.SendAsync(request, Ct);
+        var events = (await response.Content.ReadAsStringAsync(Ct)).Split('\n').Where(l => l.StartsWith("data: ", StringComparison.Ordinal))
+            .Select(l => JsonNode.Parse(l[6..])!).ToList();
+
+        var types = events.Select(e => e["type"]!.GetValue<string>()).ToList();
+        Assert.Equal(["response.created", "response.in_progress", "response.output_item.added", "response.content_part.added"], types.Take(4));
+        Assert.Equal(["response.output_text.done", "response.content_part.done", "response.output_item.done", "response.completed"], types.TakeLast(4));
+        Assert.All(types[4..^4], t => Assert.Equal("response.output_text.delta", t));
+        Assert.Equal(Enumerable.Range(0, events.Count), events.Select(e => e["sequence_number"]!.GetValue<int>()));
+
+        const string text = "Hello from fake-a (fake-small) over openai.responses.";
+        Assert.Equal(text, string.Concat(events.Where(e => e["type"]!.GetValue<string>() == "response.output_text.delta").Select(e => e["delta"]!.GetValue<string>())));
+        var item = events[^2]["item"]!;
+        Assert.Equal(text, item["content"]![0]!["text"]!.GetValue<string>());
+        Assert.Equal("completed", item["status"]!.GetValue<string>());
+        Assert.Single(events.Select(e => (e["item_id"] ?? e["item"]?["id"])?.GetValue<string>()).OfType<string>().Distinct());
     }
 
     [Fact]
