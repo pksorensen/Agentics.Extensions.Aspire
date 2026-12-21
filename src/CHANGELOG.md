@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.7.3](https://github.com/pksorensen/Agentics.Extensions.Aspire/compare/v0.7.2...v0.7.3) (2026-12-20)
+
+
+### Features
+
+* **anthropic:** emulate seat plans — OAuth seats, unified quota headers, per-seat metering ([d8af970](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/d8af9705137b09d5e7d58b3dcc3e2472e30dd666))
+* **hosting:** Plans() for seat plans — vendor presets, generated client files, platform policy bundle, seat-plans sample ([ed0621a](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/ed0621a0a03cdc136a58619e8af88e6763f0e8ea))
+* **openai:** emulate ChatGPT seat plans for Codex — signed seat JWTs, workspace discovery, quota headers ([86f8fa0](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/86f8fa08a139c0a6705b24dd3394260783b146db))
+* **platform:** OTLP receive for plans — profiles, normalisation, repository attribution, compliance ([0253883](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/02538839cc04da6fbdbfbaf577816e5551b69185))
+* **platform:** plan lane, plan ledger and usage-share allocation for vendor seat plans ([4fae21b](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/4fae21b862401f2ccc27ddc84b57fc5b936ebd6c))
+
 ## [0.7.2](https://github.com/pksorensen/Agentics.Extensions.Aspire/compare/v0.7.1...v0.7.2) (2026-12-20)
 
 
