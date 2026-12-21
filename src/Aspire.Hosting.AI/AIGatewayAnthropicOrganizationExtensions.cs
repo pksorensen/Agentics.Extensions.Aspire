@@ -16,9 +16,9 @@ public static class AIGatewayAnthropicOrganizationExtensions
     {
         var options = new AnthropicOptions();
         configure(options);
-        if (options.ModelBuilder.Models.Count > 0 || options.PlanBuilder.Items.Count == 0)
+        if (options.ModelBuilder.Models.Count > 0 || options.SeatPlans.Count == 0)
             throw new DistributedApplicationException("Use the keyed overload for API models.");
-        gateway.AddPlans(options.PlanBuilder.Items, null);
+        gateway.AddPlans(options.SeatPlans, null);
         return gateway;
     }
 
@@ -56,7 +56,7 @@ public static class AIGatewayAnthropicOrganizationExtensions
         {
             a.Organization = resource;
             configure(a);
-            plansOnly = a.ModelBuilder.Models.Count == 0 && a.PlanBuilder.Items.Count > 0;
+            plansOnly = a.ModelBuilder.Models.Count == 0 && a.SeatPlans.Count > 0;
             if (a.Origin is not null || a.AdminUrl is not null)
                 throw new DistributedApplicationException(
                     $"Upstream '{name}' takes its URLs from Anthropic resource '{resource.Name}': leave Origin and AdminUrl unset.");

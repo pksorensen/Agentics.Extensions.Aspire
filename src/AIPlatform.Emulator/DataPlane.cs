@@ -157,7 +157,7 @@ internal static class DataPlane
         return Refuse(c, protocol, status, code, message, status == 429 ? "rate_limit_error" : "server_error", null, retryAfter);
     }
 
-    private static IResult Invalid(HttpContext c, string protocol = "openai.chat") =>
+    internal static IResult Invalid(HttpContext c, string protocol = "openai.chat") =>
         Refuse(c, protocol, 401, "invalid_credential", "Missing, unknown, expired or revoked key.", "invalid_request_error");
 
     private static IResult Forbidden(HttpContext c, string code, string message, string? param = null, string protocol = "openai.chat") =>

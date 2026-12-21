@@ -44,6 +44,7 @@ public sealed class AIGatewayResource : Resource
     internal AIGatewayEmulatorOptions? Options { get; set; }
 
     internal List<SeatPlanBuilder> Plans { get; } = [];
+    internal Dictionary<string, string> Repositories { get; } = [];
     internal PlanStorage PlanStorage { get; set; }
     internal PlanTelemetryBuilder? PlanTelemetry { get; set; }
     internal string? EmulatorDataDir { get; set; }

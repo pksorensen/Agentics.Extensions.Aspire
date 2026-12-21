@@ -14,9 +14,9 @@ public static class AIGatewayOpenAIOrganizationExtensions
     {
         var options = new OpenAIOptions();
         configure(options);
-        if (options.ModelBuilder.Models.Count > 0 || options.PlanBuilder.Items.Count == 0)
+        if (options.ModelBuilder.Models.Count > 0 || options.SeatPlans.Count == 0)
             throw new DistributedApplicationException("Use the keyed overload for API models.");
-        gateway.AddPlans(options.PlanBuilder.Items, null);
+        gateway.AddPlans(options.SeatPlans, null);
         return gateway;
     }
 
@@ -57,7 +57,7 @@ public static class AIGatewayOpenAIOrganizationExtensions
         {
             o.Organization = resource;
             configure(o);
-            plansOnly = o.ModelBuilder.Models.Count == 0 && o.PlanBuilder.Items.Count > 0;
+            plansOnly = o.ModelBuilder.Models.Count == 0 && o.SeatPlans.Count > 0;
             if (o.ApiUrl is not null || o.AdminUrl is not null)
                 throw new DistributedApplicationException(
                     $"Upstream '{name}' takes its URL from OpenAI organisation '{resource.Name}': leave ApiUrl and AdminUrl unset.");

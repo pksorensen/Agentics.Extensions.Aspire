@@ -8,7 +8,7 @@ internal static class CodexTelemetry
         [otel]
         metrics_exporter = "none"
         [otel.exporter.otlp-http]
-        endpoint = {{JsonSerializer.Serialize(origin.TrimEnd('/') + "/plans/telemetry/v1/logs")}}
+        endpoint = {{JsonSerializer.Serialize(origin.TrimEnd('/') + "/otlp/v1/logs")}}
         protocol = "binary"
         headers = { Authorization = "Bearer ${AIP_TELEMETRY_TOKEN}" }
         """ + (caPath is null ? "" : $"\ntls = {{ ca-certificate = {JsonSerializer.Serialize(caPath)} }}") + "\n";

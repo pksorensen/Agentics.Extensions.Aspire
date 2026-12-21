@@ -19,7 +19,7 @@ internal static class PlanJson
     }
 }
 
-internal sealed record PlanPrincipal(string? PrincipalId, string? Email, string? Workspace, string? PlanType, string Confidence)
+internal sealed record PlanPrincipal(string? PrincipalId, string? Email, string? Workspace, string? PlanType, string Confidence, string? Tier = null)
 {
     // Verification only labels observations. No failure here may prevent a relay or replace a vendor response.
     public static async Task<PlanPrincipal> Identify(PlanIdentityProfile profile, JsonElement metadata,
@@ -41,7 +41,7 @@ internal sealed record PlanPrincipal(string? PrincipalId, string? Email, string?
             principal = principal with
             {
                 PrincipalId = metadata.Text(profile.Subject), Email = metadata.Text(profile.Email),
-                Workspace = metadata.Text(profile.Workspace), PlanType = metadata.Text(profile.PlanType),
+                Workspace = metadata.Text(profile.Workspace), PlanType = metadata.Text(profile.PlanType), Tier = metadata.Text(profile.Tier),
             };
             if (profile.JwksUrl is { } url && principal.PrincipalId is not null)
             {
@@ -63,7 +63,7 @@ internal sealed record PlanPrincipal(string? PrincipalId, string? Email, string?
                 response.EnsureSuccessStatusCode();
                 var result = await response.Content.ReadFromJsonAsync<JsonElement>(timeout.Token);
                 if (result.Get("active").ValueKind == JsonValueKind.True && result.Text("sub") is { } id)
-                    return new(id, result.Text("email"), result.Text("workspace"), result.Text("planType"), "verified");
+                    return new(id, result.Text("email"), result.Text("workspace"), result.Text("planType"), "verified", result.Text("seatTier"));
             }
         }
         catch (Exception e) when (e is HttpRequestException or OperationCanceledException or JsonException or

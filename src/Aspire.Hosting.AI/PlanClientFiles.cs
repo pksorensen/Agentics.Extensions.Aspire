@@ -20,20 +20,32 @@ internal sealed class PlanClientFiles(AIGatewayResource ai, string appHostDirect
                 var origin = plan.IsClaude
                     ? ai.FixedPlatformUrl ?? (await ai.Endpoint.GetValueAsync(ct).ConfigureAwait(false))!
                     : await AIPlanExtensions.HttpsOriginAsync(ai, ct).ConfigureAwait(false);
-                var dir = Path.Combine(appHostDirectory, ".local", "plans", plan.Id);
+                var dir = Path.Combine(appHostDirectory, ".local", "clients", plan.Id);
                 var vendor = plan.Vendor;
                 var ca = !plan.IsClaude && ai.Options?.PublicUrl?.StartsWith("https://", StringComparison.OrdinalIgnoreCase) != true
                     ? Path.Combine(ai.EmulatorDataDir!, "plan-ca.pem") : null;
                 WriteTemplates(plan, dir, origin.TrimEnd('/'), ca);
                 if (vendor is null) continue;
                 var root = await vendor.GetValueAsync(ct).ConfigureAwait(false);
-                foreach (var seat in plan.Seats)
+                if (!plan.IsClaude)
                 {
-                    using var response = await client.PostAsync($"{root}/_emulator/seats/{Uri.EscapeDataString(seat.PrincipalId)}/token",
+                    var policy = plan.PolicyOptions;
+                    var defaults = policy.Effort is null ? "" : $"model_reasoning_effort = {JsonSerializer.Serialize(policy.Effort)}\n";
+                    var requirements = policy.Modes is null ? "" : $"allowed_sandbox_modes = {JsonSerializer.Serialize(policy.Modes)}\n";
+                    if (ai.PlanTelemetry?.IsRequired == true) requirements += CodexTelemetry.Toml(origin);
+                    object Layer(string contents) => new { enterprise_managed = new[] { new { id = "platform", name = "Platform", contents } } };
+                    using var bundleResponse = await client.PutAsJsonAsync($"{root}/_emulator/config/bundle",
+                        new { config_toml = Layer(defaults), requirements_toml = Layer(requirements) }, ct).ConfigureAwait(false);
+                    bundleResponse.EnsureSuccessStatusCode();
+                }
+                var seats = await client.GetFromJsonAsync<JsonElement>($"{root}/_emulator/seats", ct).ConfigureAwait(false);
+                foreach (var seat in seats.EnumerateArray())
+                {
+                    using var response = await client.PostAsync($"{root}/_emulator/seats/{Uri.EscapeDataString(seat.GetProperty(plan.IsClaude ? "accountUuid" : "userId").GetString()!)}/token",
                         null, ct).ConfigureAwait(false);
                     response.EnsureSuccessStatusCode();
                     var login = await response.Content.ReadFromJsonAsync<JsonElement>(ct).ConfigureAwait(false);
-                    var home = Path.Combine(dir, "emulated", seat.Email);
+                    var home = Path.Combine(dir, "emulated", seat.GetProperty("email").GetString()!);
                     if (plan.IsClaude)
                     {
                         Write(home, ".claude.json", JsonSerializer.Serialize(new { oauthAccount = login.GetProperty("oauthAccount") }, Json));
@@ -52,8 +64,8 @@ internal sealed class PlanClientFiles(AIGatewayResource ai, string appHostDirect
 
     internal static void WriteTemplates(SeatPlanBuilder plan, string dir, string origin, string? ca)
     {
-        var lane = $"{origin}/plans/{plan.Id}";
-        var telemetry = $"{origin}/plans/telemetry";
+        var lane = origin + (plan.IsClaude ? "/anthropic" : "/openai/v1");
+        var telemetry = $"{origin}/otlp";
         string instructions;
         if (plan.IsClaude)
         {
@@ -87,7 +99,8 @@ internal sealed class PlanClientFiles(AIGatewayResource ai, string appHostDirect
         }
         else
         {
-            var backend = lane + "/backend-api";
+            var backend = "https://chatgpt.com/backend-api";
+            if (plan.Vendor is not null) backend = origin + "/openai/backend-api";
             var caPath = ca is null ? null : Path.Combine(dir, plan.Vendor is null ? "" : "emulated", "ca.pem");
             if (caPath is not null) Write(Path.GetDirectoryName(caPath)!, "ca.pem", File.ReadAllText(ca!));
             var otel = CodexTelemetry.Toml(origin, caPath);
@@ -96,26 +109,31 @@ internal sealed class PlanClientFiles(AIGatewayResource ai, string appHostDirect
 
                 [model_providers.seat]
                 name = "OpenAI"
-                base_url = {{JsonSerializer.Serialize(backend + "/codex")}}
+                base_url = {{JsonSerializer.Serialize(lane)}}
                 requires_openai_auth = true
                 supports_websockets = false
 
                 [config_server]
-                base_url = {{JsonSerializer.Serialize(lane)}}
+                base_url = {{JsonSerializer.Serialize(origin)}}
 
                 {{otel}}
                 """);
             Write(dir, "config.toml", $$"""
                 chatgpt_base_url = {{JsonSerializer.Serialize(backend + "/")}}
-                openai_base_url = {{JsonSerializer.Serialize(backend + "/codex")}}
-                model_providers.openai.supports_websockets = false
+                model_provider = "seat"
+                [model_providers.seat]
+                name = "OpenAI"
+                base_url = {{JsonSerializer.Serialize(lane)}}
+                requires_openai_auth = true
+                supports_websockets = false
+
 
                 {{otel}}
                 """);
             instructions = """
                 Deploy `requirements.toml` to `/etc/codex/requirements.toml` by MDM to pin the provider
                 and enroll in the HTTPS policy server. Use `config.toml` in CODEX_HOME for user-level testing.
-                Emulated ChatGPT plans discover the same platform bundle through chatgpt_base_url.
+                Emulated ChatGPT logins discover a copy of the platform bundle at the vendor emulator through chatgpt_base_url.
                 For an emulated seat set CODEX_HOME to its emulated/<email> directory with auth.json.
                 Set CODEX_CA_CERTIFICATE to the generated ca.pem when using the local HTTPS listener.
                 The local CA changes on restart. Never distribute it as a production trust root.

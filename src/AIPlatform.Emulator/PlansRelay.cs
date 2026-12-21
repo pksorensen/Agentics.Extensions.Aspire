@@ -32,10 +32,11 @@ internal static class PlanRelay
         var start = Stopwatch.GetTimestamp();
         var ct = context.RequestAborted;
         var usage = new PlanUsage(profile);
-        var prefix = "/plans/" + id;
         var raw = context.Features.Get<IHttpRequestFeature>()?.RawTarget;
-        var suffix = raw?.StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase) == true
-            ? raw[prefix.Length..] : request.Path.ToUriComponent()[prefix.Length..] + request.QueryString;
+        var suffix = raw?.StartsWith('/') == true ? raw : request.Path.ToUriComponent() + request.QueryString;
+        foreach (var mapping in profile.PathMappings ?? [])
+            if (suffix.StartsWith(mapping.Key, StringComparison.Ordinal))
+            { suffix = mapping.Value + suffix[mapping.Key.Length..]; break; }
         var target = new Uri(profile.Origin + (suffix.StartsWith('/') ? "" : "/") + suffix,
             new UriCreationOptions { DangerousDisablePathAndQueryCanonicalization = true });
         using var outgoing = new HttpRequestMessage(new HttpMethod(request.Method), target);
@@ -88,10 +89,12 @@ internal static class PlanRelay
             var correlation = profile.CorrelationHeaders.Select(name =>
                 First(response.Headers, [name]) ?? First(headers, [name])).FirstOrDefault(v => v is not null);
             var quota = profile.Quota.Select(q => q.Read(response.Headers)).OfType<PlanQuota>().ToArray();
-            ledger.Append(new PlanCall(at, id, principal.PrincipalId, principal.Email, principal.Confidence,
+            var planId = ledger.Derive(id, principal.Workspace, principal.PlanType);
+            ledger.Append(new PlanCall(at, planId, principal.PrincipalId, principal.Email, principal.Confidence,
                 principal.Workspace, principal.PlanType, session, correlation, project ?? "unattributed",
                 project is null ? "unattributed" : "header", usage.Model, usage.Tokens,
-                usage.Tokens?.Weighted(profile.ForModel(usage.Model)) ?? 0, quota, status ?? (ct.IsCancellationRequested ? 499 : 502), latency));
+                usage.Tokens?.Weighted(profile.ForModel(usage.Model)) ?? 0, quota, status ?? (ct.IsCancellationRequested ? 499 : 502), latency,
+                Tier: principal.Tier, UnlistedOrganization: ledger.Unlisted(id, principal.Workspace)));
         }
     }
 

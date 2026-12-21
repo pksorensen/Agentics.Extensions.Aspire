@@ -16,9 +16,7 @@ using Microsoft.Extensions.Configuration;
 var builder = DistributedApplication.CreateBuilder(args);
 var config = builder.Configuration.GetSection("Anthropic");
 var emulated = config.GetValue("Emulated", false);
-var planType = (config["Plan"] ?? "").Trim().ToLowerInvariant();
-if (planType is not ("" or "team" or "enterprise"))
-    throw new InvalidOperationException($"Anthropic:Plan is '{config["Plan"]}'. Use an empty value, team or enterprise.");
+var seatPlan = config.GetValue("SeatPlan", false);
 
 var kitSource = Environment.GetEnvironmentVariable("AGENTICS_KIT_SOURCE") is { Length: > 0 } envKit
     ? envKit
@@ -49,18 +47,7 @@ void Anthropic(AnthropicOptions a)
         .Add("chat-fast", "claude-haiku-5-5", openAIChat: true)
         .Add("chat", "claude-sonnet-5-5")
         .Add("chat-large", "claude-opus-5-5"));
-    if (planType.Length > 0) a.Plans(p =>
-    {
-        // Demo prices, including enterprise; these are not vendor quotes.
-        var plan = (planType == "enterprise"
-            ? p.ClaudeEnterprise("claude-team", seatPrice: 150m)
-            : p.ClaudeTeam("claude-team", seatPrice: 150m))
-            .Project("demo-a", "https://git.example.test/tangkraft/demo-a");
-        // Emulation seeds vendor identities. Live mode is an email-only demo roster:
-        // replace the generated principal ids with real vendor ids before billing.
-        plan.Seat("mikkel.lund@tangkraft.test", emulated ? "Mikkel Lund" : "mikkel.lund@tangkraft.test")
-            .Seat("anders.berg@tangkraft.test", emulated ? "Anders Berg" : "anders.berg@tangkraft.test");
-    });
+    if (seatPlan) a.SeatPlan(seatPrice: 150);
 }
 
 var ai = builder.AddAIGateway("ai")
@@ -79,9 +66,10 @@ var ai = builder.AddAIGateway("ai")
     .WithUser("mikkel.lund@tangkraft.test", "Mikkel Lund")
     .WithUser("anders.berg@tangkraft.test", "Anders Berg", admin: true);
 
-if (planType.Length > 0)
-    ai.WithPlanStorage(PlanStorage.Sqlite)
-        .WithPlanTelemetry(t => t.Required().Content(TelemetryContent.Reject));
+if (seatPlan)
+    ai.WithStorage(PlanStorage.Sqlite)
+        .WithTelemetry(t => t.Required().Content(TelemetryContent.Reject))
+        .WithProject("demo-a", repository: "https://git.example.test/tangkraft/demo-a");
 
 if (emulated)
 {
@@ -89,6 +77,8 @@ if (emulated)
     // an API key, an admin key and one seeded key per pool member, and no parameter here asks for a real secret.
     var anthropic = builder.AddAnthropicOrganization("anthropic").RunAsEmulator(e =>
     {
+        if (seatPlan) e.WithSeat("mikkel.lund@tangkraft.test", "Mikkel Lund")
+            .WithSeat("anders.berg@tangkraft.test", "Anders Berg");
         e.WithPort(builder.Configuration.GetValue("Ports:Anthropic", 7772));
         if (kitSource is not null) e.FromSource(Path.Combine(kitSource, "src/Anthropic.Emulator/Anthropic.Emulator.csproj"));
     });

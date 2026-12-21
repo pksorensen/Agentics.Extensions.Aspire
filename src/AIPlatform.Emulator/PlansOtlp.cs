@@ -55,7 +55,7 @@ internal static class PlanOtlp
         if (credentials.Count == 0) return;
         if (lanes.ContainsKey("telemetry")) throw new InvalidOperationException("Plan id 'telemetry' conflicts with OTLP.");
 
-        app.MapPost("/plans/telemetry/v1/{signal}", async (HttpRequest request, string signal, CancellationToken ct) =>
+        app.MapPost("/otlp/v1/{signal}", async (HttpRequest request, string signal, CancellationToken ct) =>
         {
             if (signal is not ("logs" or "traces" or "metrics")) return Results.NotFound();
             if (!AuthenticationHeaderValue.TryParse(request.Headers.Authorization, out var auth)
@@ -111,7 +111,7 @@ internal static class PlanOtlp
                     if (service is null || !services.TryGetValue(service, out var binding)) continue;
                     foreach (var scope in group.ScopeLogs)
                         foreach (var log in scope.LogRecords)
-                            if (binding.Profile.Normalize(binding, log, attributes!) is { } record) ledger.Append(record);
+                            if (binding.Profile.Normalize(binding, log, attributes!) is { } record) ledger.Append(ledger.Resolve(record));
                 }
             }
             return Results.Bytes(media == "application/json" ? "{}"u8.ToArray() : [], media);

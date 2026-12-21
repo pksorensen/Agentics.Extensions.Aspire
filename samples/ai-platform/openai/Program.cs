@@ -15,9 +15,7 @@ using Microsoft.Extensions.Configuration;
 var builder = DistributedApplication.CreateBuilder(args);
 var config = builder.Configuration.GetSection("OpenAI");
 var emulated = config.GetValue("Emulated", false);
-var planType = (config["Plan"] ?? "").Trim().ToLowerInvariant();
-if (planType is not ("" or "business" or "enterprise"))
-    throw new InvalidOperationException($"OpenAI:Plan is '{config["Plan"]}'. Use an empty value, business or enterprise.");
+var seatPlan = config.GetValue("SeatPlan", false);
 
 var kitSource = Environment.GetEnvironmentVariable("AGENTICS_KIT_SOURCE") is { Length: > 0 } envKit
     ? envKit
@@ -47,19 +45,7 @@ void OpenAI(OpenAIOptions o)
         .Add("chat-fast", "gpt-6.1-terra")
         .Add("chat", "gpt-6.2-sol")
         .Embeddings("embed", "text-embedding-3-small"));
-    if (planType.Length > 0) o.Plans(p =>
-    {
-        // Demo prices, including enterprise; these are not vendor quotes.
-        var plan = (planType == "enterprise"
-            ? p.ChatGptEnterprise("chatgpt", seatPrice: 30m)
-            : p.ChatGptBusiness("chatgpt", seatPrice: 30m))
-            .Project("demo-a", "https://git.example.test/tangkraft/demo-a")
-            .Policy(x => x.SandboxModes("read-only", "workspace-write").ReasoningEffort("medium"));
-        // Emulation seeds vendor identities. Live mode is an email-only demo roster:
-        // replace the generated principal ids with real vendor ids before billing.
-        plan.Seat("mikkel.lund@tangkraft.test", emulated ? "Mikkel Lund" : "mikkel.lund@tangkraft.test")
-            .Seat("anders.berg@tangkraft.test", emulated ? "Anders Berg" : "anders.berg@tangkraft.test");
-    });
+    if (seatPlan) o.SeatPlan(seatPrice: 30);
 }
 
 var ai = builder.AddAIGateway("ai")
@@ -78,9 +64,10 @@ var ai = builder.AddAIGateway("ai")
     .WithUser("mikkel.lund@tangkraft.test", "Mikkel Lund")
     .WithUser("anders.berg@tangkraft.test", "Anders Berg", admin: true);
 
-if (planType.Length > 0)
-    ai.WithPlanStorage(PlanStorage.Sqlite)
-        .WithPlanTelemetry(t => t.Required().Content(TelemetryContent.Reject));
+if (seatPlan)
+    ai.WithStorage(PlanStorage.Sqlite)
+        .WithTelemetry(t => t.Required().Content(TelemetryContent.Reject))
+        .WithProject("demo-a", repository: "https://git.example.test/tangkraft/demo-a");
 
 if (emulated)
 {
@@ -89,6 +76,8 @@ if (emulated)
     // pool and registration mode the platform creates its project, service accounts and keys at the emulator.
     var openai = builder.AddOpenAIOrganization("openai").RunAsEmulator(e =>
     {
+        if (seatPlan) e.WithSeat("mikkel.lund@tangkraft.test", "Mikkel Lund")
+            .WithSeat("anders.berg@tangkraft.test", "Anders Berg");
         e.WithPort(builder.Configuration.GetValue("Ports:OpenAI", 7772));
         if (kitSource is not null) e.FromSource(Path.Combine(kitSource, "src/OpenAIOrganization.Emulator/OpenAIOrganization.Emulator.csproj"));
     });
@@ -108,7 +97,7 @@ else
 }
 
 // Codex uses HTTPS for its policy bundle and subscription backend.
-if (planType.Length > 0)
+if (seatPlan)
     builder.CreateResourceBuilder(ai.Resource.Emulator!).WithEndpoint("https", e =>
         e.Port = builder.Configuration.GetValue("Ports:PlanHttps", 7773));
 

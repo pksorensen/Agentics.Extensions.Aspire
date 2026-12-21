@@ -15,13 +15,13 @@ Requires .NET 10, Aspire CLI 17 (matching the hosting packages), and optionally 
    aspire wait ai-emulator --non-interactive
    ```
 
-   Open the dashboard URL printed by Aspire. The platform's `http` endpoint is for Claude and the control plane; its `https` endpoint uses a fresh runtime CA for Codex. Ports are assigned at startup. Client files appear under `.local/plans/claude-team/` and `.local/plans/chatgpt/`. Use the **Generate client files** resource command on `ai` to regenerate them. This also rotates the emulated seat tokens.
+   Open the dashboard URL printed by Aspire. The platform's `http` endpoint is for Claude and the control plane; its `https` endpoint uses a fresh runtime CA for Codex. Ports are assigned at startup. Client files appear under `.local/clients/claude/` and `.local/clients/codex/`. Use the **Generate client files** resource command on `ai` to regenerate them. This also rotates the emulated seat tokens.
 
-2. Retrieve the secret parameters `ai-claude-team-telemetry` and `ai-chatgpt-telemetry` from your AppHost secret store. You can supply your own values before startup:
+2. Retrieve the secret parameters `ai-claude-telemetry` and `ai-codex-telemetry` from your AppHost secret store. You can supply your own values before startup:
 
    ```sh
-   dotnet user-secrets set 'Parameters:ai-claude-team-telemetry' '<YOUR_PRIVATE_CLAUDE_INGEST_TOKEN>'
-   dotnet user-secrets set 'Parameters:ai-chatgpt-telemetry' '<YOUR_PRIVATE_CODEX_INGEST_TOKEN>'
+   dotnet user-secrets set 'Parameters:ai-claude-telemetry' '<YOUR_PRIVATE_CLAUDE_INGEST_TOKEN>'
+   dotnet user-secrets set 'Parameters:ai-codex-telemetry' '<YOUR_PRIVATE_CODEX_INGEST_TOKEN>'
    ```
 
    Restart after changing parameters. Generated managed files contain the literal `${AIP_TELEMETRY_TOKEN}` placeholder, never its value. Replace it only in private deployment copies. The automatically generated defaults are ephemeral; supplying your own secret parameters makes demo setup repeatable.
@@ -30,11 +30,11 @@ Requires .NET 10, Aspire CLI 17 (matching the hosting packages), and optionally 
 
    ```sh
    export AIP_TELEMETRY_TOKEN='<YOUR_PRIVATE_CLAUDE_INGEST_TOKEN>'
-   export CLAUDE_CONFIG_DIR="$PWD/.local/plans/claude-team/emulated/anders.berg@seat.test"
+   export CLAUDE_CONFIG_DIR="$PWD/.local/clients/claude/emulated/anders.berg@seat.test"
    export CLAUDE_CODE_OAUTH_TOKEN="$(cat "$CLAUDE_CONFIG_DIR/token")"
    eval "$(python3 - <<'PY'
    import json, os, shlex
-   with open('.local/plans/claude-team/server-managed-settings.json') as f:
+   with open('.local/clients/claude/server-managed-settings.json') as f:
        for key, value in json.load(f)['env'].items():
            value = value.replace('${AIP_TELEMETRY_TOKEN}', os.environ['AIP_TELEMETRY_TOKEN'])
            print('export ' + key + '=' + shlex.quote(value))
@@ -49,8 +49,8 @@ Requires .NET 10, Aspire CLI 17 (matching the hosting packages), and optionally 
 
    ```sh
    export AIP_TELEMETRY_TOKEN='<YOUR_PRIVATE_CODEX_INGEST_TOKEN>'
-   export CODEX_HOME="$PWD/.local/plans/chatgpt/emulated/mikkel.lund@seat.test"
-   export CODEX_CA_CERTIFICATE="$PWD/.local/plans/chatgpt/emulated/ca.pem"
+   export CODEX_HOME="$PWD/.local/clients/codex/emulated/mikkel.lund@seat.test"
+   export CODEX_CA_CERTIFICATE="$PWD/.local/clients/codex/emulated/ca.pem"
    python3 - <<'PY'
    import os, pathlib
    p = pathlib.Path(os.environ['CODEX_HOME']) / 'config.toml'
@@ -59,9 +59,9 @@ Requires .NET 10, Aspire CLI 17 (matching the hosting packages), and optionally 
    codex exec --skip-git-repo-check -m gpt-5.1-codex 'say hi'
    ```
 
-   `auth.json` holds the fictional ChatGPT login. `config.toml` sets both backend URLs, disables websockets for the emulator, and lets ChatGPT discover the platform policy bundle at its backend URL. The bundle defaults reasoning effort to `medium` and allows `read-only` and `workspace-write` sandboxes. Required telemetry is also delivered as a managed requirement; its placeholder needs provisioning in a private deployment. The real-client test checks inference and policy loading; it does not claim that a literal placeholder authenticates telemetry.
+   `auth.json` holds the fictional ChatGPT login. `config.toml` sets the single platform `/openai/v1` inference provider and a secure auxiliary relay to the vendor emulator, disables websockets for the emulator, and lets ChatGPT discover a copy of the platform policy bundle through the platform HTTPS auxiliary relay to the vendor emulator. The bundle defaults reasoning effort to `medium` and allows `read-only` and `workspace-write` sandboxes. Required telemetry is also delivered as a managed requirement; its placeholder needs provisioning in a private deployment. The real-client test checks inference and policy loading; it does not claim that a literal placeholder authenticates telemetry.
 
-   For device enforcement, provision the private `requirements.toml` to `/etc/codex/requirements.toml` (or the OS equivalent supported by your Codex build). The installed Codex reads `config_server` from managed requirements and ignores it in user config. Tests use automatic ChatGPT bundle discovery through the generated `chatgpt_base_url` instead of altering the host's `/etc/codex`. This platform shortcut applies only to emulated plans; live plans relay the vendor's own bundle and need managed requirements to enroll in the platform policy server. User configuration demonstrates behavior; MDM requirements provide enforcement. Trust only the intended policy origin, which receives seat credentials. The runtime CA changes on restart; regenerate homes and never deploy it as a production trust root.
+   For device enforcement, provision the private `requirements.toml` to `/etc/codex/requirements.toml` (or the OS equivalent supported by your Codex build). The installed Codex reads `config_server` from managed requirements and ignores it in user config. Tests use automatic ChatGPT bundle discovery through the generated `chatgpt_base_url` instead of altering the host's `/etc/codex`. This emulator copy applies only to emulated vendors; live discovery uses the vendor's own bundle and need managed requirements to enroll in the platform policy server. User configuration demonstrates behavior; MDM requirements provide enforcement. Trust only the intended policy origin, which receives seat credentials. The runtime CA changes on restart; regenerate homes and never deploy it as a production trust root.
 
 5. Copy the platform HTTP endpoint from the dashboard. Obtain an `ai.admin` access bearer through the platform's device sign-in flow, approving as `anders.berg@seat.test`, the seeded admin. This headless helper uses the local emulator's demo approval hook:
 
@@ -92,14 +92,15 @@ Requires .NET 10, Aspire CLI 17 (matching the hosting packages), and optionally 
    Inspect allocation and compliance:
 
    ```sh
-   curl -H "Authorization: Bearer $ADMIN_TOKEN" "$PLATFORM_URL/api/v1/plans/claude-team/allocation"
-   curl -H "Authorization: Bearer $ADMIN_TOKEN" "$PLATFORM_URL/api/v1/plans/chatgpt/allocation"
-   curl -H "Authorization: Bearer $ADMIN_TOKEN" "$PLATFORM_URL/api/v1/plans/chatgpt/compliance"
+   curl -H "Authorization: Bearer $ADMIN_TOKEN" "$PLATFORM_URL/api/v1/plans"
+   # Copy a returned derived id, URL encoded, into PLAN_ID:
+   curl -H "Authorization: Bearer $ADMIN_TOKEN" "$PLATFORM_URL/api/v1/plans/$PLAN_ID/allocation"
+   curl -H "Authorization: Bearer $ADMIN_TOKEN" "$PLATFORM_URL/api/v1/plans/$PLAN_ID/compliance"
    ```
 
    Unassigned calls initially appear as `unattributed`. Lane calls missing telemetry appear in compliance after the 60-second grace period. Use the same authorization header to read `/api/v1/plans/{id}/calls`, which includes session ids and telemetry.
 
-6. To attribute a real client's calls by repository, run it in a local Git checkout whose remote is `https://git.example.test/tangkraft/demo-a`; the plan maps this fictional URL to `demo-a`. No network access to that remote is needed. Claude exports repository telemetry with `OTEL_METRICS_INCLUDE_REPOSITORY=true`. Alternatively, assign a session explicitly:
+6. To attribute a real client's calls by repository, run it in a local Git checkout whose remote is `https://git.example.test/tangkraft/demo-a`; the gateway maps this fictional URL to `demo-a`. No network access to that remote is needed. Claude exports repository telemetry with `OTEL_METRICS_INCLUDE_REPOSITORY=true`. Alternatively, assign a session explicitly:
 
    ```sh
    curl -X PUT -H "Authorization: Bearer $ADMIN_TOKEN" -H 'Content-Type: application/json' \
@@ -108,7 +109,7 @@ Requires .NET 10, Aspire CLI 17 (matching the hosting packages), and optionally 
 
    The session assignment updates earlier unattributed and future calls. An explicit per-call `x-aip-project` takes precedence. Allocation splits each known seat's fixed monthly price by weighted token usage, keeping idle seats and unresolved usage visible.
 
-To use real vendors, set `LiveVendors=true` through AppHost configuration (`LiveVendors=true aspire start --isolated --non-interactive`). This leaves the platform local but sends plan-lane traffic to `https://api.anthropic.com` and `https://chatgpt.com`. Generated managed templates remain local; emulated logins are not created. Supply real vendor logins through each client's normal login flow and configure seats with vendor principal ids before using allocation for billing.
+To use real vendors, set `LiveVendors=true` through AppHost configuration (`LiveVendors=true aspire start --isolated --non-interactive`). This leaves the platform local but sends plan-lane traffic to `https://api.anthropic.com` and `https://chatgpt.com`. Generated managed templates remain local; emulated logins are not created. Supply real vendor logins through each client's normal login flow and configure trusted identity verification before using allocation for billing.
 
 Run the tests from the repository root:
 
@@ -121,3 +122,9 @@ RUN_CLAUDE_REAL_CLIENT=1 RUN_CODEX_REAL_CLIENT=1 dotnet test tests/Aspire.Hostin
 The fixture disables MSBuild node reuse for its source builds so build workers release their output streams promptly. No extra shell configuration is needed; startup failures include resource states and recent logs.
 
 The sample tests use a temporary AppHost directory and source emulators. They isolate CLI credentials and block non-loopback traffic. All generated files and credentials remain in ignored `.local` folders.
+
+The gateway uses one `SeatPlan(...)` per vendor, gateway-level `WithStorage`, `WithTelemetry` and
+`WithProject` settings. No people or plan ids are configured on the gateway. Emulator seeds belong
+to `RunAsEmulator(e => e.WithSeat(...))`. Claude key and login users share `<platform>/anthropic`;
+Codex key and login users share `<platform>/openai/v1`. OTLP is `<platform>/otlp/v1/...`.
+See [the v2 specification](../../docs/specs/seat-plans.md) for identity confidence and migration.

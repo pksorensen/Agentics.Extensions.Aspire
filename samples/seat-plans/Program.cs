@@ -7,24 +7,21 @@ var ai = builder.AddAIGateway("ai").RunAsEmulator(o =>
 {
     o.SourceProject = Path.Combine(sourceRoot, "AIPlatform.Emulator/AIPlatform.Emulator.csproj");
     o.Name = "Tangkraft seat plans";
+    // Claude 2.1.353 key users also send the effort beta; the sample opts in explicitly.
+    o.AnthropicBetas = ["claude-code-20250219", "interleaved-thinking-2025-05-14",
+        "fine-grained-tool-streaming-2025-05-14", "token-efficient-tools-2025-02-19",
+        "context-management-2025-06-27", "thinking-token-count-2026-05-13",
+        "advanced-tool-use-2025-11-20", "effort-2025-11-24"];
 })
+.WithDataBoundary("global")
 .WithUser("anders.berg@seat.test", "Anders Berg", admin: true)
-.WithPlanStorage(PlanStorage.Sqlite)
-.WithPlanTelemetry(t => t.Required().Content(TelemetryContent.Reject));
+.WithStorage(PlanStorage.Sqlite)
+.WithTelemetry(t => t.Required().Content(TelemetryContent.Reject))
+.WithProject("demo-a", repository: "https://git.example.test/tangkraft/demo-a");
 
-const string repo = "https://git.example.test/tangkraft/demo-a";
-void Claude(AnthropicOptions a) => a.Plans(p =>
-{
-    var plan = p.ClaudeTeam("claude-team", seatPrice: 150m, currency: "USD").Project("demo-a", repo);
-    if (!live) plan.Seat("anders.berg@seat.test", "Anders Berg", premium: true);
-});
-
-void ChatGpt(OpenAIOptions o) => o.Plans(p =>
-{
-    var plan = p.ChatGptBusiness("chatgpt", seatPrice: 30m).Project("demo-a", repo)
-        .Policy(x => x.SandboxModes("read-only", "workspace-write").ReasoningEffort("medium"));
-    if (!live) plan.Seat("mikkel.lund@seat.test", "Mikkel Lund");
-});
+void Claude(AnthropicOptions a) => a.SeatPlan(seatPrice: 150);
+void ChatGpt(OpenAIOptions o) => o.SeatPlan(30,
+    s => s.Policy(x => x.SandboxModes("read-only", "workspace-write").ReasoningEffort("medium")));
 
 if (live)
 {
@@ -33,10 +30,13 @@ if (live)
 else
 {
     var anthropic = builder.AddAnthropicOrganization("anthropic").RunAsEmulator(e =>
-        e.FromSource(Path.Combine(sourceRoot, "Anthropic.Emulator/Anthropic.Emulator.csproj")));
+        e.WithSeat("anders.berg@seat.test", "Anders Berg")
+            .FromSource(Path.Combine(sourceRoot, "Anthropic.Emulator/Anthropic.Emulator.csproj")));
     var openai = builder.AddOpenAIOrganization("openai").RunAsEmulator(e =>
-        e.FromSource(Path.Combine(sourceRoot, "OpenAIOrganization.Emulator/OpenAIOrganization.Emulator.csproj")));
-    ai.WithAnthropic(anthropic, Claude).WithOpenAIOrganization(openai, ChatGpt);
+        e.WithSeat("mikkel.lund@seat.test", "Mikkel Lund")
+            .FromSource(Path.Combine(sourceRoot, "OpenAIOrganization.Emulator/OpenAIOrganization.Emulator.csproj")));
+    ai.WithAnthropic(anthropic, a => { Claude(a); a.Models(m => m.Add("chat", "claude-sonnet-5-5")); })
+        .WithOpenAIOrganization(openai, ChatGpt);
 }
 
 builder.Build().Run();

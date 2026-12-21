@@ -23,7 +23,7 @@ public sealed class SeatPlansFixture : IAsyncLifetime
     public HttpClient Http { get; private set; } = null!;
     public HttpClient Https { get; private set; } = null!;
     public string AdminToken { get; private set; } = "";
-    public string PlanDir(string id) => Path.Combine(DirectoryPath, ".local", "plans", id);
+    public string PlanDir(string id) => Path.Combine(DirectoryPath, ".local", "clients", id == "claude-team" ? "claude" : "codex");
     public string SeatHome(string id) => Path.Combine(PlanDir(id), "emulated", id == "claude-team" ? "anders.berg@seat.test" : "mikkel.lund@seat.test");
     public const string ClaudeToken = "fictional-claude-ingest-secret-for-sample-test";
     public const string CodexToken = "fictional-codex-ingest-secret-for-sample-test";
@@ -37,7 +37,7 @@ public sealed class SeatPlansFixture : IAsyncLifetime
         var ct = timeout.Token;
         var builder = await DistributedApplicationTestingBuilder.CreateAsync<SeatPlansAppHost>(
             ["--LiveVendors=false", "--EmulatorSourceRoot=" + Path.Combine(root, "src"),
-             "--Parameters:ai-claude-team-telemetry=" + ClaudeToken, "--Parameters:ai-chatgpt-telemetry=" + CodexToken],
+             "--Parameters:ai-claude-telemetry=" + ClaudeToken, "--Parameters:ai-codex-telemetry=" + CodexToken],
             (options, _) => { options.ProjectDirectory = DirectoryPath; options.DisableDashboard = true; }, ct);
         // Reusable MSBuild worker nodes retain DCP's redirected output handles after
         // "Build succeeded", leaving the shared build resource Running indefinitely.
@@ -105,14 +105,14 @@ public sealed class SeatPlansFixture : IAsyncLifetime
         throw new InvalidOperationException("Repository root not found.");
     }
 
-    private async Task<string> SignIn(CancellationToken ct)
+    private async Task<string> SignIn(CancellationToken ct, string scope = "ai.admin")
     {
         static string Base64(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
         var verifier = Base64(RandomNumberGenerator.GetBytes(32));
         var resource = Http.BaseAddress!.GetLeftPart(UriPartial.Authority);
         using var device = await Http.PostAsync("/idp/device/code", new FormUrlEncodedContent(new Dictionary<string, string>
         {
-            ["client_id"] = "aip-cli", ["scope"] = "ai.admin", ["resource"] = resource,
+            ["client_id"] = "aip-cli", ["scope"] = scope, ["resource"] = resource,
             ["code_challenge"] = Base64(SHA256.HashData(Encoding.ASCII.GetBytes(verifier))), ["code_challenge_method"] = "S256",
         }), ct);
         device.EnsureSuccessStatusCode();
@@ -129,9 +129,55 @@ public sealed class SeatPlansFixture : IAsyncLifetime
         return (string)(await token.Content.ReadFromJsonAsync<JsonObject>(ct))!["access_token"]!;
     }
 
+    public async Task<string> MintClaudeKey(CancellationToken ct)
+    {
+        var developer = await SignIn(ct, "ai.develop");
+        async Task<JsonNode?> Send(HttpMethod method, string path, object body)
+        {
+            using var request = new HttpRequestMessage(method, path) { Content = JsonContent.Create(body) };
+            request.Headers.Authorization = new("Bearer", developer);
+            using var response = await Http.SendAsync(request, ct);
+            response.EnsureSuccessStatusCode();
+            return await response.Content.ReadFromJsonAsync<JsonNode>(ct);
+        }
+        await Send(HttpMethod.Post, "/api/v1/projects", new { id = "key-client", displayName = "Key client" });
+        await Send(HttpMethod.Put, "/api/v1/projects/key-client/apps/cli", new { displayName = "CLI" });
+        await Send(HttpMethod.Put, "/api/v1/projects/key-client/apps/cli/stages/dev", new
+        {
+            roles = new[] { new { name = "chat", model = "chat", protocols = new[] { "anthropic.messages" } } },
+            dataBoundary = new[] { "global" },
+        });
+        var credential = await Send(HttpMethod.Post, "/api/v1/projects/key-client/apps/cli/stages/dev/credentials", new { label = "Real Claude" });
+        return (string)credential!["key"]!;
+    }
+
     public async Task<JsonNode> Report(string id, string kind, CancellationToken ct)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, $"/api/v1/plans/{id}/{kind}");
+        using var listRequest = new HttpRequestMessage(HttpMethod.Get, "/api/v1/plans");
+        listRequest.Headers.Authorization = new("Bearer", AdminToken);
+        using var listResponse = await Http.SendAsync(listRequest, ct);
+        listResponse.EnsureSuccessStatusCode();
+        var plans = (await listResponse.Content.ReadFromJsonAsync<JsonArray>(ct))!;
+        var prefix = id == "claude-team" ? "anthropic:" : "chatgpt:";
+        var matching = plans.Where(p => ((string?)p!["id"])?.StartsWith(prefix, StringComparison.Ordinal) == true).ToArray();
+        if (kind == "calls")
+        {
+            // Earlier tests may have created plans for other organisations; count the vendor's calls across all of them.
+            var all = new JsonArray();
+            foreach (var plan in matching)
+            {
+                using var callsRequest = new HttpRequestMessage(HttpMethod.Get, $"/api/v1/plans/{Uri.EscapeDataString((string)plan!["id"]!)}/calls");
+                callsRequest.Headers.Authorization = new("Bearer", AdminToken);
+                using var callsResponse = await Http.SendAsync(callsRequest, ct);
+                callsResponse.EnsureSuccessStatusCode();
+                foreach (var call in (await callsResponse.Content.ReadFromJsonAsync<JsonNode>(ct))!["calls"]!.AsArray()) all.Add(call!.DeepClone());
+            }
+            return new JsonObject { ["calls"] = all };
+        }
+        var observed = matching.FirstOrDefault();
+        Assert.NotNull(observed);
+        var derivedId = (string)observed["id"]!;
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"/api/v1/plans/{Uri.EscapeDataString(derivedId)}/{kind}");
         request.Headers.Authorization = new("Bearer", AdminToken);
         using var response = await Http.SendAsync(request, ct);
         response.EnsureSuccessStatusCode();
@@ -155,7 +201,7 @@ public sealed class SeatPlansSampleTests(SeatPlansFixture sample)
         Assert.SkipUnless(Environment.GetEnvironmentVariable("RUN_ASPIRE_E2E") == "1", "Set RUN_ASPIRE_E2E=1 to start the sample.");
         var ct = TestContext.Current.CancellationToken;
         var account = JsonNode.Parse(File.ReadAllText(Path.Combine(sample.SeatHome("claude-team"), ".claude.json")))!["oauthAccount"]!;
-        using var claude = new HttpRequestMessage(HttpMethod.Post, "/plans/claude-team/v1/messages")
+        using var claude = new HttpRequestMessage(HttpMethod.Post, "/anthropic/v1/messages")
         {
             Content = JsonContent.Create(new { model = "claude-sonnet-5-5", max_tokens = 32,
                 messages = new[] { new { role = "user", content = "say hi" } },
@@ -169,11 +215,12 @@ public sealed class SeatPlansSampleTests(SeatPlansFixture sample)
         cr.EnsureSuccessStatusCode();
         Assert.Contains("usage", await cr.Content.ReadAsStringAsync(ct));
         var auth = JsonNode.Parse(File.ReadAllText(Path.Combine(sample.SeatHome("chatgpt"), "auth.json")))!;
-        using var codex = new HttpRequestMessage(HttpMethod.Post, "/plans/chatgpt/backend-api/codex/responses")
+        using var codex = new HttpRequestMessage(HttpMethod.Post, "/openai/v1/responses")
         {
             Content = JsonContent.Create(new { model = "gpt-emu", input = "say hi", stream = true }),
         };
         codex.Headers.Authorization = new("Bearer", (string)auth["tokens"]!["access_token"]!);
+        codex.Headers.Add("chatgpt-account-id", (string)auth["tokens"]!["account_id"]!);
         codex.Headers.Add("session-id", "sample-codex");
         codex.Headers.Add("x-aip-project", "demo-a");
         using var xr = await sample.Https.SendAsync(codex, ct);
@@ -187,7 +234,7 @@ public sealed class SeatPlansSampleTests(SeatPlansFixture sample)
             Assert.Contains(allocation["projects"]!.AsArray(), p => (string?)p!["project"] == "demo-a" && (decimal)p["amount"]! > 0);
             Assert.True((bool)(await sample.Report(id, "compliance", ct))["required"]!);
         }
-        var bundle = await sample.Https.GetFromJsonAsync<JsonNode>("/plans/chatgpt/codex/config/bundle", ct);
+        var bundle = await sample.Https.GetFromJsonAsync<JsonNode>("/codex/config/bundle", ct);
         Assert.Contains("model_reasoning_effort = \"medium\"", (string)bundle!["config_toml"]!["enterprise_managed"]![0]!["contents"]!);
         var requirements = (string)bundle["requirements_toml"]!["enterprise_managed"]![0]!["contents"]!;
         Assert.Contains("allowed_sandbox_modes", requirements);
@@ -198,14 +245,17 @@ public sealed class SeatPlansSampleTests(SeatPlansFixture sample)
     }
 
     [Theory, Trait("Category", "RealClient")]
-    [InlineData("claude", "RUN_CLAUDE_REAL_CLIENT", "claude-team")]
-    [InlineData("codex", "RUN_CODEX_REAL_CLIENT", "chatgpt")]
-    public async Task Real_cli_uses_generated_home_and_policy(string executable, string gate, string plan)
+    [InlineData("claude", "RUN_CLAUDE_REAL_CLIENT", "claude-team", false)]
+    [InlineData("claude", "RUN_CLAUDE_REAL_CLIENT", "claude-team", true)]
+    [InlineData("codex", "RUN_CODEX_REAL_CLIENT", "chatgpt", false)]
+    public async Task Real_cli_uses_generated_home_and_policy(string executable, string gate, string plan, bool platformKey)
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable(gate) == "1", $"Set {gate}=1 to run {executable}.");
         var path = Environment.GetEnvironmentVariable("PATH") ?? "";
         Assert.SkipUnless(path.Split(Path.PathSeparator).Any(d => File.Exists(Path.Combine(d, executable))), $"{executable} is not on PATH.");
-        var home = sample.SeatHome(plan);
+        var home = platformKey ? Path.Combine(sample.PlanDir(plan), "key-home") : sample.SeatHome(plan);
+        Directory.CreateDirectory(home);
+        if (platformKey) File.WriteAllText(Path.Combine(home, ".claude.json"), "{\"hasCompletedOnboarding\":true}");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(90));
         var ct = timeout.Token;
@@ -224,7 +274,12 @@ public sealed class SeatPlansSampleTests(SeatPlansFixture sample)
         {
             start.ArgumentList.Add("-p"); start.ArgumentList.Add("say hi");
             start.Environment["CLAUDE_CONFIG_DIR"] = home;
-            start.Environment["CLAUDE_CODE_OAUTH_TOKEN"] = File.ReadAllText(Path.Combine(home, "token"));
+            if (platformKey)
+            {
+                start.Environment["ANTHROPIC_API_KEY"] = await sample.MintClaudeKey(ct);
+                start.ArgumentList.Add("--model"); start.ArgumentList.Add("chat");
+            }
+            else start.Environment["CLAUDE_CODE_OAUTH_TOKEN"] = File.ReadAllText(Path.Combine(home, "token"));
             var env = JsonNode.Parse(File.ReadAllText(Path.Combine(sample.PlanDir(plan), "server-managed-settings.json")))!["env"]!.AsObject();
             foreach (var (key, value) in env) start.Environment[key] = ((string)value!).Replace("${AIP_TELEMETRY_TOKEN}", SeatPlansFixture.ClaudeToken);
             start.Environment["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1";
@@ -249,6 +304,7 @@ public sealed class SeatPlansSampleTests(SeatPlansFixture sample)
         finally { if (!process.HasExited) process.Kill(entireProcessTree: true); }
         Assert.True(process.ExitCode == 0, $"{executable} exited {process.ExitCode}: {await stderr} {await stdout}");
         var report = await sample.Report(plan, "calls", ct);
+        if (platformKey) return;
         Assert.True(report["calls"]!.AsArray().Count > before);
         Assert.Contains(report["calls"]!.AsArray(), c => (string?)c!["confidence"] == "verified" && (int)c["tokens"]!["output"]! > 0);
         if (executable == "codex") Assert.True((await stderr).Contains("medium"), $"Expected managed reasoning effort: {await stderr} {await stdout}");

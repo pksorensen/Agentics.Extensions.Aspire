@@ -1,22 +1,20 @@
 using System.Security.Cryptography;
 using System.Text;
 using Aspire.Hosting.AI;
-using Aspire.Hosting.AnthropicOrganization;
 using Aspire.Hosting.ApplicationModel;
-using Aspire.Hosting.OpenAIOrganization.Emulator;
 
 namespace Aspire.Hosting;
 
 public static class AIPlanExtensions
 {
-    public static IResourceBuilder<AIGatewayResource> WithPlanStorage(this IResourceBuilder<AIGatewayResource> gateway,
+    public static IResourceBuilder<AIGatewayResource> WithStorage(this IResourceBuilder<AIGatewayResource> gateway,
         PlanStorage storage)
     {
         gateway.Resource.PlanStorage = storage;
         return gateway;
     }
 
-    public static IResourceBuilder<AIGatewayResource> WithPlanTelemetry(this IResourceBuilder<AIGatewayResource> gateway,
+    public static IResourceBuilder<AIGatewayResource> WithTelemetry(this IResourceBuilder<AIGatewayResource> gateway,
         Action<PlanTelemetryBuilder> configure)
     {
         configure(gateway.Resource.PlanTelemetry ??= new());
@@ -28,12 +26,12 @@ public static class AIPlanExtensions
     {
         var ai = gateway.Resource;
         var app = gateway.ApplicationBuilder;
-        var runner = app.CreateResourceBuilder(ai.Emulator ?? throw new InvalidOperationException("Call RunAsEmulator before Plans."));
+        var runner = app.CreateResourceBuilder(ai.Emulator ?? throw new InvalidOperationException("Call RunAsEmulator before SeatPlan."));
         foreach (var plan in plans)
         {
             if (ai.Plans.Any(p => p.Id == plan.Id))
-                throw new DistributedApplicationException($"Duplicate plan '{plan.Id}'.");
-            plan.Organization = organization;
+                throw new DistributedApplicationException($"Duplicate vendor seat configuration '{plan.Id}'.");
+            plan.VendorResource = organization;
             if (ai.Plans.Count == 0 && app.ExecutionContext.IsRunMode)
             {
                 var files = new PlanClientFiles(ai, app.AppHostDirectory);
@@ -61,9 +59,8 @@ public static class AIPlanExtensions
             {
                 if (plan.Vendor is { } vendor)
                 {
-                    if (ai.Plans.Count(p => p.Organization == organization) > 1)
-                        throw new DistributedApplicationException("Each vendor emulator hosts one subscription. Use a separate resource per plan.");
-                    Seed(plan);
+                    if (ai.Plans.Count(p => p.VendorResource == organization) > 1)
+                        throw new DistributedApplicationException("Configure one SeatPlan per vendor emulator.");
                     AIGatewayHostingExtensions.AddWait(runner.Resource, app, vendor.Resource);
                 }
                 return Task.CompletedTask;
@@ -71,14 +68,13 @@ public static class AIPlanExtensions
         }
     }
 
-    private static void Seed(SeatPlanBuilder plan)
+    public static IResourceBuilder<AIGatewayResource> WithProject(this IResourceBuilder<AIGatewayResource> gateway,
+        string id, string repository)
     {
-        if (plan.Organization is AnthropicOrganizationResource { Emulator: { } anthropic })
-            anthropic.Settings.WithSeatPlan(new AnthropicSeatPlan(plan.Type, Seats: plan.Seats.Select(s =>
-                new AnthropicSeatSeed(s.Email, s.Name, s.Premium ? "premium" : "standard", Guid.Parse(s.PrincipalId))).ToArray()));
-        if (plan.Organization is OpenAIOrganizationResource { Emulator: { } openai })
-            openai.Settings.WithSeatPlan(new OpenAISeatPlan(plan.Type, Seats: plan.Seats.Select(s =>
-                new OpenAISeatSeed(s.Email, s.Name, s.PrincipalId)).ToArray()));
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        if (!Uri.TryCreate(repository, UriKind.Absolute, out _)) throw new ArgumentException("Expected a repository URL.", nameof(repository));
+        gateway.Resource.Repositories.Add(repository, id);
+        return gateway;
     }
 
     internal static async Task<IReadOnlyList<AIPlatformPlan>?> ConfigAsync(AIGatewayResource ai,
@@ -100,11 +96,11 @@ public static class AIPlanExtensions
             var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
             var source = new AIPlanSource(plan.Id, [plan.IsClaude ? "claude-code" : "codex"], hash);
             var policy = plan.PolicyOptions;
-            result.Add(new(plan.Id, plan.Profile, upstream, plan.Price, plan.Currency,
-                plan.Seats.Select(s => new AIPlatformSeat(s.PrincipalId, s.Email)).ToArray(), plan.Vendor is not null,
-                new([source], telemetry.IsRequired, telemetry.Treatment == TelemetryContent.Allow ? "allow" : "reject", plan.Repositories),
+            result.Add(new(plan.Id, plan.Profile, upstream, plan.Price, plan.CurrencyCode, plan.Vendor is not null,
+                new([source], telemetry.IsRequired, telemetry.Treatment == TelemetryContent.Allow ? "allow" : "reject", ai.Repositories),
                 plan.IsClaude ? null : new(policy.Modes, policy.Effort,
-                    telemetry.IsRequired ? await HttpsOriginAsync(ai, ct).ConfigureAwait(false) : null)));
+                    telemetry.IsRequired ? await HttpsOriginAsync(ai, ct).ConfigureAwait(false) : null),
+                plan.Organizations.ToArray(), plan.Prices));
         }
         return result;
     }

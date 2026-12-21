@@ -175,6 +175,14 @@ public sealed class AnthropicOrganizationEmulatorBuilder
         return this;
     }
 
+    /// <summary>Add a fictional seat to this vendor emulator, discovered by the platform through traffic.</summary>
+    public AnthropicOrganizationEmulatorBuilder WithSeat(string email, string displayName)
+    {
+        var plan = SeatPlan ?? new AnthropicSeatPlan();
+        SeatPlan = plan with { Seats = [.. plan.Seats ?? [], new AnthropicSeatSeed(email, displayName)] };
+        return this;
+    }
+
     /// <summary>Seeds a user profile with this reference id (one, however often the emulator starts).</summary>
     public AnthropicOrganizationEmulatorBuilder WithProfile(string referenceId)
     {

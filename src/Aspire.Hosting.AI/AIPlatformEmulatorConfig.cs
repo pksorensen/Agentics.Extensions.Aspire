@@ -229,8 +229,7 @@ public sealed record AIPlatformSeedProject(
 public sealed record AIPlatformSeedApp(string Id, string DisplayName, string Stage, JsonObject Request);
 
 public sealed record AIPlatformPlan(string Id, string Profile, string Upstream, decimal PricePerSeat, string Currency,
-    AIPlatformSeat[] Seats, bool Emulated, AIPlanTelemetry Telemetry, AIPlanPolicy? Policy);
-public sealed record AIPlatformSeat(string PrincipalId, string Email);
+    bool Emulated, AIPlanTelemetry Telemetry, AIPlanPolicy? Policy, string[] Organizations, Dictionary<string, decimal> Prices);
 public sealed record AIPlanTelemetry(AIPlanSource[] Sources, bool Required, string Content, Dictionary<string, string> Repositories);
 public sealed record AIPlanSource(string Id, string[] Profiles, string TokenHash);
 public sealed record AIPlanPolicy(string[]? SandboxModes, string? ReasoningEffort, string? TelemetryOrigin);

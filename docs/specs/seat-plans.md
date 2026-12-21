@@ -1,231 +1,143 @@
-# Seat plans: vendor subscriptions on an AI platform
+# Seat plans v2
 
-Status: design, 2026-12-20. Kit-side design plus the candidate shape for an ai-platform/1 companion
-profile. Nothing here changes existing ai-platform/1 behaviour.
+Kit 0.8.0. Vendor subscriptions share the platform's existing inference surfaces with platform keys.
+Prices and allocation are platform configuration; credentials and subscription enforcement belong to the vendor.
 
-## The problem
+## One inference base per vendor
 
-The platform's model is that it holds the upstream credential and the caller holds a platform key. Seat-based
-vendor subscriptions break that model on purpose: the vendor's own client (a coding agent) signs in to the vendor,
-and its credential and billing must reach the vendor unchanged. The platform cannot swap the token. It can still:
+| Client | Platform inference base | Auxiliary URLs |
+| --- | --- | --- |
+| Claude, API key or vendor login | `<platform>/anthropic` | OTLP `<platform>/otlp/v1/{logs,traces,metrics}` |
+| Codex, API key or ChatGPT login | `<platform>/openai/v1` | Managed policy `<platform>/codex/config/bundle`; ChatGPT discovery uses `chatgpt_base_url` |
 
-1. relay the traffic and meter it,
-2. receive the client's telemetry,
-3. deliver client policy, and
-4. allocate the fixed seat cost to projects by **usage share**.
+Classification runs before §9. An `aip_` key in x-api-key or Bearer follows the existing pipeline, with its
+model grants, body processing, upstream keys, limits and usage log unchanged. An Anthropic OAuth Bearer
+(`sk-ant-oat01-…` or a nonempty Bearer accompanied by the OAuth beta) relays on the Anthropic surface.
+A three-part JWT carrying the ChatGPT auth claim layout, with `chatgpt-account-id`, relays on the OpenAI
+surface. Other credentials get the surface's existing 401. Classification is separate from verification:
+a qualifying credential that fails verification still reaches the vendor and is labelled `invalid`.
 
-A seat costs a fixed amount per period, whatever the token value of the calls looks like in logs. A person with
-one 150-unit seat who works on three projects allocates those 150 units across the projects in proportion to
-their usage in the period.
+The Anthropic profile maps `/anthropic/` to `/`. The ChatGPT profile maps auxiliary `/openai/backend-api/` to `/backend-api/`, and `/openai/v1/` to
+`/backend-api/codex/`, including `/responses` and `/models`. Profiles define these prefix mappings.
+The observer decodes gzip/zstd without replacing the original request bytes. Vendor headers, bearer,
+query string, responses and streaming events pass through. Hop-by-hop and platform attribution headers
+are removed. Inspection is bounded to 32 MiB; failures do not prevent relay. WebSocket upgrades return
+404; generated Codex files disable WebSockets.
 
-## Concepts
+Codex 0.170 uses the configured `model_providers.seat.base_url` for inference with
+`requires_openai_auth = true`, including ChatGPT login and its zstd uploads. The same base accepts a
+platform key. Its auxiliary account discovery (`wham/accounts/check`) and automatic policy fetch
+(`wham/config/bundle`) use `chatgpt_base_url`. In live mode this remains
+`https://chatgpt.com/backend-api/`; in emulated mode it points to `<platform-https>/openai/backend-api/`, a secure relay to the
+vendor emulator's `/backend-api/`. Codex 0.170 requires HTTPS for automatic managed policy; the vendor
+emulator's HTTP origin alone works for inference/discovery but cannot deliver that policy.
+The emulator receives a copy of the platform bundle during client generation. Codex 0.170 reserves
+built-in provider ids (including `openai`), so generated files use the custom `seat` provider. Managed
+`requirements.toml` uses `[config_server] base_url = "<platform>"`, yielding
+`<platform>/codex/config/bundle`. Codex ignores config_server in user config. Auxiliary vendor URLs do
+not replace the single inference provider URL. All policy and credential destinations must be trusted.
 
-| Term | Meaning |
-| --- | --- |
-| **Plan** | A vendor subscription with seats, bought outside the platform. Has a vendor profile, a period, and a price per seat per period (configuration, never on the wire to clients). |
-| **Seat** | One person's place on a plan. Identified by the vendor account id the profile extracts from the traffic. |
-| **Plan lane** | A relay surface on its own paths. Forwards every request below its base URL unchanged except platform-owned inbound headers, which are stripped. Never part of §9 inference. |
-| **Vendor profile** | A document that maps one vendor's seat traffic and telemetry onto the neutral model: upstream origin, identity extraction, quota headers, telemetry normaliser, policy delivery format, usage weights. Vendor names live only in profiles. |
-| **Usage share** | For a seat and a period: the seat's weighted usage attributed to a project ÷ the seat's total weighted usage. |
-| **Allocation** | price per seat × usage share, per project. Computed by the platform from the ledger; cost is configuration, not protocol. |
+## Discovery and observed identities
 
-## Identity and confidence
+`extensions.agentics.plans` advertises enabled vendor profiles with their normal inference base URLs.
+`GET /api/v1/plans` reports every organisation observed, its derived id, plan type, prices, currency,
+seats and first/last seen timestamps. No organisation is restricted by default.
 
-Every plan-lane and telemetry record carries a principal and a confidence:
+Plan ids are `anthropic:<escaped-organisation>:<escaped-plan-type>` or
+`chatgpt:<escaped-workspace>:<escaped-plan-type>`. Delimiters in vendor identifiers are URI escaped;
+unknown claims use `unknown`. Keep the returned id intact and URL encode it when constructing API URLs.
+The tuple is stable across restarts and separates different subscription types within one organisation.
 
-- `verified`: taken from a credential the platform can verify (a signed vendor JWT checked against the vendor's
-  published keys, or an emulator-issued token).
-- `client-asserted`: taken from request metadata or telemetry attributes the client wrote.
-- `invalid`: a credential that should have verified did not. The lane still relays it (the vendor decides), and
-  the record says so.
+A first verified call creates an observed seat with principal id, email, organisation/workspace,
+plan type, tier when available, `source: observed`, `firstSeen` and `lastSeen`. Further verified calls
+update timestamps. Emulator introspection verifies Anthropic tokens; emulator JWKS verifies ChatGPT
+RS256 JWT signature, lifetime, issuer and audience. Live profiles need a trusted verification endpoint
+before identities count as verified. Without one, identities remain client-asserted. Invalid and
+client-asserted calls remain in the ledger but create no seats by default. A custom identity profile
+can explicitly set `createAssertedSeats: true`; built-in profiles do not. Telemetry never creates seats.
 
-Authorization decisions never rest on `client-asserted` identity alone. Allocation may.
+An optional organisation allowlist flags other organisations as `unlisted-organization` in compliance
+and violations. Those calls are still relayed; the vendor decides acceptance. Operators can observe
+traffic first and set the lock later.
 
-## Usage measure
-
-Measured 2026-12-20: Claude's unified 5h utilization has 0.01 resolution and is mostly unchanged between calls, and
-Codex reports integer percent. A per-call quota delta therefore cannot split interleaved sessions across projects.
-
-- **Primary key: weighted tokens.** The profile gives weights per model and token class.
-- **Calibration:** the vendor's utilization headers, aggregated per seat and period, check that the weights track
-  the vendor's own accounting. They are not an allocation key.
-
-## Project attribution per call
-
-Resolved in this order; the first hit wins and is stored with its source:
-
-1. explicit project header set by a per-project client configuration,
-2. repository URL in telemetry (`vcs.repository.url.full` or equivalent) mapped to a project,
-3. session → project mapping already chosen for this session,
-4. unresolved. The platform can ask the user once per session through an MCP tool result that says input is
-   required; the client renders it as elicitation, an App UI, or text.
-
-Unresolved usage stays in an `unattributed` bucket and is shown, never dropped.
-
-## Telemetry receive
-
-Optional for a platform. When offered, a platform can require it through client policy ("send OTLP per profile X").
-Receivers accept OTLP/HTTP with JSON and protobuf, gzip. Records are normalised into the platform's telemetry model
-(session, principal + confidence, project, model, token classes, tool calls, quota snapshot, correlation id).
-
-- The ingest credential identifies a telemetry **source**, not a person. Everything ingested is `client-asserted`.
-- Content (prompts, tool arguments) is rejected by default: only allow-listed attributes are stored.
-- Compliance is measurable: a seat session seen on the plan lane with no telemetry breaks the requirement.
-- Dedup: a lane record and a telemetry record with the same correlation id are one call. The lane record wins
-  for tokens; telemetry adds what the lane cannot see (repository, tool calls).
-
-## Client policy
-
-A platform may serve a policy bundle for clients whose vendor supports a self-hosted policy source, and generates
-the vendor's managed-settings files for those that do not. Lock-down always needs a one-time file pushed to the
-device by MDM or an equivalent; server-delivered settings alone are not enforcement. The policy origin decides where
-seat credentials are sent, so it is protected like the identity issuer.
-
-## Kit shape (Aspire)
+## Aspire API
 
 ```csharp
-var ai = builder.AddAIGateway("ai").RunAsEmulator(...)
-    .WithSqliteStorage();                               // or .WithSqlStorage(db), default file storage
-
-ai.WithAnthropic(anthropic, a => a.Plans(p => p.ClaudeTeam(seatPrice: 150)));
-ai.WithOpenAI(openai, o => o.Plans(p => p.ChatGptBusiness(seatPrice: 30)));
+ai.WithStorage(PlanStorage.Sqlite) // Jsonl is the default
+  .WithTelemetry(t => t.Required().Content(TelemetryContent.Reject))
+  .WithProject("demo-a", repository: "https://git.example.test/team/demo-a");
+ai.WithAnthropic(anthropic, a => a.SeatPlan(seatPrice: 150));
+ai.WithOpenAIOrganization(openai, o => o.SeatPlan(seatPrice: 30));
+// Optional overrides; the tier or plan type name selects a price.
+ai.WithAnthropic(a => a.SeatPlan(150,
+    s => s.Organization("org-one").Organization("org-two").Tier("premium", 180).Currency("EUR")));
 ```
 
-- `Plans(...)` adds a plan lane, the vendor profile and the generated client files (Claude managed settings,
-  Codex `requirements.toml`) with placeholders for secrets.
-- Storage is one abstraction for usage, telemetry and allocation: file (default), SQLite, SQL resource.
-- Emulated vendors provide seats, OAuth-shaped tokens and quota headers, so the real `claude` and `codex` clients run
-  end to end offline.
+Configure one SeatPlan per vendor. Default currency is USD, period is calendar month; default price is
+zero when omitted. Tier prices override plan type prices, which override the base price. Repository
+mapping is a platform concept separate from vendor API projects and platform registrations; it does
+not create a registration or credential. Storage and telemetry configuration apply to the gateway.
 
-## pks-agent-gateway
+Seed local identities on the vendor emulator, never on the gateway:
 
-Not the platform. It is an edge data plane: tunnel/connector reach, simulator, cassettes. The plan lane is defined
-as an interface the platform emulator implements first; pks-agent-gateway can implement the same lane for
-customer-side deployment later (relay, usage and quota capture, telemetry forward).
-
-## Slices
-
-1. Anthropic seat emulation (seats, OAuth bearer, unified quota headers, per-seat metering, real-client test).
-2. OpenAI/ChatGPT seat emulation (HTTPS, JWT seats, workspace discovery, codex responses, quota headers, policy bundle
-   gated by plan type, real-client test).
-3. Plan lane + ledger + allocation in the platform emulator, storage abstraction.
-4. OTLP receive + normalisation + compliance.
-5. `Plans()` API, generated client files, example 15.
-
-## Running the plan lane in AIPlatform.Emulator (slice 3)
-
-Add these members to the platform's `AIP_EMULATOR_JSON` or `AIP_EMULATOR_CONFIG` document. The example uses
-local vendor emulators. Replace the origins with the addresses in your environment.
-
-```json
-{
-  "planStorage": "file",
-  "plans": [
-    {
-      "id": "team", "profile": "anthropic-seat", "upstream": "http://127.0.0.1:7301",
-      "period": "month", "pricePerSeat": 150, "currency": "EUR",
-      "seats": [{ "principalId": "00000000-0000-4000-8000-000000000001", "email": "pilot@seat.test" }]
-    },
-    {
-      "id": "business", "profile": "chatgpt-seat", "upstream": "http://127.0.0.1:7302",
-      "period": "month", "pricePerSeat": 30, "currency": "EUR"
-    }
-  ],
-  "planProfiles": {
-    "chatgpt-seat": { "identity": { "jwksUrl": "http://127.0.0.1:7302/.well-known/jwks.json" } },
-    "anthropic-seat": { "identity": { "introspectionUrl": "http://127.0.0.1:7301/_emulator/seats/introspect" } }
-  }
-}
+```csharp
+var anthropic = builder.AddAnthropicOrganization("anthropic").RunAsEmulator(e =>
+    e.WithSeat("pilot@seat.test", "Test Pilot"));
+var openai = builder.AddOpenAIOrganization("openai").RunAsEmulator(e =>
+    e.WithSeat("copilot@seat.test", "Test Copilot"));
 ```
 
-Omitting `upstream` selects the real origin in the profile. Only configure trusted destinations. The relay
-forwards vendor credentials, and optional introspection POSTs the bearer to the configured endpoint. The
-emulator returns `active`, `sub`, `email`, `workspace` and `planType`. Without verification endpoints, both built-ins use
-client-asserted identities. The JWT profile checks RS256, lifetime and the configured issuer and audience.
-Verification failures are labelled invalid and the vendor still decides whether to accept the call.
+`WithSeatPlan(new AnthropicSeatPlan(...))` and `WithSeatPlan(new OpenAISeatPlan(...))` remain vendor
+emulator APIs for enterprise plan type, tiers and quota capacities. Platform seat discovery happens
+only when these identities make traffic. Fictional `.test` people only.
 
-The [embedded profiles](../../src/AIPlatform.Emulator/Profiles) are also examples of complete custom profile
-documents. Under `planProfiles`, a new name defines a profile and an existing name overrides fields recursively
-(arrays replace). Claim and metadata paths are arrays of literal property names, including any URL-shaped keys.
-Weights use the exact model first, then the longest matching family substring, then `*`. Input excludes cache
-reads and cache creation. Quota utilization is a fraction and reset times are UTC timestamps.
+## Client files and telemetry
 
-Discovery lists only `id`, `profile` and `baseUrl` under `extensions.agentics.plans`. Append the vendor path
-to that base, for example `/plans/team/v1/messages` or `/plans/business/backend-api/codex/responses`.
-Request inspection reads at most 32 MiB of decompressed content. If decoding fails or exceeds that size,
-the relay still forwards the original bytes. The following routes require a platform admin bearer.
+One client set per vendor is generated under `.local/clients/claude/` or `.local/clients/codex/`.
+Claude managed settings set `ANTHROPIC_BASE_URL` to the same `/anthropic` URL used with platform keys.
+Codex config and requirements use one `/openai/v1` provider base with `requires_openai_auth = true`.
+Emulated login homes are generated under `emulated/<email>/`, using seats listed by the vendor emulator.
+Generation rotates their tokens. Local HTTPS trust uses the generated public CA, never its private key.
 
-- `GET /api/v1/plans` lists settings and known seats. The first observation of a principal discovers its seat.
-- `GET /api/v1/plans/{id}/calls` separates usage-bearing `calls` from `diagnostics` and `nonUsageCount`.
-  Only identified seats with verified or client-asserted confidence contribute to allocation.
-- `PUT /api/v1/plans/sessions/{sessionId}` with `{"project":"demo-a"}` assigns future calls and earlier
-  unattributed calls for that session. An explicit `x-aip-project` always wins and is stripped on relay.
-- `GET /api/v1/plans/{id}/allocation?from=2026-04-01&to=2026-04-16` uses a half-open UTC range, defaulting to
-  the full current calendar month. Each month contributes the fraction of its duration covered by the range.
-  The example costs half a monthly seat price. Shares use weighted usage over the entire range. All known seats
-  count for the range, with idle seats fully unattributed. Amounts retain decimal precision and the largest
-  share absorbs rounding residue. The top-level projects sum amounts and weighted tokens across seats.
+OTLP variables contain literal `${AIP_TELEMETRY_TOKEN}`. Provision tokens in private deployment copies.
+Ingest tokens identify a source/profile, not a principal. Sources are configured per vendor internally;
+receiver URLs and repository mappings are platform-wide. OTLP/HTTP accepts JSON/protobuf, plain or gzip,
+with a 4 MiB wire and decompressed limit. Logs normalize allowlisted events; traces/metrics are validated
+and acknowledged without billing aggregates. Content is rejected by default. Discovery advertises
+`<platform>/otlp`, profiles, protocols and required status.
 
-The default file store appends to `plans.jsonl`. Set `planStorage` to `sqlite` for `plans.db`. Both live in
-the platform data directory and replay the same ordered calls and session mappings on startup. They are
-independent of `state.json` and the §14 usage log. Neither request bodies nor bearer tokens belong in the ledger.
+Telemetry joins a unique observed seat by principal/email and workspace within its vendor. Unknown
+identities/workspaces remain visible in derived `unknown` plans with no new seats. A later matching
+verified call supplies the plan type and rebinds pending telemetry without leaving a phantom plan. Matching correlation ids within
+the join window deduplicate in either arrival order; relay identity and tokens win. A unique same-session,
+model and token match can join when request ids are absent. Tool events contribute counts, never tokens.
+Attribution order is explicit `x-aip-project`, repository telemetry mapping, session mapping, unattributed.
+Repository normalization removes credentials, query, fragment, trailing slash and final `.git`.
 
-## Receiving plan telemetry (slice 4)
+## Reports and persistence
 
-Add a `telemetry` object to each participating plan. For example, replace the hash placeholder with the
-64 hexadecimal digits of SHA-256 over a new high-entropy bearer token's UTF-8 bytes. Supply only that token to
-the exporter. Source ids and hashes must each be unique across plans.
+All reports require a platform admin Bearer:
 
-```json
-{
-  "telemetry": {
-    "sources": [
-      { "id": "managed-devices", "profiles": ["claude-code"], "tokenHash": "<sha256-hex>" }
-    ],
-    "repositories": { "https://git.example.test/team/demo.git": "demo-a" },
-    "required": true,
-    "content": "reject",
-    "includeInAllocation": true,
-    "joinWindowSeconds": 300,
-    "graceSeconds": 60
-  }
-}
-```
+- `GET /api/v1/plans` lists observed organisations and derived plans.
+- `GET /api/v1/plans/{id}/seats` lists observed seats.
+- `GET /api/v1/plans/{id}/calls` includes usage calls, non-usage diagnostics, telemetry and tool counts.
+- `GET /api/v1/plans/{id}/allocation` allocates fixed monthly seat prices by weighted token shares.
+- `GET /api/v1/plans/{id}/compliance` reports unlisted organisations, missing telemetry and bypassed relay.
+- `PUT /api/v1/plans/sessions/{sessionId}` with `{"project":"demo-a"}` sets session attribution.
 
-Discovery advertises the public base URL in `extensions.agentics.telemetry.endpoint`, the union of enabled
-profiles, the two HTTP protocols and whether any plan requires telemetry. The plan id `telemetry` is reserved
-when this receiver is enabled. Send `Authorization: Bearer <token>` to
-`POST /plans/telemetry/v1/{logs|traces|metrics}` with `application/json` or `application/x-protobuf`.
-Plain and gzip bodies have a 4 MiB limit on both wire and expanded bytes. Success returns HTTP 200 with
-an empty OTLP export response. Bad credentials return 401, malformed payloads 400, large bodies 413 and
-unsupported formats 415. Traces and metrics are decoded and acknowledged. Only recognized log events
-contribute to the ledger, avoiding a second charge for aggregate metrics.
+Report ranges are half-open UTC `from`/`to`, defaulting to the current calendar month. Each month
+contributes its covered fraction. Only observed seats seen in the covered period count; idle seats go
+fully to `unattributed`. Unknown usage is visible but does not invent billable seats. Weights are profile
+configuration, independent of vendor quota snapshots. Rounding residue goes to the largest share.
+JSONL (`plans.jsonl`) and SQLite (`plans.db`) replay calls, telemetry and mappings; neither stores bearer
+or request bodies. The §9 usage log remains independent. Required telemetry missing after the grace
+period gives a violation; telemetry-only usage gives `bypassed-lane`.
 
-The [embedded telemetry profiles](../../src/AIPlatform.Emulator/TelemetryProfiles) select services and events
-and name the allowed fields. Use `claude-code` for the messages client and `codex` for the responses client.
-A source can enable multiple profiles. Its token selects a plan and a source, never an identity. All observations
-are `client-asserted`. An email without a subject resolves to a unique known seat email, otherwise the email is
-the allocation id. Workspace ids are never treated as people. Unidentified usage remains visible in the report.
-The default `content: "reject"` discards prompts, tool arguments, response content and log bodies before writing
-to either store. Explicit `"allow"` retains the profile's named content fields and string log body. A source
-can override the plan setting. Changing it does not erase previously stored data.
+## Changed in 0.8.0
 
-Repository matching uses scheme, host, non-default port and case-sensitive path, without credentials,
-query, fragment, trailing slash or final `.git`. A match applies within that plan to the session's earlier
-unattributed and future calls. A per-call project header wins, and an existing explicit session assignment
-prevents an automatic mapping.
-
-The admin `GET /api/v1/plans/{id}/calls` response includes normalized `telemetry`, session tool counts and
-usage-bearing `calls`. Matching request ids within `joinWindowSeconds` (default 300) count once in either
-arrival order. The `joined` observation enriches the lane call without replacing its identity or tokens.
-When the completion has no request id, only a unique unmatched call in the same plan, session and window
-with identical model and token classes and no conflicting identity or workspace qualifies. A different
-request id never uses this fallback. Tool events add counters, never tokens.
-
-Unmatched usage appears as `telemetry-only` with `source: "telemetry"` on the derived call. It participates
-in allocation by default. Set `includeInAllocation: false` to exclude it and any otherwise undiscovered seats
-from billing while keeping the observations for compliance. Allocation lists weighted tokens by source per seat.
-The admin `GET /api/v1/plans/{id}/compliance?from=2026-04-01&to=2026-05-01` uses the allocation date rules.
-Each finding groups calls by principal, session and reason, with count and first/last timestamps. Unmatched
-telemetry gives `bypassed-lane`. Lane usage without a match after `graceSeconds` (default 60) gives
-`missing-telemetry`. The latter also appears in `violations` if `required` is true (default false).
+Removed `/plans/{id}/...` inference, per-plan OTLP/policy URLs, `Plans`, vendor preset builders,
+plan ids, platform `.Seat(...)` rosters and per-plan `.Project(...)`. No compatibility aliases.
+Replace presets with one `.SeatPlan(...)` per vendor, move fictional seeds to vendor emulators,
+move storage/telemetry/repositories to gateway methods, regenerate `.local/clients`, and use returned
+derived ids for reports. The 0.7.3 configured-roster ledger is not a v2 observed directory: use a fresh
+local data directory when migrating demos; archive old ledgers before switching a deployment.

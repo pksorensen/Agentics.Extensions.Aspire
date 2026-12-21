@@ -34,21 +34,33 @@ internal static class Plans
         var ledger = app.Services.GetRequiredService<PlanLedger>();
         var clients = app.Services.GetRequiredService<IHttpClientFactory>();
         PlanOtlp.Map(app, config, profiles, ledger);
-        foreach (var plan in config.Plans.Where(p => p.Profile == "chatgpt-seat" && p.Policy is not null))
+        var codex = config.Plans.SingleOrDefault(p => p.Profile == "chatgpt-seat" && p.Policy is not null);
+        if (codex is not null)
+            app.MapGet("/codex/config/bundle", () => Results.Json(Bundle(codex, config.PublicUrl!)));
+        // Classify credentials before the existing §9 endpoints, including models and vendor extensions.
+        app.Use(async (context, next) =>
         {
-            var bundle = Bundle(plan, config.PublicUrl!);
-            app.MapGet($"/plans/{plan.Id}/codex/config/bundle", () => Results.Json(bundle));
-            // Emulated clients can test policy without writing system requirements.
-            // Live lanes continue to relay the vendor's own managed policy unchanged.
-            if (plan.Emulated)
-                app.MapGet($"/plans/{plan.Id}/backend-api/wham/config/bundle", () => Results.Json(bundle));
-        }
-        app.Map("/plans/{planId}/{**path}", async (HttpContext context) =>
-        {
-            var id = (string)context.Request.RouteValues["planId"]!;
-            if (!profiles.TryGetValue(id, out var profile)) { context.Response.StatusCode = 404; return; }
+            var path = context.Request.Path.Value ?? "";
+            var vendor = path.StartsWith("/anthropic/", StringComparison.Ordinal) ? "anthropic-seat"
+                : path.StartsWith("/openai/", StringComparison.Ordinal) ? "chatgpt-seat" : null;
+            var auth = context.Request.Headers.Authorization.ToString();
+            var token = auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ? auth[7..].Trim() : "";
+            // Platform keys (any header §9.2 accepts) and requests without a credential keep the §9 pipeline and its errors.
+            if (vendor is null || DataPlane.Presented(context) is not { } presented
+                || presented.Value.StartsWith(config.KeyPrefix, StringComparison.Ordinal))
+            { await next(context); return; }
+            var seat = vendor == "anthropic-seat"
+                ? token.StartsWith("sk-ant-oat01-", StringComparison.Ordinal) ||
+                    (token.Length > 0 && context.Request.Headers["anthropic-beta"].ToString().Contains("oauth-", StringComparison.Ordinal))
+                : ChatGptCredential(token, context.Request.Headers["chatgpt-account-id"]);
+            var plan = config.Plans.SingleOrDefault(p => p.Profile == vendor);
+            if (!seat || plan is null)
+            {
+                await DataPlane.Invalid(context, vendor == "anthropic-seat" ? DataPlane.Anthropic : "openai.responses").ExecuteAsync(context);
+                return;
+            }
             using var client = clients.CreateClient(ClientName);
-            await PlanRelay.Send(context, id, profile, ledger, client);
+            await PlanRelay.Send(context, plan.Id, profiles[plan.Id], ledger, client);
         });
 
         var api = app.MapGroup("/api/v1/plans");
@@ -60,13 +72,21 @@ internal static class Plans
             if (!caller.IsAdmin) return Problem.Scope(c, "ai.admin");
             return await next(invocation);
         });
-        api.MapGet("/", () => Results.Json(config.Plans.Select(p => new
+        api.MapGet("/", () => Results.Json(ledger.ObservedPlans().Select(id =>
         {
-            p.Id, p.Profile, p.Period, p.PricePerSeat, p.Currency, ledger.Snapshot(p.Id).Seats,
+            var p = ledger.Settings(id)!;
+            var snapshot = ledger.Snapshot(id);
+            var seen = snapshot.Calls.Select(c => c.At).Concat(snapshot.Telemetry.Select(t => t.At)).ToArray();
+            return new { id, p.Profile, p.Period, p.PricePerSeat, p.Currency, snapshot.Seats,
+                organization = snapshot.Calls.FirstOrDefault()?.Workspace ?? snapshot.Telemetry.FirstOrDefault()?.Workspace,
+                planType = snapshot.Calls.FirstOrDefault()?.PlanType,
+                firstSeen = seen.Min(), lastSeen = seen.Max() };
         })));
+        api.MapGet("/{planId}/seats", (HttpContext c, string planId) =>
+            !ledger.ObservedPlans().Contains(planId) ? Problem.NotFound(c, "Unknown plan.") : Results.Json(ledger.Snapshot(planId).Seats));
         api.MapGet("/{planId}/calls", (HttpContext c, string planId) =>
         {
-            if (!profiles.ContainsKey(planId)) return Problem.NotFound(c, "Unknown plan.");
+            if (!ledger.ObservedPlans().Contains(planId)) return Problem.NotFound(c, "Unknown plan.");
             var snapshot = ledger.Snapshot(planId);
             var all = snapshot.Calls;
             var diagnostics = all.Where(call => call.Tokens is null).ToArray();
@@ -92,14 +112,27 @@ internal static class Plans
 
         IResult Report(HttpContext c, string planId, bool compliance)
         {
-            var plan = config.Plans.Find(p => p.Id == planId);
-            if (plan is null) return Problem.NotFound(c, "Unknown plan.");
+            var plan = ledger.Settings(planId);
+            if (plan is null || !ledger.ObservedPlans().Contains(planId)) return Problem.NotFound(c, "Unknown plan.");
             var month = Time.MonthStart(DateTimeOffset.UtcNow);
             if (!Bound(c, "from", month, out var from) || !Bound(c, "to", month.AddMonths(1), out var to) || from >= to)
                 return Problem.Invalid(c, "Expected from < to, as ISO dates or timestamps.");
             var snapshot = ledger.Snapshot(planId);
             return Results.Json(compliance ? Compliance(plan, snapshot, from, to) : Allocation(plan, snapshot, from, to));
         }
+    }
+
+    private static bool ChatGptCredential(string token, string? account)
+    {
+        if (string.IsNullOrWhiteSpace(account)) return false;
+        try
+        {
+            var parts = token.Split('.');
+            if (parts.Length != 3) return false;
+            var claims = JsonSerializer.Deserialize<JsonElement>(Ids.FromBase64Url(parts[1]));
+            return claims.Text("https://api.openai.com/auth", "chatgpt_account_id") is not null;
+        }
+        catch (Exception e) when (e is JsonException or FormatException or ArgumentException) { return false; }
     }
 
     private static object Bundle(PlanConfig plan, string origin)
@@ -143,7 +176,7 @@ internal static class Plans
     {
         var cutoff = DateTimeOffset.UtcNow.AddSeconds(-(plan.Telemetry?.GraceSeconds ?? 60));
         var required = plan.Telemetry?.Required == true;
-        var findings = snapshot.Calls.Where(c => c.At >= from && c.At < to && c.Tokens is not null &&
+        var telemetryFindings = snapshot.Calls.Where(c => c.At >= from && c.At < to && c.Tokens is not null &&
                 (c.Source == "telemetry" || (!c.Joined && c.At <= cutoff)))
             .GroupBy(c => new { c.PrincipalId, c.SessionId, reason = c.Source == "telemetry" ? "bypassed-lane" : "missing-telemetry" })
             .Select(g => new
@@ -151,23 +184,31 @@ internal static class Plans
                 g.Key.PrincipalId, g.Key.SessionId, g.Key.reason, count = g.Count(),
                 first = g.Min(c => c.At), last = g.Max(c => c.At),
             }).ToArray();
+        var organizationFindings = snapshot.Calls.Where(c => c.At >= from && c.At < to && c.UnlistedOrganization)
+            .GroupBy(c => new { c.PrincipalId, c.SessionId, reason = "unlisted-organization" })
+            .Select(g => new { g.Key.PrincipalId, g.Key.SessionId, g.Key.reason, count = g.Count(),
+                first = g.Min(c => c.At), last = g.Max(c => c.At) });
+        var findings = telemetryFindings.Concat(organizationFindings).ToArray();
         return new
         {
             plan = plan.Id, from, to, required, findings,
-            violations = findings.Where(f => required && f.reason == "missing-telemetry"),
+            violations = findings.Where(f => f.reason == "unlisted-organization" || (required && f.reason == "missing-telemetry")),
         };
     }
 
     private sealed record ProjectAllocation(string Project, decimal WeightedTokens, decimal Share, decimal Amount);
 
-    private static object Allocation(PlanConfig plan, PlanSnapshot snapshot, DateTimeOffset from, DateTimeOffset to)
+    internal static object Allocation(PlanConfig plan, PlanSnapshot snapshot, DateTimeOffset from, DateTimeOffset to)
     {
         var price = plan.PricePerSeat * Periods(from, to);
         var usage = snapshot.Calls.Where(c => c.At >= from && c.At < to && c.Tokens is not null && c.Confidence != "invalid"
                 && (c.Source != "telemetry" || plan.Telemetry?.IncludeInAllocation != false))
             .ToLookup(c => c.PrincipalId);
-        var seats = snapshot.Seats.Select(seat =>
+        var seats = snapshot.Seats.Where(seat => snapshot.Calls.Any(c => c.PrincipalId == seat.PrincipalId &&
+            c.Confidence != "invalid" && c.At >= Time.MonthStart(from) && c.At < to)).Select(seat =>
         {
+            var seatPrice = (plan.Prices?.GetValueOrDefault(seat.Tier ?? "", plan.Prices.GetValueOrDefault(seat.PlanType ?? "", plan.PricePerSeat))
+                ?? plan.PricePerSeat) * Periods(from, to);
             var weights = usage[seat.PrincipalId].GroupBy(c => c.Project)
                 .ToDictionary(g => g.Key, g => g.Sum(c => c.WeightedTokens));
             var total = weights.Values.Sum();
@@ -179,7 +220,7 @@ internal static class Plans
             {
                 var last = projects.Count == weights.Count - 1;
                 var share = last ? 1 - shares : total == 0 ? 0 : weight / total;
-                var amount = last ? price - amounts : price * share;
+                var amount = last ? seatPrice - amounts : seatPrice * share;
                 projects.Add(new(project, weight, share, amount));
                 shares += share;
                 amounts += amount;

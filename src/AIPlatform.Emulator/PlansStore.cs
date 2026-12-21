@@ -16,7 +16,7 @@ internal sealed record PlanSession(string SessionId, string Project) : PlanEntry
 internal sealed record PlanCall(DateTimeOffset At, string Plan, string? PrincipalId, string? Email, string Confidence,
     string? Workspace, string? PlanType, string? SessionId, string? CorrelationId, string Project, string AttributionSource,
     string? Model, PlanTokens? Tokens, decimal WeightedTokens, PlanQuota[] Quota, int Status, long LatencyMs,
-    string Source = "lane", string? Repository = null, int ToolCalls = 0, bool Joined = false) : PlanEntry;
+    string Source = "lane", string? Repository = null, int ToolCalls = 0, bool Joined = false, string? Tier = null, bool UnlistedOrganization = false) : PlanEntry;
 
 internal interface IPlanStore
 {
@@ -80,7 +80,7 @@ internal sealed class PlanLedger
 {
     private readonly IPlanStore _store;
     private readonly object _gate = new();
-    private readonly Dictionary<string, PlanTelemetryConfig?> _settings;
+    private readonly EmulatorConfig _config;
     private readonly Dictionary<(string Plan, string Principal), PlanSeat> _seats = [];
     private readonly List<PlanCall> _calls = [];
     private readonly List<PlanTelemetry> _telemetry = [];
@@ -101,10 +101,47 @@ internal sealed class PlanLedger
     public PlanLedger(EmulatorConfig config, IPlanStore store)
     {
         _store = store;
-        _settings = config.Plans.ToDictionary(p => p.Id, p => p.Telemetry);
-        foreach (var plan in config.Plans)
-            foreach (var seat in plan.Seats ?? []) _seats.Add((plan.Id, seat.PrincipalId), seat);
+        _config = config;
         foreach (var entry in store.Read()) Apply(entry);
+    }
+
+    internal string Derive(string vendorId, string? organization, string? type)
+    {
+        var profile = _config.Plans.Single(p => p.Id == vendorId).Profile;
+        // Escape delimiters so different vendor identifiers cannot collide.
+        return (profile == "anthropic-seat" ? "anthropic" : "chatgpt") + ":" +
+            Uri.EscapeDataString(organization ?? "unknown") + ":" + Uri.EscapeDataString(type ?? "unknown");
+    }
+
+    internal PlanConfig? Settings(string id)
+    {
+        var prefix = id.Split(':')[0];
+        var template = _config.Plans.SingleOrDefault(p => p.Id == id ||
+            (prefix == "anthropic" && p.Profile == "anthropic-seat") ||
+            (prefix == "chatgpt" && p.Profile == "chatgpt-seat"));
+        return template is null ? null : template with { Id = id };
+    }
+
+    internal bool Unlisted(string vendorId, string? organization) =>
+        Settings(vendorId)?.Organizations is { Length: > 0 } allowed && !allowed.Contains(organization);
+
+    internal string[] ObservedPlans()
+    {
+        lock (_gate) return _calls.Select(c => c.Plan).Concat(_telemetry.Select(t => t.Plan)).Distinct().Order().ToArray();
+    }
+
+    internal PlanTelemetry Resolve(PlanTelemetry record)
+    {
+        lock (_gate)
+        {
+            var prefix = Derive(record.Plan, null, null).Split(':')[0] + ":";
+            var known = _seats.Where(s => s.Key.Plan.StartsWith(prefix, StringComparison.Ordinal) &&
+                (record.Principal.Id == s.Key.Principal || record.Principal.Email is { } email &&
+                    StringComparer.OrdinalIgnoreCase.Equals(email, s.Value.Email)) &&
+                (record.Workspace is null || s.Value.Workspace == record.Workspace)).ToArray();
+            var plan = known.Length == 1 ? known[0].Key.Plan : Derive(record.Plan, record.Workspace, null);
+            return record with { Plan = plan };
+        }
     }
 
     public PlanSnapshot Snapshot(string plan)
@@ -121,8 +158,6 @@ internal sealed class PlanLedger
                 var id = t.Principal.Id;
                 if (id is null && t.Principal.Email is { } email)
                     id = emails[email].Count() == 1 ? emails[email].First().PrincipalId : email;
-                if (id is not null && _settings.GetValueOrDefault(plan)?.IncludeInAllocation != false)
-                    seats.TryAdd(id, new(id, t.Principal.Email));
                 calls.Add(new(t.At, plan, id, t.Principal.Email, t.Principal.Confidence, t.Workspace, null,
                     t.SessionId, t.CorrelationId, t.Project, t.AttributionSource, t.Model, t.Tokens, t.WeightedTokens,
                     [], 0, t.DurationMs ?? 0, "telemetry", t.Repository, t.ToolCalls));
@@ -164,7 +199,7 @@ internal sealed class PlanLedger
     }
 
     private bool Within(string plan, DateTimeOffset a, DateTimeOffset b) =>
-        Math.Abs((a - b).TotalSeconds) <= (_settings.GetValueOrDefault(plan)?.JoinWindowSeconds ?? 300);
+        Math.Abs((a - b).TotalSeconds) <= (Settings(plan)?.Telemetry?.JoinWindowSeconds ?? 300);
 
     private int? Lane(PlanTelemetry t, MatchKey key)
     {
@@ -194,21 +229,22 @@ internal sealed class PlanLedger
 
     private (string Project, string Source) Mapping(string plan, string? session, string? repositoryProject = null)
     {
-        if (session is not null && _sessions.TryGetValue(session, out var project)) return (project, "session");
         if (session is not null) repositoryProject = _repositoryProjects.GetValueOrDefault((plan, session)) ?? repositoryProject;
-        return repositoryProject is null ? ("unattributed", "unattributed") : (repositoryProject, "repository");
+        if (repositoryProject is not null) return (repositoryProject, "repository");
+        if (session is not null && _sessions.TryGetValue(session, out var project)) return (project, "session");
+        return ("unattributed", "unattributed");
     }
 
     private PlanCall Attribute(PlanCall call)
     {
-        if (call.AttributionSource != "unattributed") return call;
+        if (call.AttributionSource is "header" or "repository") return call;
         var (project, source) = Mapping(call.Plan, call.SessionId);
         return call with { Project = project, AttributionSource = source };
     }
 
     private PlanTelemetry Attribute(PlanTelemetry t)
     {
-        if (t.AttributionSource != "unattributed") return t;
+        if (t.AttributionSource is "header" or "repository") return t;
         var (project, source) = Mapping(t.Plan, t.SessionId, t.RepositoryProject);
         return t with { Project = project, AttributionSource = source };
     }
@@ -216,7 +252,7 @@ internal sealed class PlanLedger
     private void MapSession(string session, string project, string? plan = null)
     {
         if (plan is null) _sessions[session] = project;
-        else if (_sessions.ContainsKey(session) || !_repositoryProjects.TryAdd((plan, session), project)) return;
+        else if (!_repositoryProjects.TryAdd((plan, session), project)) return;
         for (var i = 0; i < _calls.Count; i++)
             if (_calls[i].SessionId == session && (plan is null || _calls[i].Plan == plan))
                 _calls[i] = Attribute(_calls[i]);
@@ -235,10 +271,34 @@ internal sealed class PlanLedger
     {
         var t = _telemetry[observation];
         var call = _calls[lane];
-        if (call.AttributionSource == "unattributed" && t.RepositoryProject is { } project)
+        if (call.AttributionSource != "header" && t.RepositoryProject is { } project)
             call = call with { Project = project, AttributionSource = "repository" };
         _calls[lane] = call with { Repository = t.Repository ?? call.Repository, Joined = true, ToolCalls = t.ToolCalls };
         _telemetry[observation] = Joined(t, call);
+    }
+
+    // A telemetry event can precede the first verified call, before its plan type is knowable.
+    // Rebind only matching pending observations; replay performs the same reconciliation.
+    private void Reconcile(PlanCall call)
+    {
+        if (call.Confidence != "verified" || call.PrincipalId is null) return;
+        var vendor = call.Plan.Split(':')[0] + ":";
+        var changed = false;
+        for (var i = 0; i < _telemetry.Count; i++)
+        {
+            var t = _telemetry[i];
+            if (t.Plan == call.Plan || !t.Plan.StartsWith(vendor, StringComparison.Ordinal) || !t.Plan.EndsWith(":unknown", StringComparison.Ordinal)
+                || (t.Workspace is not null && t.Workspace != call.Workspace)
+                || (t.Principal.Id != call.PrincipalId && !(t.Principal.Id is null && t.Principal.Email is { } email &&
+                    StringComparer.OrdinalIgnoreCase.Equals(email, call.Email)))) continue;
+            _telemetry[i] = t with { Plan = call.Plan };
+            if (t.SessionId is { } session && t.RepositoryProject is { } project) MapSession(session, project, call.Plan);
+            changed = true;
+        }
+        if (!changed) return;
+        _usageIds.Clear();
+        for (var i = 0; i < _telemetry.Count; i++)
+            if (MatchKey.For(_telemetry[i]) is { } key) Index(_usageIds, key, i);
     }
 
     private void Apply(PlanEntry entry)
@@ -247,11 +307,16 @@ internal sealed class PlanLedger
             MapSession(mapping.SessionId, mapping.Project);
         else if (entry is PlanCall call)
         {
-            if (call.PrincipalId is { } id && call.Confidence != "invalid")
+            if (call.PrincipalId is { } id && (call.Confidence == "verified" ||
+                PlanProfile.Load(_config, _config.Plans.Single(p => p.Profile == Settings(call.Plan)!.Profile)).Identity.CreateAssertedSeats && call.Confidence == "client-asserted"))
             {
                 var key = (call.Plan, id);
-                _seats[key] = new(id, _seats.GetValueOrDefault(key)?.Email ?? call.Email);
+                var previous = _seats.GetValueOrDefault(key);
+                _seats[key] = new(id, call.Email ?? previous?.Email, call.Workspace, call.PlanType,
+                    call.Tier ?? previous?.Tier, FirstSeen: previous?.FirstSeen is { } first && first < call.At ? first : call.At,
+                    LastSeen: previous?.LastSeen is { } last && last > call.At ? last : call.At);
             }
+            Reconcile(call);
             var lane = _calls.Count;
             _calls.Add(Attribute(call));
             if (call.Tokens is null) return;

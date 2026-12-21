@@ -134,14 +134,17 @@ public sealed class OpenAIModelBuilder
 [AspireExport(ExposeMethods = true)]
 public sealed class OpenAIOptions
 {
-    internal OpenAIPlanBuilder PlanBuilder { get; } = new();
+    internal List<SeatPlanBuilder> SeatPlans { get; } = [];
     internal OpenAIOrganizationResource? Organization { get; set; }
 
-    /// <summary>Add subscription plans independently of metered API models.</summary>
-    [AspireExportIgnore(Reason = "C# plan builder.")]
-    public OpenAIOptions Plans(Action<OpenAIPlanBuilder> configure)
+    /// <summary>Accept vendor seats on the platform's normal inference surface.</summary>
+    [AspireExportIgnore(Reason = "C# seat plan builder.")]
+    public OpenAIOptions SeatPlan(decimal seatPrice = 0, Action<SeatPlanBuilder>? configure = null)
     {
-        configure(PlanBuilder);
+        if (SeatPlans.Count != 0) throw new InvalidOperationException("One SeatPlan per vendor.");
+        var plan = new SeatPlanBuilder(seatPrice, "chatgpt-seat");
+        configure?.Invoke(plan);
+        SeatPlans.Add(plan);
         return this;
     }
 
@@ -274,9 +277,9 @@ public static class AIGatewayOpenAIExtensions
         ArgumentNullException.ThrowIfNull(configure);
         var options = new OpenAIOptions();
         configure(options);
-        if (options.PlanBuilder.Items.Count > 0)
+        if (options.SeatPlans.Count > 0)
         {
-            gateway.AddPlans(options.PlanBuilder.Items, options.Organization);
+            gateway.AddPlans(options.SeatPlans, options.Organization);
             if (options.ModelBuilder.Models.Count == 0) return gateway;
         }
         var keys = options.UpstreamKeys ?? OpenAIUpstreamKeys.Shared;

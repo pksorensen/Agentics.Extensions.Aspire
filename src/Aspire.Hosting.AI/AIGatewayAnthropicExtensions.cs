@@ -92,14 +92,17 @@ public sealed class AnthropicModelBuilder
 [AspireExport(ExposeMethods = true)]
 public sealed class AnthropicOptions
 {
-    internal AnthropicPlanBuilder PlanBuilder { get; } = new();
+    internal List<SeatPlanBuilder> SeatPlans { get; } = [];
     internal AnthropicOrganizationResource? Organization { get; set; }
 
-    /// <summary>Add subscription plans independently of metered API models.</summary>
-    [AspireExportIgnore(Reason = "C# plan builder.")]
-    public AnthropicOptions Plans(Action<AnthropicPlanBuilder> configure)
+    /// <summary>Accept vendor seats on the platform's normal inference surface.</summary>
+    [AspireExportIgnore(Reason = "C# seat plan builder.")]
+    public AnthropicOptions SeatPlan(decimal seatPrice = 0, Action<SeatPlanBuilder>? configure = null)
     {
-        configure(PlanBuilder);
+        if (SeatPlans.Count != 0) throw new InvalidOperationException("One SeatPlan per vendor.");
+        var plan = new SeatPlanBuilder(seatPrice, "anthropic-seat");
+        configure?.Invoke(plan);
+        SeatPlans.Add(plan);
         return this;
     }
 
@@ -266,9 +269,9 @@ public static class AIGatewayAnthropicExtensions
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         var options = new AnthropicOptions();
         configure(options);
-        if (options.PlanBuilder.Items.Count > 0)
+        if (options.SeatPlans.Count > 0)
         {
-            gateway.AddPlans(options.PlanBuilder.Items, options.Organization);
+            gateway.AddPlans(options.SeatPlans, options.Organization);
             if (options.ModelBuilder.Models.Count == 0) return gateway;
         }
         var keys = options.UpstreamKeys ?? AnthropicUpstreamKeys.Shared;

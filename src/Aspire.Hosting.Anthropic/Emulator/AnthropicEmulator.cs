@@ -134,7 +134,7 @@ public static class AnthropicEmulatorExtensions
             http.Request.Headers["x-api-key"].ToString().Length == 0 &&
             Presented(http).Key is { } token && state.FindSeat(token) is { } seat
                 ? Results.Ok(new { active = true, sub = seat.AccountUuid, seat.Email,
-                    workspace = state.Behaviour.OrganizationId, planType = state.SeatPlan.PlanType })
+                    workspace = state.Behaviour.OrganizationId, planType = state.SeatPlan.PlanType, seat.SeatTier })
                 : Results.Ok(new { active = false }));
         api.MapGet("/seat-calls", (AnthropicState state) => state.SeatCalls);
         api.MapPost("/seats", (AnthropicSeatSeed body, AnthropicState state) =>

@@ -4,16 +4,19 @@ using System.Text.Json.Nodes;
 
 namespace AIPlatform.Emulator;
 
-public sealed record PlanSeat(string PrincipalId, string? Email = null);
+public sealed record PlanSeat(string PrincipalId, string? Email = null, string? Workspace = null,
+    string? PlanType = null, string? Tier = null, string Source = "observed",
+    DateTimeOffset? FirstSeen = null, DateTimeOffset? LastSeen = null);
 public sealed record PlanConfig(string Id, string Profile, decimal PricePerSeat, string Currency,
-    string? Upstream = null, string Period = "month", PlanSeat[]? Seats = null, PlanTelemetryConfig? Telemetry = null,
-    bool Emulated = false, PlanPolicy? Policy = null);
+    string? Upstream = null, string Period = "month", PlanTelemetryConfig? Telemetry = null,
+    bool Emulated = false, PlanPolicy? Policy = null, string[]? Organizations = null,
+    Dictionary<string, decimal>? Prices = null);
 
 public sealed record PlanPolicy(string[]? SandboxModes = null, string? ReasoningEffort = null, string? TelemetryOrigin = null);
 
 internal sealed record PlanIdentityProfile(string Kind, string[] Subject, string[]? Email, string[]? Workspace,
     string[]? PlanType, string[]? Field, string[]? Session, string? JwksUrl, string? Issuer, string? Audience,
-    string? IntrospectionUrl);
+    string? IntrospectionUrl, string[]? Tier = null, bool CreateAssertedSeats = false);
 
 internal sealed record PlanQuota(string Window, decimal? Utilization, DateTimeOffset? ResetAt, string? Status);
 
@@ -33,7 +36,7 @@ internal sealed record PlanQuotaMapping(string Window, string Utilization, strin
 internal sealed record PlanWeights(decimal Input, decimal Output, decimal CacheRead, decimal CacheCreation);
 
 internal sealed record PlanProfile(string Origin, PlanIdentityProfile Identity, string Usage, PlanQuotaMapping[] Quota,
-    string[] CorrelationHeaders, string[] SessionHeaders, Dictionary<string, PlanWeights> Weights, string[] StripHeaders)
+    string[] CorrelationHeaders, string[] SessionHeaders, Dictionary<string, PlanWeights> Weights, string[] StripHeaders, Dictionary<string, string>? PathMappings = null)
 {
     public PlanWeights ForModel(string? model)
     {
@@ -63,7 +66,7 @@ internal sealed record PlanProfile(string Origin, PlanIdentityProfile Identity, 
         }
         var identity = profile.Identity;
         if (!Ids.IsId(plan.Id) || !Ids.IsId(plan.Profile) || plan.Period != "month" || plan.PricePerSeat < 0 ||
-            string.IsNullOrWhiteSpace(plan.Currency) || plan.Seats?.Any(s => string.IsNullOrWhiteSpace(s.PrincipalId)) == true ||
+            string.IsNullOrWhiteSpace(plan.Currency) ||
             !HttpUrl(profile.Origin) || identity?.Subject is not { Length: > 0 } ||
             identity.Kind is not ("jwt" or "body-json") ||
             (identity.Kind == "body-json" && identity.Field is not { Length: > 0 }) ||

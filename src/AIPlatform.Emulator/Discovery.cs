@@ -69,14 +69,14 @@ internal static class Discovery
         if (c.Plans.Count > 0)
             agentics["plans"] = new JsonArray(c.Plans.Select(p => (JsonNode)new JsonObject
             {
-                ["id"] = p.Id, ["profile"] = p.Profile, ["baseUrl"] = $"{c.PublicUrl}/plans/{p.Id}",
+                ["id"] = p.Id, ["profile"] = p.Profile, ["baseUrl"] = $"{c.PublicUrl}" + (p.Profile == "anthropic-seat" ? "/anthropic" : "/openai/v1"),
             }).ToArray());
 
         var telemetry = c.Plans.Select(p => p.Telemetry).OfType<PlanTelemetryConfig>().ToArray();
         if (telemetry.Length != 0)
             agentics["telemetry"] = new JsonObject
             {
-                ["endpoint"] = $"{c.PublicUrl}/plans/telemetry",
+                ["endpoint"] = $"{c.PublicUrl}/otlp",
                 ["protocols"] = new JsonArray("http/json", "http/protobuf"),
                 ["profiles"] = new JsonArray(telemetry.SelectMany(t => t.Sources).SelectMany(s => s.Profiles)
                     .Distinct().Order().Select(name => (JsonNode)name).ToArray()),

@@ -132,6 +132,14 @@ public sealed class OpenAIOrganizationEmulatorBuilder
         return this;
     }
 
+    /// <summary>Add a fictional seat to this vendor emulator, discovered by the platform through traffic.</summary>
+    public OpenAIOrganizationEmulatorBuilder WithSeat(string email, string displayName)
+    {
+        var plan = SeatPlan ?? new OpenAISeatPlan("business");
+        SeatPlan = plan with { Seats = [.. plan.Seats ?? [], new OpenAISeatSeed(email, displayName)] };
+        return this;
+    }
+
     /// <summary>Seeds a project the platform must never touch, e.g. "Tangkraft production": every Admin API write to it
     /// is logged as a warning and recorded (<c>GET /_emulator/protected-writes</c>), and refused with 403 when
     /// <paramref name="refuseWrites"/> is set.</summary>
