@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.8.0](https://github.com/pksorensen/Agentics.Extensions.Aspire/compare/v0.7.3...v0.8.0) (2026-12-21)
+
+
+### ⚠ BREAKING CHANGES
+
+* Plans(...) presets, .Seat(...), per-plan .Project(...), WithPlanStorage and WithPlanTelemetry are replaced by one SeatPlan(seatPrice) per vendor plus platform-level WithStorage, WithTelemetry and WithProject(id, repository). The /plans/{id}/... lane paths are removed; the OTLP receiver moves to /otlp/v1/*. Fictional seats move to the vendor emulator (RunAsEmulator(e => e.WithSeat(...))). Client files are generated per vendor under .local/clients/. See docs/specs/seat-plans.md, "Changed in 0.8.0".
+
+### Features
+
+* seat plans share the platform base URL and discover seats from traffic ([140af77](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/140af77ac418fae56948fdba9690fb23fc546402))
+
 ## [0.7.3](https://github.com/pksorensen/Agentics.Extensions.Aspire/compare/v0.7.2...v0.7.3) (2026-12-20)
 
 
