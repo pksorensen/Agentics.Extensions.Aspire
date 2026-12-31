@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.2](https://github.com/pksorensen/Agentics.Extensions.Aspire/compare/v0.8.1...v0.8.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **fordconnect:** refuse query strings the way Ford now does ([dbbe44f](https://github.com/pksorensen/Agentics.Extensions.Aspire/commit/dbbe44f4bb1c9600efa2219a78f7350b672ed4c6))
+
 ## [0.8.1](https://github.com/pksorensen/Agentics.Extensions.Aspire/compare/v0.8.0...v0.8.1) (2026-12-21)
 
 
