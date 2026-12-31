@@ -707,12 +707,15 @@ public static class FordConnectEmulatorExtensions
         Func<FordConnectCar, object> project) =>
         Guard(req, state, endpoint, _ =>
         {
-            var vin = req.Query["vin"].ToString();
-            if (string.IsNullOrWhiteSpace(vin))
-                throw new FordConnectRefusal(400, "vin is a required query parameter");
+            // Ford took `?vin=` until some time in autumn 2026. Measured 2026-12-31 it
+            // refuses any query string with this message, and the bare path answers for
+            // the consented car. What it answers for an account with several cars is
+            // not measured; the first seeded car stands in for it here.
+            if (req.Query.Count > 0)
+                throw new FordConnectRefusal(400, "Query parameters are not allowed on this endpoint");
 
-            var car = state.Car(vin)
-                ?? throw new FordConnectRefusal(404, $"No vehicle {vin} on this account");
+            var car = state.Cars.FirstOrDefault()
+                ?? throw new FordConnectRefusal(404, "No vehicle on this account");
 
             return project(car);
         });
@@ -784,8 +787,8 @@ public static class FordConnectEmulatorExtensions
     }
 }
 
-/// <summary>A refusal that is Ford's, not the transport's — a missing vin, an unknown
-/// car. Thrown from inside the guard so the rate-limit token is already spent, which
+/// <summary>A refusal that is Ford's, not the transport's — a query string, an account
+/// without a car. Thrown from inside the guard so the rate-limit token is already spent, which
 /// is what Ford does: a malformed request still costs you.</summary>
 public sealed class FordConnectRefusal(int status, string message) : Exception(message)
 {

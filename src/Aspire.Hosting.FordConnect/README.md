@@ -123,6 +123,10 @@ a fixture with a fake VIN.
 
 ## Notes
 
+- Per-vehicle endpoints take **no query string**. Ford accepted `?vin=` until autumn 2026;
+  measured 2026-12-31 it answers 400 `Query parameters are not allowed on this endpoint`.
+  With several seeded cars the emulator answers for the first one — what Ford does there
+  is not measured.
 - `HostPort` is worth pinning whenever the consent flow matters: the authorize hop leaves
   from a browser and comes back to the app's own callback, so both ends must be addresses
   a browser used — which an Aspire-proxied endpoint on a moving port is not.

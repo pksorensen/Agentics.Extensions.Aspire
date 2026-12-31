@@ -122,8 +122,8 @@ public enum FordConnectDataMode
 /// <summary>
 /// A car on the emulated account.
 ///
-/// <paramref name="Vin"/> is the account key and the <c>vin</c> query parameter every
-/// per-vehicle endpoint takes. Use an obviously fake one: a real VIN in an AppHost is
+/// <paramref name="Vin"/> is the account key and the <c>vin</c> each per-vehicle
+/// answer carries. Use an obviously fake one: a real VIN in an AppHost is
 /// a real VIN in git.
 /// </summary>
 public sealed record FordConnectVehicle(
